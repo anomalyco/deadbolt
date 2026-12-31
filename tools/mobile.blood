@@ -1,0 +1,164 @@
+/// Mobile core builds: the host-native C ABI test for `pkg/db_ffi_ios` and the iOS
+/// `DeadboltCore.xcframework` (device + Apple-silicon simulator slices).
+namespace tools
+
+priv const MB_INFO_PLIST: str = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    	<key>AvailableLibraries</key>
+    	<array>
+    		<dict>
+    			<key>HeadersPath</key>
+    			<string>Headers</string>
+    			<key>LibraryIdentifier</key>
+    			<string>ios-arm64</string>
+    			<key>LibraryPath</key>
+    			<string>libdeadbolt.a</string>
+    			<key>SupportedArchitectures</key>
+    			<array>
+    				<string>arm64</string>
+    			</array>
+    			<key>SupportedPlatform</key>
+    			<string>ios</string>
+    		</dict>
+    		<dict>
+    			<key>HeadersPath</key>
+    			<string>Headers</string>
+    			<key>LibraryIdentifier</key>
+    			<string>ios-arm64-simulator</string>
+    			<key>LibraryPath</key>
+    			<string>libdeadbolt.a</string>
+    			<key>SupportedArchitectures</key>
+    			<array>
+    				<string>arm64</string>
+    			</array>
+    			<key>SupportedPlatform</key>
+    			<string>ios</string>
+    			<key>SupportedPlatformVariant</key>
+    			<string>simulator</string>
+    		</dict>
+    	</array>
+    	<key>CFBundlePackageType</key>
+    	<string>XFWK</string>
+    	<key>XCFrameworkFormatVersion</key>
+    	<string>1.0</string>
+    </dict>
+    </plist>
+
+    """
+
+priv const MB_MODULEMAP: str = """
+    module DeadboltCore {
+        header "deadbolt.h"
+        export *
+    }
+
+    """
+
+priv fn mb_blood() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("BLOOD") ?? "blood" }
+
+priv fn mb_mkdir(path: str) needs { std.sys.Fs } fails { ToolError } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { err => fail tl_io(err) }
+}
+
+priv fn mb_write(path: str, text: str) needs { std.sys.Fs } fails { ToolError } {
+    try { std.sys.Fs.write(path, std.bytes.of_str(text))? } catch { err => fail tl_io(err) }
+}
+
+priv fn mb_copy(from: str, to: str) needs { std.sys.Fs } fails { ToolError } {
+    let _ = try { std.sys.Fs.copy_file(from, to)? } catch { err => fail tl_io(err) }
+}
+
+priv fn mb_rmtree(path: str) needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) ?? false { let _ = try { std.sys.Fs.remove_tree(path)? } }
+}
+
+/// Builds the host static library (`db_ffi_ios`) and runs `pkg/db_ffi_ios/abi/abi_test.c` against it.
+priv fn mb_ffi_test(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let out = tl_join(root, ".build/ffi")
+    mb_mkdir(out)?
+    tl_println("==> build pkg/db_ffi_ios (host staticlib)")?
+    tk_run(mb_blood(), [
+        "--no-color", "build", "db_ffi_ios.main", "--emit", "staticlib",
+        "--emit-header", ".build/ffi/deadbolt.h", "--rt-prefix", "dbf_rt", "-o", ".build/ffi/libdeadbolt.a",
+    ], root)?
+    tl_println("==> compile + run C ABI test")?
+    let cc = std.sys.Env.var_non_empty("CC") ?? "cc"
+    let libs: Vec<str> = ["-I.build/ffi", "pkg/db_ffi_ios/abi/abi_test.c", ".build/ffi/libdeadbolt.a", "-o", ".build/ffi/abi_test"]
+    if std.os.linux() {
+        libs.push("-lpthread")
+        libs.push("-lm")
+        libs.push("-ldl")
+    }
+    tk_run(cc, libs.view_of(), root)?
+    let scratch = tl_join(out, "abi-scratch")
+    mb_rmtree(scratch)
+    mb_mkdir(scratch)?
+    tk_run(tl_join(out, "abi_test"), [scratch.clone()], root)?
+    mb_rmtree(scratch)
+}
+
+/// Builds `ios/Generated/DeadboltCore.xcframework` (macOS). Without full Xcode,
+/// `BLOOD_IOS_SDK` / `BLOOD_IOS_SIMULATOR_SDK` fall back to the macOS SDK: the
+/// static archives hold only Blood objects, so no iOS SDK headers or libraries are read.
+priv fn mb_ios_core(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    if !std.os.macos() { fail tl_fail("ios-core requires macOS") }
+    let env: Vec<str> = []
+    let raw = std.sys.Env.vars_bytes()
+    let has_ios = false
+    for entry in raw {
+        let key = std.text.from_utf8_slice(entry.key.view_of()) catch { std.Malformed { .. } => continue }
+        let val = std.text.from_utf8_slice(entry.value.view_of()) catch { std.Malformed { .. } => continue }
+        if key == "BLOOD_IOS_SDK" { has_ios = true }
+        env.push("$key=$val")
+    }
+    if !has_ios {
+        let probe = std.sys.command("xcrun")
+        probe.args.push("--sdk")
+        probe.args.push("iphoneos")
+        probe.args.push("--show-sdk-path")
+        probe.stdout = .Capture
+        probe.stderr = .Capture
+        let ok = match try std.sys.Process.run_status(probe) {
+            .Ok(o) => o.status == (.Code { code: 0 })
+            .Err(_) => false
+        }
+        if !ok {
+            let mac = std.sys.command("xcrun")
+            mac.args.push("--sdk")
+            mac.args.push("macosx")
+            mac.args.push("--show-sdk-path")
+            mac.stdout = .Capture
+            mac.stderr = .Capture
+            let o = try { std.sys.Process.run_status(mac)? } catch { err => fail tl_io(err) }
+            let sdk = o.stdout.trim()
+            tl_println("==> no iOS SDK (full Xcode missing); compiling against $sdk")?
+            env.push("BLOOD_IOS_SDK=$sdk")
+            env.push("BLOOD_IOS_SIMULATOR_SDK=$sdk")
+        }
+    }
+    let build = tl_join(root, ".build/ios-core")
+    mb_mkdir(build)?
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        tl_println("==> build pkg/db_ffi_ios for $target")?
+        tk_run_cmd(mb_blood(), [
+            "--no-color", "build", "db_ffi_ios.main", "--release", "--emit", "staticlib", "--target", target.clone(),
+            "--emit-header", ".build/ios-core/deadbolt.h", "--rt-prefix", "dbf_rt",
+            "-o", ".build/ios-core/$target/libdeadbolt.a",
+        ], root, .Some(env.clone()), false)?
+    }
+    let fw = tl_join(root, "ios/Generated/DeadboltCore.xcframework")
+    mb_rmtree(fw)
+    for (target, slice) in [("ios-arm64", "ios-arm64"), ("ios-sim-arm64", "ios-arm64-simulator")] {
+        let dir = tl_join(fw, slice)
+        let headers = tl_join(dir, "Headers/DeadboltCore")
+        mb_mkdir(headers)?
+        mb_copy(tl_join(build, "$target/libdeadbolt.a"), tl_join(dir, "libdeadbolt.a"))?
+        mb_copy(tl_join(build, "deadbolt.h"), tl_join(headers, "deadbolt.h"))?
+        mb_write(tl_join(headers, "module.modulemap"), MB_MODULEMAP)?
+    }
+    mb_write(tl_join(fw, "Info.plist"), MB_INFO_PLIST)?
+    tl_println("==> wrote ios/Generated/DeadboltCore.xcframework")?
+}

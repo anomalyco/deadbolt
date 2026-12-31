@@ -55,6 +55,8 @@ priv fn tl_usage() -> str {
                                                   Package and sign Deadbolt.app (macOS)
       stamp-version VERSION [CHANNEL [VARIANT]]   Stamp a release version and channel into the CLI and extension
       deploy-relay [wrangler args...]             Stage deadbolt.wasm, verify relay-cf, and run wrangler deploy
+      ffi-test                                    Build pkg/db_ffi_ios for the host and run its C ABI test
+      ios-core                                    Build ios/Generated/DeadboltCore.xcframework (macOS)
       help                                        Show this message
     """
 }
@@ -107,6 +109,14 @@ priv fn tl_dispatch(args: Vec<str>) -> u8
         "stamp-version" => {
             let root = tl_repo_root()?
             rl_stamp_version(root, rest)?
+            0u8
+        }
+        "ffi-test" => {
+            mb_ffi_test(tl_repo_root()?)?
+            0u8
+        }
+        "ios-core" => {
+            mb_ios_core(tl_repo_root()?)?
             0u8
         }
         "deploy-relay" => {

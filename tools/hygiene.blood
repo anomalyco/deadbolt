@@ -224,8 +224,8 @@ priv fn hy_check_static(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { T
     )?
 
     let manifests: Vec<str> = []
-    // `pkg/db_ffi` is the mobile C ABI: its manifest needs `ffi:` for `@export`.
-    for d in core_dirs { if d != "pkg/db_ffi" { manifests.push("$d/package.blood") } }
+    // `pkg/db_ffi*` are the mobile C ABIs: their manifests need `ffi:` for `@export`.
+    for d in core_dirs { if !d.starts_with("pkg/db_ffi") { manifests.push("$d/package.blood") } }
     manifests.push("apps/deadbolt/package.blood")
     manifests.push("apps/deadbolt-cli/package.blood")
     manifests.push("tools/package.blood")

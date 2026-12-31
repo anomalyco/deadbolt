@@ -1,0 +1,298 @@
+/// Vault and item ops for an unlocked device session.
+namespace db_mobile
+
+@derive(std.Json)
+pub struct DbfVaultInfo {
+    pub id: str,
+    pub name: str,
+    pub vault_dir: str,
+    pub is_default: bool,
+    pub members: u32,
+    pub is_member: bool,
+    pub generation: Option<u64>,
+    pub has_remote: bool,
+    pub parked_reasons: Vec<str>,
+    pub error: Option<str>,
+    pub recovery_pending: bool,
+}
+
+@derive(std.Json)
+pub struct DbfField { pub name: str, pub kind: str, pub value: str }
+
+@derive(std.Json)
+pub struct DbfFieldInput { pub name: str, pub value: str, pub kind: Option<str> = .None }
+
+@derive(std.Json)
+pub struct DbfItemSummary {
+    pub id: str,
+    pub short_id: str,
+    pub vault_id: str,
+    pub kind: str,
+    pub label: str,
+    pub detail: Option<str>,
+    pub favorite: bool,
+    pub tags: Vec<str>,
+    pub deleted_at: Option<u64>,
+    pub has_totp: bool,
+    pub unconfirmed: bool,
+    pub rp_unknown: bool,
+}
+
+@derive(std.Json)
+pub struct DbfItemDetail {
+    pub id: str,
+    pub short_id: str,
+    pub vault_id: str,
+    pub kind: str,
+    pub name: Option<str>,
+    pub label: str,
+    pub detail: Option<str>,
+    pub fields: Vec<DbfField>,
+    pub favorite: bool,
+    pub tags: Vec<str>,
+    pub has_totp: bool,
+    pub password_changed: Option<str>,
+    pub deleted_at: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct DbfDeviceInfo { pub id: str, pub name: Option<str>, pub is_this_device: bool, pub last_seen: Option<u64> }
+
+@derive(std.Json)
+pub struct DbfVaultCreated { pub vault: DbfVaultInfo, pub recovery_kit: str, pub secret_key: str, pub recovery_words: Vec<str> }
+
+/// Host-facing kind for a Blood template id or display label.
+pub fn dbf_kind(template: str) -> str {
+    let t = std.text.ascii_lower_str(template)
+    if t == "" || t == "login" { return "login" }
+    if t == "note" || t == "secure_note" || t == "secure note" { return "note" }
+    if t == "credit card" || t == "credit_card" || t == "card" { return "card" }
+    if t == "ssh key" || t == "ssh_key" { return "ssh-key" }
+    if t == "api credential" || t == "api_credential" { return "api-credential" }
+    t.replace(" ", "-").replace("_", "-")
+}
+
+/// Blood template id for a host-facing kind.
+pub fn dbf_template(kind: str) -> str {
+    if kind == "" || kind == "login" { return "login" }
+    if kind == "note" { return "secure_note" }
+    if kind == "card" { return "credit_card" }
+    kind.replace("-", "_")
+}
+
+pub fn dbf_is_totp(name: str, value: str) -> bool {
+    value.starts_with("otpauth://") || name == "otp" || name == "totp" || name == "totp_seed"
+}
+
+pub fn dbf_field_kind(f: deadbolt.LaField) -> str {
+    if dbf_is_totp(f.name, f.value) { return "otp" }
+    if f.name == "url" || f.name == "endpoint" { return "url" }
+    if f.is_secret { return "secret" }
+    if f.value.contains("\n") { return "note" }
+    "text"
+}
+
+pub fn dbf_has(xs: [str], x: str) -> bool {
+    for v in xs { if v == x { return true } }
+    false
+}
+
+pub fn dbf_short(id: str) -> str { if id.len() > 8u64 { id[0u64..8u64].clone() } else { id.clone() } }
+
+pub fn dbf_opt(s: str) -> Option<str> { if s.len() == 0u64 { .None } else { .Some(s.clone()) } }
+
+priv fn dbf_has_totp(d: deadbolt.LaDetail) -> bool {
+    for f in d.fields { if dbf_is_totp(f.name, f.value) && f.value.len() > 0u64 { return true } }
+    false
+}
+
+pub fn dbf_summary(vault: str, it: deadbolt.LaItemFull) -> DbfItemSummary {
+    let ov = it.overview
+    DbfItemSummary {
+        id: ov.id_hex.clone(), short_id: dbf_short(ov.id_hex), vault_id: vault.clone(),
+        kind: dbf_kind(it.detail.template), label: ov.title.clone(), detail: dbf_opt(ov.username),
+        favorite: ov.favorite, tags: ov.tags.clone(),
+        deleted_at: if it.trashed { .Some(it.updated_at) } else { .None },
+        has_totp: dbf_has_totp(it.detail), unconfirmed: false, rp_unknown: false,
+    }
+}
+
+pub fn dbf_detail(vault: str, it: deadbolt.LaItemFull) -> DbfItemDetail {
+    let ov = it.overview
+    let fields: Vec<DbfField> = []
+    for f in it.detail.fields {
+        if f.value.len() == 0u64 { continue }
+        fields.push(DbfField { name: if f.name == "totp_seed" || f.name == "totp" { "otp" } else { f.name.clone() }, kind: dbf_field_kind(f), value: f.value.clone() })
+    }
+    if it.detail.notes.len() > 0u64 { fields.push(DbfField { name: "notes", kind: "note", value: it.detail.notes.clone() }) }
+    DbfItemDetail {
+        id: ov.id_hex.clone(), short_id: dbf_short(ov.id_hex), vault_id: vault.clone(),
+        kind: dbf_kind(it.detail.template), name: dbf_opt(ov.title), label: ov.title.clone(),
+        detail: dbf_opt(ov.username), fields: move fields, favorite: ov.favorite, tags: ov.tags.clone(),
+        has_totp: dbf_has_totp(it.detail), password_changed: .None,
+        deleted_at: if it.trashed { .Some(it.updated_at) } else { .None },
+    }
+}
+
+pub fn dbf_list_full(mut s: DbfSession, vault: str) -> Vec<deadbolt.LaItemFull> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let oi = dbf_vault(mut s, vault)?
+    try { deadbolt.la_list_full(s.open[oi].sess)? } catch { e => fail dbf_cli_fail(e) }
+}
+
+pub fn dbf_find_full(mut s: DbfSession, vault: str, id: str) -> deadbolt.LaItemFull needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let all = dbf_list_full(mut s, vault)?
+    for it in all { if it.overview.id_hex == id { return it.clone() } }
+    fail dbf_fail(.NotFound, "no item matches ${id}")
+}
+
+pub fn dbf_vault_info(s: DbfSession, i: u64) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Fs } {
+    let rv = s.ring.vaults[i]
+    let dir = dbf_vault_dir(s, i)
+    let (members, err): (u32, Option<str>) = match try deadbolt.la_probe_vault(dir) {
+        .Ok((devs, _)) => {
+            let n: u32 = 0u32
+            for d in devs { if d.active { n += 1u32 } }
+            (n, .None)
+        }
+        .Err(e) => (0u32, .Some(deadbolt.la_err_text(e)))
+    }
+    DbfVaultInfo {
+        id: rv.id.clone(), name: rv.name.clone(), vault_dir: dir, is_default: rv.is_default,
+        members: members, is_member: true, generation: .None, has_remote: false,
+        parked_reasons: [], error: err, recovery_pending: rv.recovery_pending,
+    }
+}
+
+pub fn dbf_vault_infos(s: DbfSession) -> Vec<DbfVaultInfo> needs { crypto.Crypto, std.sys.Fs } {
+    let out: Vec<DbfVaultInfo> = []
+    for i in 0u64..s.ring.vaults.len() { out.push(dbf_vault_info(s, i)) }
+    out
+}
+
+pub fn dbf_recovery_kit(vault_id: str, secret_key: str, words: [str]) -> str {
+    "Deadbolt recovery kit\nVault: ${vault_id}\nSecret key: ${secret_key}\nRecovery words: ${std.text.join(words.to_vec(), " ")}\n"
+}
+
+pub fn dbf_create_vault(mut s: DbfSession, name: str) -> DbfVaultCreated needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    let clean = name.trim()
+    if clean.len() == 0u64 || clean.len() > 64u64 { fail dbf_bad_input("vault name must be 1 to 64 characters") }
+    for v in s.ring.vaults { if v.name == clean { fail dbf_fail(.Conflict, "a vault named ${clean} already exists") } }
+    let pw_raw = dbf_rand(32u64)?
+    defer db_crypto.wipe_bytes(mut pw_raw)
+    let password = dbf_hex(pw_raw)
+    let tmp_rel = "vaults/new-${dbf_hex(dbf_rand(8u64)?)}"
+    let tmp_dir = dbf_path(s.private_dir, tmp_rel)
+    dbf_mkdirs(dbf_path(s.private_dir, "vaults"))?
+    let res = try { deadbolt.vo_init_headless_kdf(tmp_dir, std.bytes.of_str(password), dbf_vault_kdf())? } catch { e => fail dbf_cli_fail(e) }
+    let rel = "vaults/${res.vault_id_hex}"
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp_dir), std.path.OsPath.from_str(dbf_path(s.private_dir, rel)))? }
+        catch { _ => fail dbf_fail(.Io, "cannot move new vault into place") }
+    s.ring.vaults.push(DbfRingVault {
+        id: res.vault_id_hex.clone(), name: clean.clone(), dir: rel, password: password,
+        secret_key: res.secret_key_hex.clone(), is_default: s.ring.vaults.len() == 0u64, recovery_pending: true,
+    })
+    dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+    let idx = s.ring.vaults.len() - 1u64
+    DbfVaultCreated {
+        vault: dbf_vault_info(s, idx),
+        recovery_kit: dbf_recovery_kit(res.vault_id_hex, res.secret_key_hex, res.recovery_words.view_of()),
+        secret_key: res.secret_key_hex.clone(), recovery_words: res.recovery_words.clone(),
+    }
+}
+
+pub fn dbf_recover_vault(mut s: DbfSession, name: str, words: str) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    let clean = name.trim()
+    if clean.len() == 0u64 { fail dbf_bad_input("vault name is required") }
+    let pw_raw = dbf_rand(32u64)?
+    defer db_crypto.wipe_bytes(mut pw_raw)
+    let password = dbf_hex(pw_raw)
+    let tmp_rel = "vaults/rec-${dbf_hex(dbf_rand(8u64)?)}"
+    let tmp_dir = dbf_path(s.private_dir, tmp_rel)
+    dbf_mkdirs(tmp_dir)?
+    let res = try { deadbolt.la_recover_vault("", tmp_dir, words, password)? } catch { e => fail dbf_cli_fail(e) }
+    let rel = "vaults/${res.vault_id_hex}"
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp_dir), std.path.OsPath.from_str(dbf_path(s.private_dir, rel)))? }
+        catch { _ => fail dbf_fail(.Io, "cannot move recovered vault into place") }
+    s.ring.vaults.push(DbfRingVault {
+        id: res.vault_id_hex.clone(), name: clean.clone(), dir: rel, password: password,
+        secret_key: res.secret_key_hex.clone(), is_default: s.ring.vaults.len() == 0u64, recovery_pending: false,
+    })
+    dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+    dbf_vault_info(s, s.ring.vaults.len() - 1u64)
+}
+
+priv fn dbf_split_fields(fields: [DbfFieldInput]) -> (str, str, str, str, Vec<deadbolt.LaField>) {
+    let username = ""
+    let password = ""
+    let url = ""
+    let notes = ""
+    let extra: Vec<deadbolt.LaField> = []
+    for f in fields {
+        if f.name == "username" { username = f.value.clone() }
+        else if f.name == "password" { password = f.value.clone() }
+        else if f.name == "url" { url = f.value.clone() }
+        else if f.name == "notes" || f.name == "note" { notes = f.value.clone() }
+        else {
+            let k = f.kind.clone() ?? ""
+            extra.push(deadbolt.LaField { name: f.name.clone(), value: f.value.clone(), is_secret: k == "secret" || k == "otp" || f.name == "otp" })
+        }
+    }
+    (username, password, url, notes, extra)
+}
+
+pub fn dbf_create_item(
+    mut s: DbfSession, vault: str, kind: str, title: str, fields: [DbfFieldInput], tags: [str], favorite: bool,
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let (username, password, url, notes, extra) = dbf_split_fields(fields)
+    let label = if title.len() > 0u64 { title.clone() } else if username.len() > 0u64 { username.clone() } else if url.len() > 0u64 { url.clone() } else { dbf_kind(kind) }
+    let oi = dbf_vault(mut s, vault)?
+    try { deadbolt.la_add_item_full(s.open[oi].sess, label, dbf_template(kind), username, password, url, notes, tags, favorite, extra.view_of())? }
+        catch { e => fail dbf_cli_fail(e) }
+}
+
+pub fn dbf_update_item(
+    mut s: DbfSession, vault: str, id: str, title: Option<str>, set: [DbfFieldInput], unset: [str],
+    tags: Option<Vec<str>>, favorite: Option<bool>,
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let cur = dbf_find_full(mut s, vault, id)?
+    let merged: Vec<DbfFieldInput> = []
+    for f in cur.detail.fields {
+        let name = if f.name == "totp_seed" || f.name == "totp" { "otp" } else { f.name.clone() }
+        if dbf_has(unset, name) { continue }
+        let replaced = false
+        for n in set { if n.name == name { replaced = true } }
+        if replaced { continue }
+        merged.push(DbfFieldInput { name: name, value: f.value.clone(), kind: if f.is_secret { .Some("secret") } else { .None } })
+    }
+    if cur.detail.notes.len() > 0u64 && !dbf_has(unset, "notes") {
+        let replaced = false
+        for n in set { if n.name == "notes" { replaced = true } }
+        if !replaced { merged.push(DbfFieldInput { name: "notes", value: cur.detail.notes.clone(), kind: .None }) }
+    }
+    for n in set { if n.value.len() > 0u64 { merged.push(n.clone()) } }
+    let (username, password, url, notes, extra) = dbf_split_fields(merged.view_of())
+    let new_title = title.clone() ?? cur.overview.title.clone()
+    let new_tags = tags.clone() ?? cur.overview.tags.clone()
+    let fav = favorite ?? cur.overview.favorite
+    let oi = dbf_vault(mut s, vault)?
+    try {
+        deadbolt.la_edit_item_full(
+            s.open[oi].sess, id, cur.overview.seq, new_title, dbf_template(dbf_kind(cur.detail.template)),
+            username, password, url, notes, new_tags.view_of(), fav, extra.view_of(),
+        )?
+    } catch { e => fail dbf_cli_fail(e) }
+}
+
+pub fn dbf_devices(mut s: DbfSession, vault: str) -> Vec<DbfDeviceInfo> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let oi = dbf_vault(mut s, vault)?
+    let out: Vec<DbfDeviceInfo> = []
+    for d in deadbolt.la_list_devices(s.open[oi].sess) {
+        if !d.active { continue }
+        out.push(DbfDeviceInfo {
+            id: d.id_hex.clone(),
+            name: if d.is_current { .Some(s.ring.device_name.clone()) } else { .Some(d.name.clone()) },
+            is_this_device: d.is_current, last_seen: .None,
+        })
+    }
+    out
+}

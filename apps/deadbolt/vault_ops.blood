@@ -348,13 +348,22 @@ pub fn vo_init_headless(
     vault_dir: str,
     move password: Vec<u8>,
 ) -> VoInitResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+    vo_init_headless_kdf(vault_dir, move password, vo_select_kdf_quiet())?
+}
+
+/// `vo_init_headless` with caller-chosen Argon2id parameters (mobile vaults use a random
+/// 256-bit password held in a device keyring, so the per-vault KDF can be minimal).
+pub fn vo_init_headless_kdf(
+    vault_dir: str,
+    move password: Vec<u8>,
+    kdf: db_crypto.Argon2Params,
+) -> VoInitResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
     if pw_buf.len() == 0u64 { fail .Usage }
     let boot_path = vo_bootstrap_path(sh.root)
     if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
-    let kdf = vo_select_kdf_quiet()
     // Single 320-byte draw: salt(16)+sk(32)+gn(32)+rec(24)+ed(32)+kem(32)+ke(32)+n24(24)+ikm(32)+rec_ikm(32)+noise(32).
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(320u64)?)
     defer rnd.zeroize()

@@ -1,0 +1,223 @@
+/// JSON op dispatch for `dbf_call`: `{"op": "...", ...}` in, `{"ok":true,"result":...}`
+/// or `{"ok":false,"error":{"code","message"}}` out.
+namespace db_mobile
+
+@derive(std.Json) priv struct RqOp { op: str = "" }
+@derive(std.Json) priv struct RqDir { private_dir: str = "" }
+@derive(std.Json) priv struct RqSetup { private_dir: str, shared_dir: str, passphrase: str, device_name: str = "", fast_kdf: bool = false }
+@derive(std.Json) priv struct RqUnlock { private_dir: str, shared_dir: str, passphrase: str = "", wrapping_key: str = "" }
+@derive(std.Json) priv struct RqSess { session: str }
+@derive(std.Json) priv struct RqPass { session: str, passphrase: str, fast_kdf: bool = false }
+@derive(std.Json) priv struct RqName { session: str, name: str = "", vault: str = "", words: str = "" }
+@derive(std.Json) priv struct RqVault { session: str, vault: str, trash: bool = false, now: u64 = 0u64, relay: str = "", timeout_ms: u64 = 0u64 }
+@derive(std.Json) priv struct RqItem { session: str, vault: str, id: str, trash: bool = false, now_ms: u64 = 0u64, favorite: bool = false }
+@derive(std.Json) priv struct RqCreate {
+    session: str, vault: str, kind: str = "login", title: str = "", fields: Vec<DbfFieldInput> = [],
+    tags: Vec<str> = [], favorite: bool = false,
+}
+@derive(std.Json) priv struct RqUpdate {
+    session: str, vault: str, id: str, title: Option<str> = .None, set_fields: Vec<DbfFieldInput> = [],
+    unset_fields: Vec<str> = [], tags: Option<Vec<str>> = .None, favorite: Option<bool> = .None,
+}
+@derive(std.Json) priv struct RqGen {
+    length: u64 = 20u64, lower: bool = true, upper: bool = true, digits: bool = true, symbols: bool = true,
+    avoid_ambiguous: bool = false, words: u64 = 0u64, separator: str = "-",
+}
+@derive(std.Json) priv struct RqTotp { uri: str, now_ms: u64 = 0u64 }
+@derive(std.Json) priv struct RqText { passphrase: str = "" }
+@derive(std.Json) priv struct RqBundle { bundle: str, now: u64 = 0u64, vault_dir: str = "" }
+@derive(std.Json) priv struct RqViewer { viewer: str, query: str = "", id: str = "", now_ms: u64 = 0u64 }
+@derive(std.Json) priv struct RqQueue { viewer: str, login: DbfOutboxLogin }
+@derive(std.Json) priv struct RsSession { session: str }
+@derive(std.Json) priv struct RsViewer { viewer: str }
+@derive(std.Json) priv struct RsKey { wrapping_key: str }
+@derive(std.Json) priv struct RsId { id: str }
+@derive(std.Json) priv struct RsFill { username: str, password: str, totp: Option<DbfTotp>, notes: str }
+
+pub fn dbf_call_impl(req: [u8]) -> u64 needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
+    let out = try { dbf_ok_json(dbf_dispatch(req)?) } catch { DbfFail { code, msg } => dbf_err_json(code, msg) }
+    dbf_park(move out)
+}
+
+priv fn dbf_now_ms(v: u64) -> u64 needs { crypto.Crypto, std.sys.Clock } { if v == 0u64 { dbf_now_secs() * 1000u64 } else { v } }
+
+priv fn dbf_now(v: u64) -> u64 needs { crypto.Crypto, std.sys.Clock } { if v == 0u64 { dbf_now_secs() } else { v } }
+
+/// Runs `f` against a claimed session and always parks the session back.
+priv fn dbf_dispatch(req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+    let op = dbf_decode<RqOp>(req)?.op
+    if op == "version" { return std.json.encode(DBF_MOBILE_VERSION) }
+    if op == "gen_password" {
+        let r = dbf_decode<RqGen>(req)?
+        if r.words > 0u64 { return dbf_json_str(dbf_gen_passphrase(r.words, r.separator)?) }
+        return dbf_json_str(dbf_gen_password(r.length, r.lower, r.upper, r.digits, r.symbols, r.avoid_ambiguous)?)
+    }
+    if op == "totp" {
+        let r = dbf_decode<RqTotp>(req)?
+        return std.json.encode(dbf_totp_now(r.uri, dbf_now_ms(r.now_ms))?)
+    }
+    if op == "passphrase_check" { return std.json.encode(dbf_pass_check(dbf_decode<RqText>(req)?.passphrase)) }
+    if op == "schemas" { return std.json.encode(dbf_schemas()) }
+    if op == "device_initialized" { return dbf_json_bool(dbf_device_initialized(dbf_decode<RqDir>(req)?.private_dir)) }
+    if op == "biometric_enrolled" { return dbf_json_bool(dbf_bio_enrolled(dbf_decode<RqDir>(req)?.private_dir)) }
+    if op == "biometric_clear" {
+        dbf_bio_clear(dbf_decode<RqDir>(req)?.private_dir)
+        return "null"
+    }
+    if op == "device_setup" {
+        let r = dbf_decode<RqSetup>(req)?
+        let h = dbf_device_setup(r.private_dir, r.shared_dir, r.passphrase, r.device_name, r.fast_kdf)?
+        return std.json.encode(RsSession { session: dbf_handle_str(h) })
+    }
+    if op == "unlock" {
+        let r = dbf_decode<RqUnlock>(req)?
+        let h = if r.wrapping_key.len() > 0u64 {
+            let wk = dbf_unhex(r.wrapping_key)?
+            defer db_crypto.wipe_bytes(mut wk)
+            dbf_device_unlock_bio(r.private_dir, r.shared_dir, wk)?
+        } else {
+            dbf_device_unlock(r.private_dir, r.shared_dir, r.passphrase)?
+        }
+        return std.json.encode(RsSession { session: dbf_handle_str(h) })
+    }
+    if op == "lock" {
+        dbf_lock(dbf_parse_handle(dbf_decode<RqSess>(req)?.session)?)
+        return "null"
+    }
+    if op == "bundle_usable" {
+        let r = dbf_decode<RqBundle>(req)?
+        let b = dbf_unhex(r.bundle)?
+        defer db_crypto.wipe_bytes(mut b)
+        return dbf_json_bool(dbf_bundle_usable(b, dbf_now(r.now)))
+    }
+    if op == "viewer_open" {
+        let r = dbf_decode<RqBundle>(req)?
+        let b = dbf_unhex(r.bundle)?
+        defer db_crypto.wipe_bytes(mut b)
+        let h = dbf_viewer_open(r.vault_dir, b, dbf_now(r.now))?
+        return std.json.encode(RsViewer { viewer: dbf_handle_str(h) })
+    }
+    if op.starts_with("viewer_") { return dbf_dispatch_viewer(op, req)? }
+    dbf_dispatch_session(op, req)?
+}
+
+priv fn dbf_dispatch_viewer(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    if op == "viewer_queue_login" {
+        let r = dbf_decode<RqQueue>(req)?
+        let h = dbf_parse_handle(r.viewer)?
+        let v = dbf_claim_viewer(h)?
+        defer { dbf_put_viewer(h, move v) }
+        dbf_viewer_queue(v, r.login)?
+        return "null"
+    }
+    let r = dbf_decode<RqViewer>(req)?
+    let h = dbf_parse_handle(r.viewer)?
+    if op == "viewer_close" {
+        dbf_viewer_close(h)
+        return "null"
+    }
+    let v = dbf_claim_viewer(h)?
+    defer { dbf_put_viewer(h, move v) }
+    if op == "viewer_lookup" { return std.json.encode(dbf_viewer_hits(v, r.query)) }
+    if op == "viewer_item" { return std.json.encode(dbf_hit(v.vault_id, dbf_viewer_entry(v, r.id)?)) }
+    if op == "viewer_fill" {
+        let e = dbf_viewer_entry(v, r.id)?
+        let totp: Option<DbfTotp> = if e.totp.len() > 0u64 { .Some(dbf_totp_now(e.totp, dbf_now_ms(r.now_ms))?) } else { .None }
+        return std.json.encode(RsFill { username: e.username.clone(), password: e.password.clone(), totp: totp, notes: e.notes.clone() })
+    }
+    fail dbf_bad_input("unknown op ${op}")
+}
+
+priv fn dbf_dispatch_session(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+    let h = dbf_parse_handle(dbf_decode<RqSess>(req)?.session)?
+    let s = dbf_claim(h)?
+    defer { dbf_put_session(h, move s) }
+    if op == "device_name" { return dbf_json_str(s.ring.device_name) }
+    if op == "biometric_enroll" { return std.json.encode(RsKey { wrapping_key: dbf_hex(dbf_bio_enroll(s)?) }) }
+    if op == "change_passphrase" {
+        let r = dbf_decode<RqPass>(req)?
+        dbf_change_passphrase(s, r.passphrase, r.fast_kdf)?
+        return "null"
+    }
+    if op == "vaults" { return std.json.encode(dbf_vault_infos(s)) }
+    if op == "vault_create" { return std.json.encode(dbf_create_vault(mut s, dbf_decode<RqName>(req)?.name)?) }
+    if op == "vault_recover" {
+        let r = dbf_decode<RqName>(req)?
+        return std.json.encode(dbf_recover_vault(mut s, r.name, r.words)?)
+    }
+    if op == "vault_rename" || op == "vault_set_default" || op == "vault_recovery_shown" || op == "vault_forget" {
+        let r = dbf_decode<RqName>(req)?
+        let i = dbf_ring_index(s, r.vault)?
+        if op == "vault_rename" {
+            let n = r.name.trim()
+            if n.len() == 0u64 || n.len() > 64u64 { fail dbf_bad_input("vault name must be 1 to 64 characters") }
+            s.ring.vaults[i].name = n
+        } else if op == "vault_set_default" {
+            for j in 0u64..s.ring.vaults.len() { s.ring.vaults[j].is_default = j == i }
+        } else if op == "vault_recovery_shown" {
+            s.ring.vaults[i].recovery_pending = false
+        } else {
+            let dir = dbf_vault_dir(s, i)
+            let gone: Vec<DbfRingVault> = []
+            for j in 0u64..s.ring.vaults.len() { if j != i { gone.push(s.ring.vaults[j].clone()) } }
+            dbf_forget_open(mut s)
+            s.ring.vaults = move gone
+            let _ = try { std.sys.Fs.remove_tree(dir)? }
+            let _ = try { std.sys.Fs.remove_tree(dbf_view_dir(s.shared_dir, r.vault))? }
+        }
+        dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+        return "null"
+    }
+    if op == "items" {
+        let r = dbf_decode<RqVault>(req)?
+        let all = dbf_list_full(mut s, r.vault)?
+        defer deadbolt.la_wipe_full(mut all)
+        let out: Vec<DbfItemSummary> = []
+        for it in all { if it.trashed == r.trash { out.push(dbf_summary(r.vault, it)) } }
+        return std.json.encode(out)
+    }
+    if op == "item_get" {
+        let r = dbf_decode<RqItem>(req)?
+        let it = dbf_find_full(mut s, r.vault, r.id)?
+        return std.json.encode(dbf_detail(r.vault, it))
+    }
+    if op == "item_totp" {
+        let r = dbf_decode<RqItem>(req)?
+        let it = dbf_find_full(mut s, r.vault, r.id)?
+        for f in it.detail.fields {
+            if dbf_is_totp(f.name, f.value) && f.value.len() > 0u64 { return std.json.encode(dbf_totp_now(f.value, dbf_now_ms(r.now_ms))?) }
+        }
+        return "null"
+    }
+    if op == "item_create" {
+        let r = dbf_decode<RqCreate>(req)?
+        let id = dbf_create_item(mut s, r.vault, r.kind, r.title, r.fields.view_of(), r.tags.view_of(), r.favorite)?
+        return std.json.encode(RsId { id: id })
+    }
+    if op == "item_update" {
+        let r = dbf_decode<RqUpdate>(req)?
+        dbf_update_item(mut s, r.vault, r.id, r.title, r.set_fields.view_of(), r.unset_fields.view_of(), r.tags, r.favorite)?
+        return "null"
+    }
+    if op == "item_trash" || op == "item_restore" || op == "item_erase" || op == "item_favorite" {
+        let r = dbf_decode<RqItem>(req)?
+        let oi = dbf_vault(mut s, r.vault)?
+        let res = if op == "item_trash" { try deadbolt.la_trash_item(s.open[oi].sess, r.id) }
+            else if op == "item_restore" { try deadbolt.la_restore_item(s.open[oi].sess, r.id) }
+            else if op == "item_erase" { try deadbolt.la_erase_trashed_item(s.open[oi].sess, r.id) }
+            else { try deadbolt.la_set_favorite(s.open[oi].sess, r.id, r.favorite) }
+        if res is .Err(e) { fail dbf_cli_fail(e) }
+        return "null"
+    }
+    if op == "devices" { return std.json.encode(dbf_devices(mut s, dbf_decode<RqVault>(req)?.vault)?) }
+    if op == "repack" {
+        let r = dbf_decode<RqVault>(req)?
+        return std.json.encode(dbf_repack(mut s, r.vault, r.now)?)
+    }
+    if op == "identities" { return std.json.encode(dbf_identities(mut s)?) }
+    if op == "sync" {
+        let r = dbf_decode<RqVault>(req)?
+        return dbf_json_str(dbf_sync(mut s, r.vault, r.relay, r.timeout_ms)?)
+    }
+    fail dbf_bad_input("unknown op ${op}")
+}

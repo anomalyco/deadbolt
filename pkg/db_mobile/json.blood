@@ -1,0 +1,174 @@
+/// Error taxonomy and JSON envelope helpers for `dbf_call`.
+namespace db_mobile
+
+/// Stable error codes surfaced to hosts as `error.code`.
+@derive(Copy, Eq, Show)
+pub enum DbfError {
+    Locked,
+    NotInitialized,
+    AlreadyInitialized,
+    WrongPassphrase,
+    InvalidBiometric,
+    NotFound,
+    InvalidInput,
+    Forbidden,
+    Conflict,
+    Expired,
+    Network,
+    Corrupt,
+    Io,
+    Busy,
+    Unsupported,
+}
+
+/// One failed request: a stable code plus a human-readable message.
+@derive(Show)
+pub struct DbfFail { pub code: DbfError, pub msg: str }
+
+pub fn dbf_err_code(e: DbfError) -> str {
+    match e {
+        DbfError.Locked => "locked",
+        DbfError.NotInitialized => "not_initialized",
+        DbfError.AlreadyInitialized => "already_initialized",
+        DbfError.WrongPassphrase => "wrong_passphrase",
+        DbfError.InvalidBiometric => "invalid_biometric",
+        DbfError.NotFound => "not_found",
+        DbfError.InvalidInput => "invalid_input",
+        DbfError.Forbidden => "forbidden",
+        DbfError.Conflict => "conflict",
+        DbfError.Expired => "expired",
+        DbfError.Network => "network",
+        DbfError.Corrupt => "corrupt",
+        DbfError.Io => "io",
+        DbfError.Busy => "busy",
+        DbfError.Unsupported => "unsupported",
+    }
+}
+
+pub fn dbf_fail(code: DbfError, msg: str) -> DbfFail { DbfFail { code: code, msg: msg.clone() } }
+
+pub fn dbf_bad_input(msg: str) -> DbfFail { dbf_fail(.InvalidInput, msg) }
+
+@derive(std.Json)
+priv struct DbfErrBody { code: str, message: str }
+
+@derive(std.Json)
+priv struct DbfErrEnvelope { ok: bool, error: DbfErrBody }
+
+pub fn dbf_err_json(code: DbfError, msg: str) -> str {
+    std.json.encode(DbfErrEnvelope { ok: false, error: DbfErrBody { code: dbf_err_code(code), message: msg.clone() } })
+}
+
+/// Wraps an already-encoded JSON value as `{"ok":true,"result":<value>}`.
+pub fn dbf_ok_json(result: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(result.len() + 24u64)
+    out.push_str("{\"ok\":true,\"result\":")
+    out.push_str(result)
+    out.push_str("}")
+    (out.to_str() ?? "{\"ok\":true,\"result\":null}")
+}
+
+pub fn dbf_cli_fail(e: deadbolt.CliError) -> DbfFail {
+    let msg = deadbolt.la_err_text(e)
+    match e {
+        deadbolt.CliError.Auth => dbf_fail(.WrongPassphrase, msg),
+        deadbolt.CliError.NotFound => dbf_fail(.NotFound, msg),
+        deadbolt.CliError.Exists => dbf_fail(.Conflict, msg),
+        deadbolt.CliError.Corrupt => dbf_fail(.Corrupt, msg),
+        deadbolt.CliError.Io | deadbolt.CliError.Store => dbf_fail(.Io, msg),
+        deadbolt.CliError.Net | deadbolt.CliError.Timeout => dbf_fail(.Network, msg),
+        deadbolt.CliError.Usage | deadbolt.CliError.Crypto | deadbolt.CliError.Vault | deadbolt.CliError.Broker => dbf_fail(.InvalidInput, msg),
+    }
+}
+
+pub fn dbf_decode<T: std.Json>(req: [u8]) -> T fails { DbfFail } {
+    try { std.json.decode_bytes<T>(req)? } catch { b => fail dbf_bad_input("bad request: ${b.format()}") }
+}
+
+pub fn dbf_json_str(s: str) -> str { std.json.encode(s) }
+
+pub fn dbf_json_bool(b: bool) -> str { if b { "true" } else { "false" } }
+
+pub fn dbf_parse_handle(s: str) -> u64 fails { DbfFail } {
+    try { std.num.parse_u64(s)? } catch { _ => fail dbf_fail(.Locked, "session is locked") }
+}
+
+pub fn dbf_handle_str(h: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, h)
+    s
+}
+
+pub fn dbf_hex(b: [u8]) -> str { deadbolt.hx_encode(b) }
+
+pub fn dbf_unhex(s: str) -> Vec<u8> fails { DbfFail } {
+    try { deadbolt.hx_decode(s)? } catch { _ => fail dbf_bad_input("expected hex") }
+}
+
+pub fn dbf_rand(n: u64) -> Vec<u8> needs { std.sys.Random } fails { DbfFail } {
+    try { deadbolt.hx_rand_bytes(n)? } catch { _ => fail dbf_fail(.Io, "randomness unavailable") }
+}
+
+pub fn dbf_copy32(src: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { out[i] = src[at + i] }
+    out
+}
+
+pub fn dbf_copy24(src: [u8], at: u64) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    for i in 0u64..24u64 { out[i] = src[at + i] }
+    out
+}
+
+pub fn dbf_copy16(src: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { out[i] = src[at + i] }
+    out
+}
+
+pub fn dbf_push_u32(mut b: std.bytes.Bytes, v: u32) { b.push_u32_le(v) }
+
+pub fn dbf_push_u64(mut b: std.bytes.Bytes, v: u64) { b.push_u64_le(v) }
+
+pub fn dbf_get_u32(src: [u8], at: u64) -> u32 {
+    src[at].to_u32() | (src[at + 1u64].to_u32() << 8u32) | (src[at + 2u64].to_u32() << 16u32) | (src[at + 3u64].to_u32() << 24u32)
+}
+
+pub fn dbf_get_u64(src: [u8], at: u64) -> u64 {
+    let v: u64 = 0u64
+    for i in 0u64..8u64 { v |= src[at + i].to_u64() << (i * 8u64) }
+    v
+}
+
+pub fn dbf_path(a: str, b: str) -> str { std.path.join(a, b) }
+
+pub fn dbf_read(path: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { DbfFail } {
+    try { std.sys.Fs.read_regular_bounded(path, max)? } catch { _ => fail dbf_fail(.Io, "cannot read ${path}") }
+}
+
+pub fn dbf_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { DbfFail } {
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch { _ => fail dbf_fail(.Io, "cannot write ${path}") }
+}
+
+pub fn dbf_mkdirs(path: str) needs { std.sys.Fs } fails { DbfFail } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { _ => fail dbf_fail(.Io, "cannot create directory") }
+}
+
+pub fn dbf_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+pub fn dbf_remove(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_os(std.path.OsPath.from_str(path))? }
+}
+
+pub fn dbf_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { DbfFail } {
+    try { db_crypto.cmt_seal(key, nonce, aad, plain)? } catch { _ => fail dbf_fail(.Corrupt, "seal failed") }
+}
+
+pub fn dbf_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8], code: DbfError) -> Vec<u8> fails { DbfFail } {
+    try { db_crypto.cmt_open(key, nonce, aad, sealed)? } catch { _ => fail dbf_fail(code, "authentication failed") }
+}
+
+pub fn dbf_now_secs() -> u64 needs { std.sys.Clock } { deadbolt.hx_now_secs() }

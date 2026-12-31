@@ -36,3 +36,41 @@ pub fn dbf_device_call(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i3
         deadbolt_wasm.dbw_device_call_sys(h, req, mut out, mut written)
     }
 }
+
+/// Mobile app API (iOS / Android hosts): one JSON request in, a parked JSON response
+/// out (see `pkg/db_mobile/MOBILE.md`). Returns a response handle (`0` only if the
+/// handle table is full); size it with `dbf_response_len`, then `dbf_response_take`.
+@export("dbf_mobile_call")
+pub fn dbf_mobile_call(req: [u8]) -> u64 {
+    provide {
+        crypto.awslc.Sys,
+        crypto.awslc.Live,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.SystemStdio,
+    } {
+        db_mobile.dbf_call_impl(req)
+    }
+}
+
+/// Mobile API version (`0x00010000`, 1.0.0).
+@export("dbf_mobile_version")
+pub fn dbf_mobile_version() -> u32 { db_mobile.DBF_MOBILE_VERSION }
+
+/// Byte length of a pending response, or `0` for an unknown handle.
+@export("dbf_response_len")
+pub fn dbf_response_len(resp: u64) -> u64 { db_mobile.dbf_response_len_impl(resp) }
+
+/// Copies a response into `out`, wipes and frees it. Returns bytes written,
+/// `-2` if `out` is too small (the response stays pending), or `-1` for an unknown handle.
+@export("dbf_response_take")
+pub fn dbf_response_take(resp: u64, mut out: [u8]) -> i64 { db_mobile.dbf_response_take_impl(resp, mut out) }
+
+/// Wipes and frees a pending response without reading it.
+@export("dbf_response_free")
+pub fn dbf_response_free(resp: u64) { db_mobile.dbf_response_free_impl(resp) }

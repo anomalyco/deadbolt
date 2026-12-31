@@ -1,0 +1,278 @@
+/// Mobile device store: one passphrase (or a biometric wrapping key) opens a sealed
+/// keyring holding each local vault's random 256-bit password and 2SKD secret key.
+///
+/// Layout under the private directory:
+///   `device.dbd`  "DBDV"|ver|mem_kib|time|lanes|salt[16]|nonce[24]|CMT(K_pass, K_dev)
+///   `device.bio`  "DBBI"|ver|nonce[24]|CMT(K_bio, K_dev)
+///   `keyring.dbk` "DBKR"|ver|nonce[24]|CMT(K_dev, keyring JSON)
+///   `vaults/<vault_id>/` the vault folders themselves.
+namespace db_mobile
+
+priv const DBF_DEV_FILE: str = "device.dbd"
+priv const DBF_BIO_FILE: str = "device.bio"
+priv const DBF_RING_FILE: str = "keyring.dbk"
+priv const DBF_DEV_AAD: str = "deadbolt.v1.mobile-device-pass"
+priv const DBF_BIO_AAD: str = "deadbolt.v1.mobile-device-bio"
+priv const DBF_RING_AAD: str = "deadbolt.v1.mobile-keyring"
+priv const DBF_MAX_RING: u64 = 4_194_304u64
+
+@derive(std.Json)
+pub struct DbfRingVault {
+    pub id: str,
+    pub name: str,
+    pub dir: str,
+    pub password: str,
+    pub secret_key: str,
+    pub is_default: bool = false,
+    pub recovery_pending: bool = false,
+}
+
+@derive(std.Json)
+pub struct DbfRing {
+    pub device_name: str,
+    pub vaults: Vec<DbfRingVault> = [],
+}
+
+pub struct DbfOpenVault { pub id: str, pub sess: deadbolt.LaSession }
+
+/// An unlocked device: the keyring plus lazily unlocked vault sessions.
+pub struct DbfSession {
+    pub private_dir: str,
+    pub shared_dir: str,
+    pub k_dev: [u8; 32],
+    pub ring: DbfRing,
+    pub open: Vec<DbfOpenVault>,
+}
+
+pub fn dbf_wipe_ring(mut ring: DbfRing) {
+    for v in mut ring.vaults {
+        v.password = ""
+        v.secret_key = ""
+    }
+}
+
+pub fn dbf_wipe_session(mut s: DbfSession) {
+    db_crypto.wipe_bytes(mut s.k_dev)
+    for o in mut s.open { deadbolt.la_wipe(mut o.sess) }
+    s.open = []
+    dbf_wipe_ring(mut s.ring)
+}
+
+pub fn dbf_device_initialized(private_dir: str) -> bool needs { crypto.Crypto, std.sys.Fs } {
+    dbf_exists(dbf_path(private_dir, DBF_DEV_FILE)) && dbf_exists(dbf_path(private_dir, DBF_RING_FILE))
+}
+
+priv fn dbf_kdf(fast: bool) -> db_crypto.Argon2Params {
+    if fast {
+        db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
+    } else {
+        db_crypto.argon2_default()
+    }
+}
+
+/// Fixed minimal KDF for vaults whose password is a random 256-bit keyring secret.
+pub fn dbf_vault_kdf() -> db_crypto.Argon2Params {
+    db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
+}
+
+priv fn dbf_pass_key(params: db_crypto.Argon2Params, passphrase: str, salt: [u8]) -> [u8; 32] fails { DbfFail } {
+    let empty: [u8; 0] = []
+    let pw = std.bytes.of_str(passphrase)
+    defer db_crypto.wipe_bytes(mut pw)
+    let out = try { db_crypto.argon2id_derive_checked(params, pw, salt, empty, std.bytes.of_str(DBF_DEV_AAD), 32u64)? }
+        catch { _ => fail dbf_fail(.Corrupt, "bad device KDF parameters") }
+    defer db_crypto.wipe_bytes(mut out)
+    dbf_copy32(out, 0u64)
+}
+
+priv fn dbf_write_pass_slot(private_dir: str, k_dev: [u8; 32], passphrase: str, fast: bool) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    let params = dbf_kdf(fast)
+    let rnd = dbf_rand(40u64)?
+    let salt = dbf_copy16(rnd, 0u64)
+    let nonce = dbf_copy24(rnd, 16u64)
+    let key = dbf_pass_key(params, passphrase, salt)?
+    defer db_crypto.wipe_bytes(mut key)
+    let ct = dbf_seal(key, nonce, std.bytes.of_str(DBF_DEV_AAD), k_dev)?
+    let b = std.bytes.Bytes.new()
+    b.push_str("DBDV")
+    b.push_byte(1u8)
+    b.push_u32_le(params.mem_kib)
+    b.push_u32_le(params.time_cost)
+    b.push_u32_le(params.lanes)
+    b.push_bytes(salt)
+    b.push_bytes(nonce)
+    b.push_bytes(ct)
+    dbf_write(dbf_path(private_dir, DBF_DEV_FILE), b.view_of())?
+}
+
+priv fn dbf_open_pass_slot(private_dir: str, passphrase: str) -> [u8; 32] needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let path = dbf_path(private_dir, DBF_DEV_FILE)
+    if !dbf_exists(path) { fail dbf_fail(.NotInitialized, "this device is not set up") }
+    let raw = dbf_read(path, 4096u64)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 57u64 + 32u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 68u8 || v[3u64] != 86u8 || v[4u64] != 1u8 {
+        fail dbf_fail(.Corrupt, "device file is damaged")
+    }
+    let params = db_crypto.Argon2Params { mem_kib: dbf_get_u32(v, 5u64), time_cost: dbf_get_u32(v, 9u64), lanes: dbf_get_u32(v, 13u64) }
+    let key = dbf_pass_key(params, passphrase, v[17u64..33u64])?
+    defer db_crypto.wipe_bytes(mut key)
+    let nonce = dbf_copy24(v, 33u64)
+    let pt = dbf_open(key, nonce, std.bytes.of_str(DBF_DEV_AAD), v[57u64..v.len()], .WrongPassphrase)?
+    defer db_crypto.wipe_bytes(mut pt)
+    if pt.len() != 32u64 { fail dbf_fail(.Corrupt, "device file is damaged") }
+    dbf_copy32(pt, 0u64)
+}
+
+pub fn dbf_save_ring(private_dir: str, k_dev: [u8; 32], ring: DbfRing) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    let js = std.bytes.of_str(std.json.encode(ring))
+    defer db_crypto.wipe_bytes(mut js)
+    let nonce = dbf_copy24(dbf_rand(24u64)?, 0u64)
+    let ct = dbf_seal(k_dev, nonce, std.bytes.of_str(DBF_RING_AAD), js)?
+    let b = std.bytes.Bytes.new()
+    b.push_str("DBKR")
+    b.push_byte(1u8)
+    b.push_bytes(nonce)
+    b.push_bytes(ct)
+    dbf_write(dbf_path(private_dir, DBF_RING_FILE), b.view_of())?
+}
+
+priv fn dbf_load_ring(private_dir: str, k_dev: [u8; 32], code: DbfError) -> DbfRing needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let raw = dbf_read(dbf_path(private_dir, DBF_RING_FILE), DBF_MAX_RING)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 29u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 75u8 || v[3u64] != 82u8 || v[4u64] != 1u8 {
+        fail dbf_fail(.Corrupt, "keyring is damaged")
+    }
+    let pt = dbf_open(k_dev, dbf_copy24(v, 5u64), std.bytes.of_str(DBF_RING_AAD), v[29u64..v.len()], code)?
+    defer db_crypto.wipe_bytes(mut pt)
+    try { std.json.decode_bytes<DbfRing>(pt)? } catch { _ => fail dbf_fail(.Corrupt, "keyring is damaged") }
+}
+
+pub fn dbf_park_session(move s: DbfSession) -> u64 fails { DbfFail } {
+    match std.hot.try_box_new_shared<DbfSession>(move s) {
+        .Ok(h) => h
+        .Err(back) => {
+            let b = back
+            dbf_wipe_session(mut b)
+            fail dbf_fail(.Busy, "too many open sessions")
+        }
+    }
+}
+
+pub fn dbf_device_setup(
+    private_dir: str, shared_dir: str, passphrase: str, device_name: str, fast: bool,
+) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    if passphrase.len() < 8u64 { fail dbf_bad_input("passphrase must be at least 8 characters") }
+    if dbf_device_initialized(private_dir) { fail dbf_fail(.AlreadyInitialized, "this device is already set up") }
+    dbf_mkdirs(private_dir)?
+    dbf_mkdirs(shared_dir)?
+    let k_dev = dbf_copy32(dbf_rand(32u64)?, 0u64)
+    errdefer db_crypto.wipe_bytes(mut k_dev)
+    let ring = DbfRing { device_name: device_name.clone(), vaults: [] }
+    dbf_save_ring(private_dir, k_dev, ring)?
+    dbf_write_pass_slot(private_dir, k_dev, passphrase, fast)?
+    dbf_park_session(DbfSession { private_dir: private_dir.clone(), shared_dir: shared_dir.clone(), k_dev: k_dev, ring: move ring, open: [] })?
+}
+
+pub fn dbf_device_unlock(private_dir: str, shared_dir: str, passphrase: str) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let k_dev = dbf_open_pass_slot(private_dir, passphrase)?
+    errdefer db_crypto.wipe_bytes(mut k_dev)
+    let ring = dbf_load_ring(private_dir, k_dev, .Corrupt)?
+    dbf_park_session(DbfSession { private_dir: private_dir.clone(), shared_dir: shared_dir.clone(), k_dev: k_dev, ring: move ring, open: [] })?
+}
+
+pub fn dbf_device_unlock_bio(private_dir: str, shared_dir: str, wrapping_key: [u8]) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    if wrapping_key.len() != 32u64 { fail dbf_fail(.InvalidBiometric, "biometric key rejected") }
+    let path = dbf_path(private_dir, DBF_BIO_FILE)
+    if !dbf_exists(path) { fail dbf_fail(.InvalidBiometric, "biometric unlock is not enrolled") }
+    let raw = dbf_read(path, 4096u64)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 29u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 66u8 || v[3u64] != 73u8 {
+        fail dbf_fail(.InvalidBiometric, "biometric slot is damaged")
+    }
+    let wk = dbf_copy32(wrapping_key, 0u64)
+    defer db_crypto.wipe_bytes(mut wk)
+    let pt = dbf_open(wk, dbf_copy24(v, 5u64), std.bytes.of_str(DBF_BIO_AAD), v[29u64..v.len()], .InvalidBiometric)?
+    defer db_crypto.wipe_bytes(mut pt)
+    if pt.len() != 32u64 { fail dbf_fail(.InvalidBiometric, "biometric slot is damaged") }
+    let k_dev = dbf_copy32(pt, 0u64)
+    errdefer db_crypto.wipe_bytes(mut k_dev)
+    let ring = dbf_load_ring(private_dir, k_dev, .InvalidBiometric)?
+    dbf_park_session(DbfSession { private_dir: private_dir.clone(), shared_dir: shared_dir.clone(), k_dev: k_dev, ring: move ring, open: [] })?
+}
+
+pub fn dbf_bio_enrolled(private_dir: str) -> bool needs { crypto.Crypto, std.sys.Fs } { dbf_exists(dbf_path(private_dir, DBF_BIO_FILE)) }
+
+pub fn dbf_bio_clear(private_dir: str) needs { crypto.Crypto, std.sys.Fs } { dbf_remove(dbf_path(private_dir, DBF_BIO_FILE)) }
+
+/// Writes a fresh biometric slot and returns its 32-byte wrapping key (the host keeps it
+/// behind Face ID / BiometricPrompt; Blood never stores it).
+pub fn dbf_bio_enroll(s: DbfSession) -> Vec<u8> needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    let rnd = dbf_rand(56u64)?
+    let wk = dbf_copy32(rnd, 0u64)
+    defer db_crypto.wipe_bytes(mut wk)
+    let nonce = dbf_copy24(rnd, 32u64)
+    let ct = dbf_seal(wk, nonce, std.bytes.of_str(DBF_BIO_AAD), s.k_dev)?
+    let b = std.bytes.Bytes.new()
+    b.push_str("DBBI")
+    b.push_byte(1u8)
+    b.push_bytes(nonce)
+    b.push_bytes(ct)
+    dbf_write(dbf_path(s.private_dir, DBF_BIO_FILE), b.view_of())?
+    let out: Vec<u8> = []
+    out.push_bytes(wk)
+    out
+}
+
+pub fn dbf_change_passphrase(s: DbfSession, passphrase: str, fast: bool) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    if passphrase.len() < 8u64 { fail dbf_bad_input("passphrase must be at least 8 characters") }
+    dbf_write_pass_slot(s.private_dir, s.k_dev, passphrase, fast)?
+}
+
+/// Claims a parked session for one op; the caller must `dbf_put_session` it back.
+pub fn dbf_claim(h: u64) -> DbfSession fails { DbfFail } {
+    match std.hot.try_box_claim<DbfSession>(h) {
+        .Claimed { value } => value
+        .Busy => fail dbf_fail(.Busy, "session is busy")
+        .Invalid => fail dbf_fail(.Locked, "session is locked")
+    }
+}
+
+pub fn dbf_put_session(h: u64, move s: DbfSession) { std.hot.box_put<DbfSession>(h, move s) }
+
+pub fn dbf_lock(h: u64) {
+    match std.hot.try_box_into_inner<DbfSession>(h) {
+        .Some(s) => {
+            let ss = s
+            dbf_wipe_session(mut ss)
+        }
+        .None => ()
+    }
+}
+
+pub fn dbf_ring_index(s: DbfSession, vault: str) -> u64 fails { DbfFail } {
+    for i in 0u64..s.ring.vaults.len() {
+        if s.ring.vaults[i].id == vault { return i }
+    }
+    fail dbf_fail(.NotFound, "no vault ${vault}")
+}
+
+pub fn dbf_vault_dir(s: DbfSession, i: u64) -> str { dbf_path(s.private_dir, s.ring.vaults[i].dir) }
+
+/// Index into `s.open` of `vault`'s unlocked session, unlocking it on first use.
+pub fn dbf_vault(mut s: DbfSession, vault: str) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    for i in 0u64..s.open.len() {
+        if s.open[i].id == vault { return i }
+    }
+    let ri = dbf_ring_index(s, vault)?
+    let dir = dbf_vault_dir(s, ri)
+    let rv = s.ring.vaults[ri]
+    let sess = try { deadbolt.la_unlock(dir, rv.password, rv.secret_key)? } catch { e => fail dbf_cli_fail(e) }
+    s.open.push(DbfOpenVault { id: vault.clone(), sess: move sess })
+    s.open.len() - 1u64
+}
+
+/// Drops every unlocked vault session; each reopens lazily (minimal per-vault KDF).
+pub fn dbf_forget_open(mut s: DbfSession) {
+    for o in mut s.open { deadbolt.la_wipe(mut o.sess) }
+    s.open = []
+}

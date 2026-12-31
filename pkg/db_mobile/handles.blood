@@ -1,0 +1,56 @@
+/// Opaque `std.hot` handles for responses, unlocked sessions, and viewers.
+namespace db_mobile
+
+pub const DBF_MOBILE_VERSION: u32 = 0x00010000u32
+
+pub struct DbfResponse { bytes: std.bytes.Bytes }
+
+pub fn dbf_park(move s: str) -> u64 {
+    let b = std.bytes.Bytes.from_vec(std.bytes.of_str(s))
+    match std.hot.try_box_new_shared<DbfResponse>(DbfResponse { bytes: move b }) {
+        .Ok(h) => h
+        .Err(r) => {
+            let rr = r
+            rr.bytes.zeroize()
+            0u64
+        }
+    }
+}
+
+pub fn dbf_response_len_impl(resp: u64) -> u64 {
+    let r = match std.hot.try_box_claim<DbfResponse>(resp) {
+        .Claimed { value } => value
+        _ => return 0u64
+    }
+    let n = r.bytes.len()
+    std.hot.box_put<DbfResponse>(resp, move r)
+    n
+}
+
+pub fn dbf_response_take_impl(resp: u64, mut out: [u8]) -> i64 {
+    let r = match std.hot.try_box_claim<DbfResponse>(resp) {
+        .Claimed { value } => value
+        _ => return -1i64
+    }
+    let n = r.bytes.len()
+    if out.len() < n {
+        std.hot.box_put<DbfResponse>(resp, move r)
+        return -2i64
+    }
+    let v: [u8] = r.bytes.view_of()
+    for i in 0u64..n { out[i] = v[i] }
+    r.bytes.zeroize()
+    std.hot.box_put<DbfResponse>(resp, move r)
+    dbf_response_free_impl(resp)
+    n.to_i64()
+}
+
+pub fn dbf_response_free_impl(resp: u64) {
+    match std.hot.try_box_into_inner<DbfResponse>(resp) {
+        .Some(r) => {
+            let rr = r
+            rr.bytes.zeroize()
+        }
+        .None => ()
+    }
+}

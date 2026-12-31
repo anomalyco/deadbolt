@@ -1,0 +1,14 @@
+/// iOS static C ABI (`DeadboltCore.xcframework`): the `db_mobile` API as `dbf_mobile_*` /
+/// `dbf_response_*`. Blood v0.0.28 refuses `--emit staticlib` for packages that link
+/// `crypto.awslc`'s prebuilt archives, so this root wires the pure-Blood
+/// `crypto.Unaudited` backend (as the browser build does) until v0.0.29 lifts that.
+Package {
+    name: "db_ffi_ios"
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: []
+    ffi: .Some { value: Ffi { symbols: ["dbf_*"] } }
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "db_mobile", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+    ]
+}

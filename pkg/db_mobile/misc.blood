@@ -1,0 +1,94 @@
+/// Stateless helpers (generator, TOTP, passphrase check, item schemas) and the
+/// pairing / sync wrappers for an unlocked device session.
+namespace db_mobile
+
+@derive(std.Json)
+pub struct DbfPassCheck { pub valid: bool, pub score: u8, pub summary: str }
+
+@derive(std.Json)
+pub struct DbfFieldSchema { pub name: str, pub kind: str, pub required: bool, pub multiline: bool, pub label: str }
+
+@derive(std.Json)
+pub struct DbfItemSchema { pub kind: str, pub singular: str, pub plural: str, pub primary_field: Option<str>, pub fields: Vec<DbfFieldSchema> }
+
+pub fn dbf_gen_password(len: u64, lower: bool, upper: bool, digits: bool, symbols: bool, avoid_ambiguous: bool) -> str needs { crypto.Crypto, std.sys.Random } fails { DbfFail } {
+    let ent = dbf_rand(64u64)?
+    defer db_crypto.wipe_bytes(mut ent)
+    let opts = db_crypto.PassgenOpts { len: len, lower: lower, upper: upper, digits: digits, symbols: symbols, avoid_ambiguous: avoid_ambiguous }
+    try { db_crypto.pg_generate_password(opts, ent)? } catch { _ => fail dbf_bad_input("invalid password options") }
+}
+
+pub fn dbf_gen_passphrase(words: u64, sep: str) -> str needs { crypto.Crypto, std.sys.Random } fails { DbfFail } {
+    let ent = dbf_rand(64u64)?
+    defer db_crypto.wipe_bytes(mut ent)
+    try { db_crypto.pg_passphrase(words, sep, ent)? } catch { _ => fail dbf_bad_input("invalid passphrase options") }
+}
+
+/// Length- and variety-based passphrase gate for device setup (no dictionary model).
+pub fn dbf_pass_check(p: str) -> DbfPassCheck {
+    let n = p.len()
+    if n < 8u64 { return DbfPassCheck { valid: false, score: 0u8, summary: "At least 8 characters required" } }
+    let lower = false
+    let upper = false
+    let digit = false
+    let other = false
+    let spaces: u64 = 0u64
+    for i in 0u64..n {
+        let b = p.byte(i)
+        if b >= 97u8 && b <= 122u8 { lower = true }
+        else if b >= 65u8 && b <= 90u8 { upper = true }
+        else if b >= 48u8 && b <= 57u8 { digit = true }
+        else if b == 32u8 || b == 45u8 { spaces += 1u64; other = true }
+        else { other = true }
+    }
+    let classes: u64 = (if lower { 1u64 } else { 0u64 }) + (if upper { 1u64 } else { 0u64 }) + (if digit { 1u64 } else { 0u64 }) + (if other { 1u64 } else { 0u64 })
+    if n >= 20u64 || (spaces >= 3u64 && n >= 16u64) { return DbfPassCheck { valid: true, score: 4u8, summary: "Strong passphrase" } }
+    if n >= 12u64 && classes >= 2u64 { return DbfPassCheck { valid: true, score: 2u8, summary: "Fair passphrase" } }
+    DbfPassCheck { valid: false, score: 1u8, summary: "Too easy to guess; add another word" }
+}
+
+priv fn dbf_field_schema_kind(k: db_vault.FieldKind) -> str {
+    match k {
+        db_vault.FieldKind.Text => "text",
+        db_vault.FieldKind.Secret => "secret",
+        db_vault.FieldKind.Url => "url",
+        db_vault.FieldKind.Email => "text",
+        db_vault.FieldKind.Multiline => "note",
+        db_vault.FieldKind.Totp => "otp",
+    }
+}
+
+pub fn dbf_schemas() -> Vec<DbfItemSchema> {
+    let out: Vec<DbfItemSchema> = []
+    for t in db_vault.tpl_builtins() {
+        let kind = dbf_kind(t.id)
+        let fields: Vec<DbfFieldSchema> = []
+        if kind == "login" {
+            fields.push(DbfFieldSchema { name: "username", kind: "text", required: false, multiline: false, label: "Username" })
+            fields.push(DbfFieldSchema { name: "password", kind: "secret", required: false, multiline: false, label: "Password" })
+            fields.push(DbfFieldSchema { name: "url", kind: "url", required: false, multiline: false, label: "Website" })
+            fields.push(DbfFieldSchema { name: "otp", kind: "otp", required: false, multiline: false, label: "One-time code" })
+        } else if kind == "note" {
+            fields.push(DbfFieldSchema { name: "notes", kind: "note", required: true, multiline: true, label: "Note" })
+        } else {
+            for f in t.fields {
+                let fk = dbf_field_schema_kind(f.kind)
+                fields.push(DbfFieldSchema { name: f.name.replace("_", "-"), kind: fk.clone(), required: f.required, multiline: fk == "note", label: f.label.clone() })
+            }
+        }
+        if kind != "note" { fields.push(DbfFieldSchema { name: "notes", kind: "note", required: false, multiline: true, label: "Notes" }) }
+        let primary: Option<str> = if fields.len() > 0u64 { .Some(fields[0u64].name.clone()) } else { .None }
+        out.push(DbfItemSchema {
+            kind: kind, singular: std.text.ascii_lower_str(t.name), plural: "${std.text.ascii_lower_str(t.name)}s",
+            primary_field: primary, fields: move fields,
+        })
+    }
+    out
+}
+
+pub fn dbf_sync(mut s: DbfSession, vault: str, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+    let oi = dbf_vault(mut s, vault)?
+    let msg = try { deadbolt.la_sync_once(s.open[oi].sess, relay, timeout_ms)? } catch { e => fail dbf_cli_fail(e) }
+    dbf_forget_open(mut s)
+    msg
+}

@@ -1,0 +1,409 @@
+/// Zero-KDF AutoFill viewer: the unlocked app repacks each vault into a sealed
+/// `viewer.pack` in the shared container plus a small secret `bundle` (pack key and
+/// outbox key) the host keeps behind biometrics. Extensions open the pack with the
+/// bundle alone, fill from it, and queue new logins into a sealed `outbox/` that the
+/// app drains on its next repack.
+///
+///   `v/<vault_id>/viewer.pack` "DBVP"|ver|gen u64|expires u64|nonce[24]|CMT(K_pack, entries JSON)
+///   bundle                     "DBVB"|ver|vault_id hex[64]|gen u64|expires u64|K_pack[32]|K_outbox[32]
+///   `v/<vault_id>/outbox/*.dbo` "DBOX"|ver|nonce[24]|CMT(K_outbox, login JSON)
+namespace db_mobile
+
+priv const DBF_PACK_AAD: str = "deadbolt.v1.mobile-viewer"
+priv const DBF_OUTBOX_AAD: str = "deadbolt.v1.mobile-outbox"
+priv const DBF_OUTBOX_KDF: str = "deadbolt.v1.mobile-outbox-key"
+priv const DBF_BUNDLE_LEN: u64 = 149u64
+priv const DBF_PACK_TTL: u64 = 2_592_000u64
+priv const DBF_MAX_PACK: u64 = 33_554_432u64
+
+@derive(std.Json)
+pub struct DbfViewEntry {
+    pub item_id: str,
+    pub kind: str,
+    pub title: str,
+    pub username: str = "",
+    pub urls: Vec<str> = [],
+    pub domains: Vec<str> = [],
+    pub password: str = "",
+    pub totp: str = "",
+    pub notes: str = "",
+}
+
+@derive(std.Json)
+pub struct DbfViewPack { pub vault_id: str, pub entries: Vec<DbfViewEntry> = [] }
+
+@derive(std.Json)
+pub struct DbfViewerHit {
+    pub vault_id: str,
+    pub item_id: str,
+    pub kind: str,
+    pub title: str,
+    pub username: Option<str>,
+    pub urls: Vec<str>,
+    pub domains: Vec<str>,
+    pub has_password: bool,
+    pub has_totp: bool,
+}
+
+@derive(std.Json)
+pub struct DbfRepack {
+    pub vault_id: str,
+    pub vault_dir: str,
+    pub generation: u64,
+    pub item_count: u64,
+    pub expires_unix: u64,
+    pub drained_outbox: u32,
+    pub rejected_outbox: u32,
+    pub bundle: str,
+}
+
+@derive(std.Json)
+pub struct DbfIdentity {
+    pub vault_id: str,
+    pub item_id: str,
+    pub kind: str,
+    pub title: str,
+    pub username: Option<str>,
+    pub urls: Vec<str>,
+    pub has_totp: bool,
+    pub has_password: bool,
+    pub domains: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct DbfOutboxLogin { pub title: str = "", pub username: str = "", pub password: str = "", pub url: str = "", pub item_id: str = "" }
+
+@derive(std.Json)
+pub struct DbfTotp { pub code: str, pub period: u32, pub valid_until: u64, pub remaining_ms: u64 }
+
+/// An opened pack held behind a `std.hot` handle.
+pub struct DbfViewer { pub vault_id: str, pub vault_dir: str, pub k_outbox: [u8; 32], pub entries: Vec<DbfViewEntry> }
+
+// --- domains and TOTP ---
+
+/// Lowercased host of a URL or bare host (`https://a.b.com:8/x` -> `a.b.com`).
+pub fn dbf_host(url: str) -> str {
+    let s = std.text.ascii_lower_str(url.trim())
+    let start: u64 = match try s.find("://") { .Ok(i) => i + 3u64, .Err(_) => 0u64 }
+    let end: u64 = s.len()
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b == 47u8 || b == 58u8 || b == 63u8 || b == 35u8 { end = i; break }
+    }
+    let host = s[start..end].clone()
+    let at: u64 = match try host.find("@") { .Ok(i) => i + 1u64, .Err(_) => 0u64 }
+    let h = host[at..host.len()].clone()
+    if h.starts_with("www.") { h[4u64..h.len()].clone() } else { h }
+}
+
+/// Registrable-ish site: the last two labels (three under common two-level suffixes).
+pub fn dbf_site(host: str) -> str {
+    let labels = host.split(".")
+    let n = labels.len()
+    if n <= 2u64 { return host.clone() }
+    let sld = labels[n - 2u64]
+    let take: u64 = if (sld == "co" || sld == "com" || sld == "org" || sld == "net" || sld == "ac" || sld == "gov") && labels[n - 1u64].len() == 2u64 { 3u64 } else { 2u64 }
+    std.text.join(labels.slice(n - take, n), ".")
+}
+
+pub fn dbf_site_matches(query_host: str, domain: str) -> bool {
+    if query_host.len() == 0u64 || domain.len() == 0u64 { return false }
+    query_host == domain || query_host.ends_with(".${domain}") || dbf_site(query_host) == domain
+}
+
+pub fn dbf_totp_now(value: str, now_ms: u64) -> DbfTotp fails { DbfFail } {
+    let v = value.trim()
+    let (secret, algo, digits, period): (Vec<u8>, db_crypto.TotpAlgo, u8, u64) = if v.starts_with("otpauth://") {
+        let spec = try { db_crypto.totp_parse_uri(v)? } catch { _ => fail dbf_bad_input("invalid one-time code link") }
+        (spec.secret.clone(), spec.algo, spec.digits, spec.period)
+    } else {
+        let sec = try { db_crypto.totp_base32_decode(v.replace(" ", ""))? } catch { _ => fail dbf_bad_input("invalid one-time code secret") }
+        (move sec, db_crypto.TotpAlgo.Sha1, 6u8, 30u64)
+    }
+    defer db_crypto.wipe_bytes(mut secret)
+    let secs = now_ms / 1000u64
+    let (code, remaining) = try { db_crypto.totp_code(secret, secs, algo, digits, period)? } catch { _ => fail dbf_bad_input("invalid one-time code") }
+    let rem_ms = remaining * 1000u64 - (now_ms % 1000u64)
+    DbfTotp { code: code, period: period.to_u32(), valid_until: secs + remaining, remaining_ms: rem_ms }
+}
+
+// --- repack (app side, unlocked) ---
+
+priv fn dbf_outbox_key(k_epoch: [u8; 32], vault_id: str) -> [u8; 32] fails { DbfFail } {
+    let m = std.bytes.Bytes.new()
+    defer m.zeroize()
+    m.push_bytes(k_epoch)
+    m.push_str(vault_id)
+    try { db_crypto.blake3_derive_key(DBF_OUTBOX_KDF, m.view_of())? } catch { _ => fail dbf_fail(.Corrupt, "key derivation failed") }
+}
+
+priv fn dbf_pack_aad(vault_id: str, gen: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(DBF_PACK_AAD)
+    b.push_str(vault_id)
+    b.push_u64_le(gen)
+    b.into_vec()
+}
+
+priv fn dbf_outbox_aad(vault_id: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(DBF_OUTBOX_AAD)
+    b.push_str(vault_id)
+    b.into_vec()
+}
+
+pub fn dbf_view_dir(shared_dir: str, vault: str) -> str { dbf_path(dbf_path(shared_dir, "v"), vault) }
+
+priv fn dbf_entry(it: deadbolt.LaItemFull) -> DbfViewEntry {
+    let e = DbfViewEntry { item_id: it.overview.id_hex.clone(), kind: dbf_kind(it.detail.template), title: it.overview.title.clone() }
+    for f in it.detail.fields {
+        if f.value.len() == 0u64 { continue }
+        if f.name == "username" { e.username = f.value.clone() }
+        else if f.name == "password" { e.password = f.value.clone() }
+        else if f.name == "url" || f.name == "endpoint" {
+            e.urls.push(f.value.clone())
+            let h = dbf_host(f.value)
+            if h.len() > 0u64 && !dbf_has(e.domains.view_of(), h) { e.domains.push(h) }
+        } else if dbf_is_totp(f.name, f.value) { e.totp = f.value.clone() }
+    }
+    e.notes = it.detail.notes.clone()
+    e
+}
+
+priv fn dbf_drain_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32]) -> (u32, u32) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let dir = dbf_path(dbf_view_dir(s.shared_dir, vault), "outbox")
+    let entries = std.sys.Fs.list(dir) ?? []
+    let drained: u32 = 0u32
+    let rejected: u32 = 0u32
+    let aad = dbf_outbox_aad(vault)
+    for ent in entries {
+        if !ent.name.ends_with(".dbo") { continue }
+        let path = dbf_path(dir, ent.name)
+        let ok = try { dbf_apply_outbox(mut s, vault, k_outbox, aad.view_of(), path)? }
+        if ok is .Ok(_) { drained += 1u32 } else { rejected += 1u32 }
+        dbf_remove(path)
+    }
+    (drained, rejected)
+}
+
+priv fn dbf_apply_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32], aad: [u8], path: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let raw = dbf_read(path, 65536u64)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 29u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 79u8 || v[3u64] != 88u8 { fail dbf_fail(.Corrupt, "bad outbox entry") }
+    let pt = dbf_open(k_outbox, dbf_copy24(v, 5u64), aad, v[29u64..v.len()], .Corrupt)?
+    defer db_crypto.wipe_bytes(mut pt)
+    let login = try { std.json.decode_bytes<DbfOutboxLogin>(pt)? } catch { _ => fail dbf_fail(.Corrupt, "bad outbox entry") }
+    if login.item_id.len() > 0u64 {
+        let set: Vec<DbfFieldInput> = [DbfFieldInput { name: "password", value: login.password.clone() }]
+        if login.username.len() > 0u64 { set.push(DbfFieldInput { name: "username", value: login.username.clone() }) }
+        let none: Vec<str> = []
+        dbf_update_item(mut s, vault, login.item_id, .None, set.view_of(), none.view_of(), .None, .None)?
+    } else {
+        let fields: Vec<DbfFieldInput> = [
+            DbfFieldInput { name: "username", value: login.username.clone() },
+            DbfFieldInput { name: "password", value: login.password.clone() },
+            DbfFieldInput { name: "url", value: login.url.clone() },
+        ]
+        let title = if login.title.len() > 0u64 { login.title.clone() } else { dbf_site(dbf_host(login.url)) }
+        let none: Vec<str> = []
+        let _ = dbf_create_item(mut s, vault, "login", title, fields.view_of(), none.view_of(), false)?
+    }
+}
+
+pub fn dbf_repack(mut s: DbfSession, vault: str, now: u64) -> DbfRepack needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let oi = dbf_vault(mut s, vault)?
+    let k_outbox = dbf_outbox_key(s.open[oi].sess.unlocked.k_epoch, vault)?
+    defer db_crypto.wipe_bytes(mut k_outbox)
+    let (drained, rejected) = dbf_drain_outbox(mut s, vault, k_outbox)
+    let items = dbf_list_full(mut s, vault)?
+    defer deadbolt.la_wipe_full(mut items)
+    let pack = DbfViewPack { vault_id: vault.clone(), entries: [] }
+    for it in items { if !it.trashed { pack.entries.push(dbf_entry(it)) } }
+    let count = pack.entries.len()
+    let js = std.bytes.of_str(std.json.encode(pack))
+    defer db_crypto.wipe_bytes(mut js)
+    dbf_wipe_entries(mut pack.entries)
+    let dir = dbf_view_dir(s.shared_dir, vault)
+    dbf_mkdirs(dbf_path(dir, "outbox"))?
+    let pack_path = dbf_path(dir, "viewer.pack")
+    let gen: u64 = 1u64
+    if dbf_exists(pack_path) {
+        let old = try { dbf_read(pack_path, DBF_MAX_PACK)? }
+        if old is .Ok(b) {
+            if b.len() >= 13u64 { gen = dbf_get_u64(b.view_of(), 5u64) + 1u64 }
+        }
+    }
+    let t = if now == 0u64 { dbf_now_secs() } else { now }
+    let expires = t + DBF_PACK_TTL
+    let rnd = dbf_rand(56u64)?
+    let k_pack = dbf_copy32(rnd, 0u64)
+    defer db_crypto.wipe_bytes(mut k_pack)
+    let nonce = dbf_copy24(rnd, 32u64)
+    let ct = dbf_seal(k_pack, nonce, dbf_pack_aad(vault, gen).view_of(), js)?
+    let b = std.bytes.Bytes.new()
+    b.push_str("DBVP")
+    b.push_byte(1u8)
+    b.push_u64_le(gen)
+    b.push_u64_le(expires)
+    b.push_bytes(nonce)
+    b.push_bytes(ct)
+    dbf_write(pack_path, b.view_of())?
+    let bundle = std.bytes.Bytes.new()
+    defer bundle.zeroize()
+    bundle.push_str("DBVB")
+    bundle.push_byte(1u8)
+    bundle.push_str(vault)
+    bundle.push_u64_le(gen)
+    bundle.push_u64_le(expires)
+    bundle.push_bytes(k_pack)
+    bundle.push_bytes(k_outbox)
+    DbfRepack {
+        vault_id: vault.clone(), vault_dir: dir, generation: gen, item_count: count, expires_unix: expires,
+        drained_outbox: drained, rejected_outbox: rejected, bundle: dbf_hex(bundle.view_of()),
+    }
+}
+
+pub fn dbf_wipe_entries(mut entries: Vec<DbfViewEntry>) {
+    for e in mut entries {
+        e.password = ""
+        e.totp = ""
+        e.notes = ""
+    }
+}
+
+pub fn dbf_identities(mut s: DbfSession) -> Vec<DbfIdentity> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let out: Vec<DbfIdentity> = []
+    let ids: Vec<str> = []
+    for v in s.ring.vaults { ids.push(v.id.clone()) }
+    for vid in ids {
+        let items = dbf_list_full(mut s, vid)?
+        defer deadbolt.la_wipe_full(mut items)
+        for it in items {
+            if it.trashed { continue }
+            let e = dbf_entry(it)
+            if e.kind != "login" || e.domains.len() == 0u64 { continue }
+            let doms: Vec<str> = []
+            for d in e.domains {
+                let site = dbf_site(d)
+                if !dbf_has(doms.view_of(), d) { doms.push(d.clone()) }
+                if !dbf_has(doms.view_of(), site) { doms.push(site) }
+            }
+            out.push(DbfIdentity {
+                vault_id: vid.clone(), item_id: e.item_id.clone(), kind: e.kind.clone(), title: e.title.clone(),
+                username: dbf_opt(e.username), urls: e.urls.clone(), has_totp: e.totp.len() > 0u64,
+                has_password: e.password.len() > 0u64, domains: move doms,
+            })
+            let ee = e
+            dbf_wipe_entries(mut [move ee])
+        }
+    }
+    out
+}
+
+// --- viewer (extension side, zero KDF) ---
+
+priv fn dbf_bundle_ok(b: [u8]) -> bool {
+    b.len() == DBF_BUNDLE_LEN && b[0u64] == 68u8 && b[1u64] == 66u8 && b[2u64] == 86u8 && b[3u64] == 66u8 && b[4u64] == 1u8
+}
+
+pub fn dbf_bundle_usable(bundle: [u8], now: u64) -> bool {
+    dbf_bundle_ok(bundle) && dbf_get_u64(bundle, 77u64) > now
+}
+
+pub fn dbf_viewer_open(vault_dir: str, bundle: [u8], now: u64) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    if !dbf_bundle_ok(bundle) { fail dbf_bad_input("AutoFill key is damaged") }
+    let vault = try { std.text.from_utf8_slice(bundle[5u64..69u64])? } catch { _ => fail dbf_bad_input("AutoFill key is damaged") }
+    let gen = dbf_get_u64(bundle, 69u64)
+    let expires = dbf_get_u64(bundle, 77u64)
+    if expires <= now { fail dbf_fail(.Expired, "AutoFill's keys expired. Open Deadbolt once to renew them.") }
+    let raw = dbf_read(dbf_path(vault_dir, "viewer.pack"), DBF_MAX_PACK)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 45u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 86u8 || v[3u64] != 80u8 { fail dbf_fail(.Corrupt, "AutoFill pack is damaged") }
+    if dbf_get_u64(v, 5u64) != gen { fail dbf_fail(.Expired, "AutoFill pack changed. Open Deadbolt once to renew it.") }
+    let k_pack = dbf_copy32(bundle, 85u64)
+    defer db_crypto.wipe_bytes(mut k_pack)
+    let pt = dbf_open(k_pack, dbf_copy24(v, 21u64), dbf_pack_aad(vault, gen).view_of(), v[45u64..v.len()], .Corrupt)?
+    defer db_crypto.wipe_bytes(mut pt)
+    let pack = try { std.json.decode_bytes<DbfViewPack>(pt)? } catch { _ => fail dbf_fail(.Corrupt, "AutoFill pack is damaged") }
+    let viewer = DbfViewer { vault_id: vault, vault_dir: vault_dir.clone(), k_outbox: dbf_copy32(bundle, 117u64), entries: move pack.entries }
+    match std.hot.try_box_new_shared<DbfViewer>(move viewer) {
+        .Ok(h) => h
+        .Err(back) => {
+            let b = back
+            dbf_wipe_viewer(mut b)
+            fail dbf_fail(.Busy, "too many open viewers")
+        }
+    }
+}
+
+pub fn dbf_wipe_viewer(mut v: DbfViewer) {
+    db_crypto.wipe_bytes(mut v.k_outbox)
+    dbf_wipe_entries(mut v.entries)
+    v.entries = []
+}
+
+pub fn dbf_viewer_close(h: u64) {
+    match std.hot.try_box_into_inner<DbfViewer>(h) {
+        .Some(v) => {
+            let vv = v
+            dbf_wipe_viewer(mut vv)
+        }
+        .None => ()
+    }
+}
+
+pub fn dbf_claim_viewer(h: u64) -> DbfViewer fails { DbfFail } {
+    match std.hot.try_box_claim<DbfViewer>(h) {
+        .Claimed { value } => value
+        .Busy => fail dbf_fail(.Busy, "viewer is busy")
+        .Invalid => fail dbf_fail(.NotFound, "viewer is closed")
+    }
+}
+
+pub fn dbf_put_viewer(h: u64, move v: DbfViewer) { std.hot.box_put<DbfViewer>(h, move v) }
+
+pub fn dbf_hit(vault: str, e: DbfViewEntry) -> DbfViewerHit {
+    DbfViewerHit {
+        vault_id: vault.clone(), item_id: e.item_id.clone(), kind: e.kind.clone(), title: e.title.clone(),
+        username: dbf_opt(e.username), urls: e.urls.clone(), domains: e.domains.clone(),
+        has_password: e.password.len() > 0u64, has_totp: e.totp.len() > 0u64,
+    }
+}
+
+/// Hits for `query` (a URL or host); empty query lists everything.
+pub fn dbf_viewer_hits(v: DbfViewer, query: str) -> Vec<DbfViewerHit> {
+    let host = dbf_host(query)
+    let out: Vec<DbfViewerHit> = []
+    for e in v.entries {
+        if host.len() == 0u64 {
+            out.push(dbf_hit(v.vault_id, e))
+            continue
+        }
+        let hit = false
+        for d in e.domains { if dbf_site_matches(host, d) || dbf_site_matches(d, host) { hit = true } }
+        if hit { out.push(dbf_hit(v.vault_id, e)) }
+    }
+    out
+}
+
+pub fn dbf_viewer_entry(v: DbfViewer, id: str) -> DbfViewEntry fails { DbfFail } {
+    for e in v.entries { if e.item_id == id { return e.clone() } }
+    fail dbf_fail(.NotFound, "no item matches ${id}")
+}
+
+pub fn dbf_viewer_queue(v: DbfViewer, login: DbfOutboxLogin) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { DbfFail } {
+    if login.password.len() == 0u64 { fail dbf_bad_input("a password is required") }
+    let js = std.bytes.of_str(std.json.encode(login))
+    defer db_crypto.wipe_bytes(mut js)
+    let rnd = dbf_rand(40u64)?
+    let nonce = dbf_copy24(rnd, 0u64)
+    let ct = dbf_seal(v.k_outbox, nonce, dbf_outbox_aad(v.vault_id).view_of(), js)?
+    let b = std.bytes.Bytes.new()
+    b.push_str("DBOX")
+    b.push_byte(1u8)
+    b.push_bytes(nonce)
+    b.push_bytes(ct)
+    let dir = dbf_path(v.vault_dir, "outbox")
+    dbf_mkdirs(dir)?
+    dbf_write(dbf_path(dir, "${dbf_hex(rnd[24u64..40u64])}.dbo"), b.view_of())?
+}

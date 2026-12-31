@@ -1,0 +1,16 @@
+/// Mobile app core (prefix `dbf_`): a device keyring opened by one passphrase or a
+/// biometric key, multi-vault item ops, TOTP, generator, and the zero-KDF AutoFill viewer,
+/// behind one JSON dispatcher (`dbf_call_impl`). Hosts export it through `pkg/db_ffi`
+/// (cdylib, AWS-LC) or `pkg/db_ffi_ios` (staticlib xcframework).
+Package {
+    name: "db_mobile"
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
+        Dep { name: "db_store", caps: [.Fs] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+    ]
+}

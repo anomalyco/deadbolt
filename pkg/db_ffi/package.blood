@@ -11,5 +11,6 @@ Package {
         Dep { name: "crypto", source: .Blood }
         Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "deadbolt_wasm", allow_ffi: true, caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+        Dep { name: "db_mobile", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
 }

@@ -1,0 +1,62 @@
+/// Bulk local API for mobile hosts (`pkg/db_ffi`): one replay for every item's
+/// overview and decrypted detail (prefix `la_`).
+namespace deadbolt
+
+/// One item's overview row, decrypted detail, and timestamps.
+pub struct LaItemFull {
+    pub overview: LaOverview,
+    pub detail: LaDetail,
+    pub trashed: bool,
+    pub updated_at: u64,
+}
+
+/// Every non-deleted item (active and trashed) with its decrypted detail, from a
+/// single full replay, in display order.
+pub fn la_list_full(sess: LaSession) -> Vec<LaItemFull> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
+    let order: Vec<u64> = []
+    for i in 0u64..replay.slots.len() {
+        if !replay.slots[i].overview.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: Vec<LaItemFull> = Vec.with_capacity<LaItemFull>(order.len())
+    for k in 0u64..order.len() {
+        let slot = replay.slots[order[k]]
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(sess.unlocked, slot)?
+        defer io_wipe_detail(mut detail)
+        let has_conflict: bool = slot.delta_details.len() > 1u64 || detail.notes.entries.len() > 1u64
+        let fields: Vec<LaField> = Vec.with_capacity<LaField>(detail.fields.len())
+        for fi in 0u64..detail.fields.len() {
+            let f = detail.fields[fi]
+            if f.value.entries.len() > 1u64 { has_conflict = true }
+            let value = la_mvr_first(f.value)?
+            let is_pref = f.name.starts_with("secret:")
+            let fname = if is_pref { f.name[7u64..f.name.len()].clone() } else { f.name.clone() }
+            fields.push(LaField { name: fname.clone(), value: value.clone(), is_secret: is_pref || la_totp_field(fname, value) || la_is_secret_field(fname) })
+        }
+        let notes: str = la_mvr_first(detail.notes)?
+        let ov = la_overview_from_slot(slot, head.seq)
+        out.push(LaItemFull {
+            detail: LaDetail {
+                id_hex: ov.id_hex.clone(),
+                title: ov.title.clone(),
+                template: la_tpl_or(slot.overview, la_kind_label(slot.overview.kind)),
+                fields: move fields, notes: move notes, has_conflict: has_conflict,
+            },
+            overview: move ov,
+            trashed: slot.overview.trashed,
+            updated_at: slot.overview.updated_at,
+        })
+    }
+    out
+}
+
+/// Wipes every decrypted value held by `items`.
+pub fn la_wipe_full(mut items: Vec<LaItemFull>) {
+    for it in mut items {
+        for f in mut it.detail.fields { f.value = "" }
+        it.detail.notes = ""
+    }
+}
