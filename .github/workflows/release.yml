@@ -214,10 +214,9 @@ jobs:
       - name: Install pinned Blood toolchain
         run: |
           set -euo pipefail
-          # blood pkg fetch lists .zip native archives (crypto.awslc) with unzip, which Git Bash lacks.
-          command -v unzip >/dev/null || choco install unzip -y --no-progress >&2
-          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
-          echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH"
+          # Blood unpacks .zip native archives (crypto.awslc) with `tar`, which must be Windows'
+          # bsdtar (reads zip), not Git Bash's GNU tar: put System32 first.
+          export PATH="/c/Windows/System32:$PATH"
           export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
           bin="$(bash scripts/install-toolchain.sh)"
           cygpath -w "$bin" >> "$GITHUB_PATH"
@@ -231,6 +230,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path .build\win | Out-Null
+          $env:PATH = "C:\Windows\System32;$env:PATH"  # bsdtar for .zip native archives
           if ($env:CH) { blood --no-color run tools.main -- stamp-version "$env:V" "$env:CH" }
           else { blood --no-color run tools.main -- stamp-version "$env:V" }
           if ($LASTEXITCODE -ne 0) { throw "stamp-version failed" }
@@ -490,7 +490,7 @@ jobs:
           grep -q 'source=Notarized Developer ID' "$check/dmg.txt" || die "The DMG fails Gatekeeper."
           /usr/bin/ditto -x -k "$dir/Deadbolt-$v-macos-universal.zip" "$check/zip"
           app="$check/zip/Deadbolt.app"
-          codesign --verify --deep --strict --verbose=2 -R="=$(developer_id_requirement "$DEADBOLT_APP_ID") and notarized" "$app"
+          codesign --verify --deep --strict --verbose=2 -R="$(developer_id_requirement "$DEADBOLT_APP_ID") and notarized" "$app"
           check_developer_id "$DEADBOLT_CLI_ID" "$app/Contents/Helpers/deadbolt"
           check_developer_id "$DEADBOLT_ENCLAVE_ID" "$app/Contents/Helpers/deadbolt-enclave"
           xcrun stapler validate "$app"

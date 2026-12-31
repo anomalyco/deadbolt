@@ -167,9 +167,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # blood pkg fetch lists .zip native archives (crypto.awslc) with unzip, which Git Bash lacks.
-          command -v unzip >/dev/null || choco install unzip -y --no-progress >&2
-          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          # Blood unpacks .zip native archives (crypto.awslc) with `tar`, which must be Windows'
+          # bsdtar (reads zip), not Git Bash's GNU tar: put System32 first.
+          export PATH="/c/Windows/System32:$PATH"
+          echo 'C:\Windows\System32' >> "$GITHUB_PATH"
           export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
           bin="$(bash scripts/install-toolchain.sh)"
           cygpath -w "$bin" >> "$GITHUB_PATH"
