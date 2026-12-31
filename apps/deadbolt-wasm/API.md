@@ -66,7 +66,7 @@ system filesystem, randomness and clock answer and `load` takes `{"vault_dir": "
 | `unlock` | `password`, `secret_key` | as `status` |
 | `lock` | | |
 | `items` / `search` | `query`? (all terms must match title, username, url, template or tags) | `items`: overviews |
-| `item_get` | `id` | `id`, `title`, `template`, `notes`, `conflict`, `fields`: `[{name, value, secret}]` |
+| `item_get` | `id` | `id`, `title`, `template`, `notes`, `conflict`, `fields`: `[{name, value, secret}]`, `conflicts`: `[{field, notes, secret, values}]` (every concurrent value of a field edited on two devices at once; `item_edit` with a new value resolves it) |
 | `item_add` | `title`, `template`?, `username`?, `password`?, `url`?, `notes`?, `tags`?, `favorite`?, `fields`? | `id` |
 | `item_edit` | `id` plus any `item_add` field (missing ones keep their value) | `id` |
 | `item_delete` | `id` | |

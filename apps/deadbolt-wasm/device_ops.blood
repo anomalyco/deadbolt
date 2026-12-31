@@ -218,6 +218,18 @@ priv fn dbw_dop_item_get(dev: DbwDevice, req: std.json.Value) -> str needs { cry
     let d = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
     let out: str = ""
     dbw_push_detail(mut out, d)
+    out.push(",\"conflicts\":[")
+    if d.has_conflict {
+        let set = try { deadbolt.la_get_conflicts(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
+        for i in 0u64..set.conflicts.len() {
+            let c = set.conflicts[i]
+            if i > 0u64 { out.push(",") }
+            out.push("{\"field\":${dbw_jstr(c.field)},\"notes\":${dbw_jbool(c.is_notes)},\"secret\":${dbw_jbool(c.is_secret)},\"values\":")
+            dbw_jpush_str_arr(mut out, c.values.view_of())
+            out.push("}")
+        }
+    }
+    out.push("]")
     dbw_ok_json(out)
 }
 
