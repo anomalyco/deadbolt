@@ -1,0 +1,23 @@
+/// Exported C ABI for `db_ffi` (prefix `dbf_`).
+///
+/// `dbf_call` takes a UTF-8 JSON request `{"op": ..., ...}` and writes a UTF-8 JSON
+/// response `{"ok": true, ...}` or `{"ok": false, "error": "..."}` into `out`.
+/// It returns `0` on success, or `2` with `written` set to the needed size when
+/// `out` is too small (retry with a larger buffer; the call is retry-safe).
+/// Ops are the `deadbolt_wasm` ops (`vault_init`, `vault_unlock_list`, `vault_add`,
+/// `vault_get`, `vault_edit`, `vault_delete`, `totp_code`, `gen_password`, ...).
+namespace db_ffi
+
+/// ABI version, bumped on any breaking change to `dbf_call`.
+pub const DBF_VERSION: u32 = 1u32
+
+/// Placeholder root for `blood build db_ffi.main --emit cdylib`.
+pub fn main() -> i32 { 0i32 }
+
+@export("dbf_version")
+pub fn dbf_version() -> u32 { DBF_VERSION }
+
+@export("dbf_call")
+pub fn dbf_call(req: [u8], mut out: [u8], mut written: u64) -> i32 {
+    deadbolt_wasm.dbw_call_impl(req, mut out, mut written)
+}

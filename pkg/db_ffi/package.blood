@@ -1,0 +1,13 @@
+/// Native C ABI (`cdylib`) for the mobile apps: the pure-Blood Deadbolt vault engine
+/// behind one JSON-in / JSON-out call. iOS (Swift) and Android (Kotlin via JNA) link it.
+/// The host owns storage, randomness and the clock; the engine is stateless.
+Package {
+    name: "db_ffi"
+    // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
+    caps: [.Fs]
+    test_caps: []
+    ffi: .Some { value: Ffi { symbols: ["dbf_*"] } }
+    deps: [
+        Dep { name: "deadbolt_wasm", allow_ffi: true, caps: [.Fs] }
+    ]
+}

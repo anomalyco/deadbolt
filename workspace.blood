@@ -10,6 +10,7 @@ Workspace {
         "apps/deadbolt",
         "apps/deadbolt-cli",
         "apps/deadbolt-wasm",
+        "pkg/db_ffi",
         "apps/deadbolt-ui",
         "tools",
     ]
