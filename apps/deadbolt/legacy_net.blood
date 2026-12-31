@@ -226,7 +226,11 @@ priv fn lgn_loop(
             if next is .Some(n) { return n }
             let closed = nh_peer_closed(h, key) is .Some(_)
             let stale = now.saturating_sub(links[li].started_ns) > LGN_LINK_NS
-            if drop || closed || stale { lgn_drop_link(mut h, mut links, li) }
+            if drop || closed || stale {
+                // Don't redial a peer that went away (a stale relay record) on every lookup.
+                if !drop { lgn_mark(mut same, key, now) }
+                lgn_drop_link(mut h, mut links, li)
+            }
         }
         // sync servers (same as `deadbolt listen`)
         let i: u64 = srvs.len()

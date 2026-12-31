@@ -119,8 +119,11 @@ priv fn lgo_read_line() -> Option<Vec<u8>> needs { std.sys.Stdio } fails { CliEr
         if nl { break }
     }
     if !got_any { return .None }
-    while raw.len() > 0u64 && raw[raw.len() - 1u64] == 13u8 { let _ = raw.pop() catch { _ => 0u8 } }
-    .Some(raw)
+    let end = raw.len()
+    while end > 0u64 && raw[end - 1u64] == 13u8 { end -= 1u64 }
+    let out = std.slice.to_vec(raw[0u64..end])
+    hx_wipe_vec_mut(mut raw)
+    .Some(out)
 }
 
 /// Imports the old vaults (as `import --legacy` args say). With `old_pw` set, uses it instead of
