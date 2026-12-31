@@ -1,0 +1,42 @@
+namespace deadbolt
+
+priv fn lgt_item(id: u8, pw: str) -> db_legacy.LgItem {
+    db_legacy.LgItem {
+        id: [id; 16], item_type: "login", name: "GitHub", label: "GitHub",
+        fields: [
+            db_legacy.LgField { name: "username", values: [db_legacy.LgValue { kind: "text", value: hx_str_to_vec("ada") }] },
+            db_legacy.LgField { name: "password", values: [db_legacy.LgValue { kind: "secret", value: hx_str_to_vec(pw) }] },
+            db_legacy.LgField { name: "notes", values: [db_legacy.LgValue { kind: "note", value: hx_str_to_vec("hi") }] },
+        ],
+        tags: ["Work/AWS"], favorite: true, deleted: false, password_changed: "2023-11-14",
+    }
+}
+
+test "legacy import builds the same item on every device" {
+    provide { crypto.Unaudited } {
+        let vid: [u8; 32] = [7u8; 32]
+        let (ov1, dt1) = lgi_build_item(vid, lgt_item(1u8, "pw"))?
+        let (ov2, dt2) = lgi_build_item(vid, lgt_item(1u8, "pw"))?
+        assert db_vault.item_encode_overview(ov1)? == db_vault.item_encode_overview(ov2)?
+        assert db_vault.item_encode_detail(dt1)? == db_vault.item_encode_detail(dt2)?
+        assert ov1.title == "GitHub"
+        assert ov1.favorite
+        assert db_vault.orset_contains(ov1.tags, "Work/AWS")?
+        assert dt1.notes.entries.len() == 1u64
+        // Same field names on both copies merge without a conflict.
+        let pw = dt1.fields[lgi_find_field(dt1.fields.view_of(), "password")].value
+        let merged = db_vault.mvr_merge(pw, dt2.fields[lgi_find_field(dt2.fields.view_of(), "password")].value)?
+        assert merged.entries.len() == 1u64
+        // A different imported value is a real conflict.
+        let (_, dt3) = lgi_build_item(vid, lgt_item(1u8, "other"))?
+        let m2 = db_vault.mvr_merge(pw, dt3.fields[lgi_find_field(dt3.fields.view_of(), "password")].value)?
+        assert m2.entries.len() == 2u64
+        // A later edit supersedes the import value it observed.
+        let edited = rp_clone_mvr(pw)
+        let _ = db_vault.mvr_set(mut edited, db_vault.DeviceId { bytes: [9u8; 32] }, b"new")?
+        let m3 = db_vault.mvr_merge(edited, dt2.fields[lgi_find_field(dt2.fields.view_of(), "password")].value)?
+        assert m3.entries.len() == 1u64
+        assert lgi_item_id(vid, [1u8; 16])? == ov1.item_id
+        assert !(lgi_item_id([8u8; 32], [1u8; 16])? == ov1.item_id)
+    }
+}

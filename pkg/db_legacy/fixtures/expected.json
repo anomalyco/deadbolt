@@ -1,0 +1,1447 @@
+{
+  "devices": {
+    "alpha": {
+      "device_id": "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+      "device_name": "alpha",
+      "files": {
+        "device/local-76.sealed": 890,
+        "v/bf00439f943b2a8ee6163dc88fd48f7eeb21003c0957bdb7857af341de1c35e2/local-1.sealed": 107,
+        "v/bf00439f943b2a8ee6163dc88fd48f7eeb21003c0957bdb7857af341de1c35e2/members.log": 1099,
+        "v/bf00439f943b2a8ee6163dc88fd48f7eeb21003c0957bdb7857af341de1c35e2/wal-0.log": 2228,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/gen-1.pack": 23128,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/local-2.sealed": 173,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/members.log": 3243,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/wal-1.log": 22766
+      },
+      "kdf": {
+        "algorithm": "argon2id-v13",
+        "m_cost_kib": 1024,
+        "p_cost": 1,
+        "t_cost": 2
+      },
+      "passphrase": "fixture-alpha-pass",
+      "unavailable_vaults": [],
+      "vaults": [
+        {
+          "authorized_tips": [
+            "df5f19aad88602570de25e277c727d2b7b53c573410f04a2683391c79837eea0"
+          ],
+          "base_checkpoint": null,
+          "clean_tips": [
+            "df5f19aad88602570de25e277c727d2b7b53c573410f04a2683391c79837eea0"
+          ],
+          "epochs_held": [
+            "df5f19aad88602570de25e277c727d2b7b53c573410f04a2683391c79837eea0"
+          ],
+          "epochs_known": [
+            "df5f19aad88602570de25e277c727d2b7b53c573410f04a2683391c79837eea0"
+          ],
+          "fixture_removed_device_is_member": false,
+          "id": "bf00439f943b2a8ee6163dc88fd48f7eeb21003c0957bdb7857af341de1c35e2",
+          "items": [
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada@corp.example",
+              "favorite": true,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "jira-pass"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://corp.atlassian.net/"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada@corp.example"
+                }
+              },
+              "id": "383c930c37bd0712ec1771bb0c24b8c4",
+              "label": "Jira",
+              "name": "Jira",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": null,
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "secret",
+                  "value": "1. page\n2. fix\n3. postmortem"
+                }
+              },
+              "id": "582b0788675e9bf73955e045dd90083d",
+              "label": "Oncall runbook",
+              "name": "Oncall runbook",
+              "password_changed": null,
+              "tags": [],
+              "type": "note"
+            }
+          ],
+          "members": [
+            "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c"
+          ],
+          "name": "work",
+          "removed_devices": [],
+          "self_is_member": true,
+          "self_removed_in_own_view": false
+        },
+        {
+          "authorized_tips": [
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "base_checkpoint": "ae73ddb4be424090e7b61ecfd670117ea288bd1fa43051fabda82ad59ba94977",
+          "clean_tips": [
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "epochs_held": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd",
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "epochs_known": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd",
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "fixture_removed_device_is_member": false,
+          "id": "d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931",
+          "items": [
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "WPA2",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "correct horse battery staple"
+                },
+                "security": {
+                  "type": "text",
+                  "value": "WPA2"
+                },
+                "ssid": {
+                  "type": "text",
+                  "value": "Lovelace-5G"
+                }
+              },
+              "id": "2135cc41bfdca4ee415bb574b2744844",
+              "label": "Home WiFi",
+              "name": "Home WiFi",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "wifi"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "octocat",
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "note",
+                  "value": "Main dev account\nsecond line"
+                },
+                "otp": {
+                  "type": "otp",
+                  "value": "otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+                },
+                "password": {
+                  "type": "secret",
+                  "value": "gh-pass-3"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://github.com/login"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "octocat"
+                }
+              },
+              "id": "2892236dc5ae6d4315dc946561fa759d",
+              "label": "GitHub",
+              "name": "GitHub",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "admin@example.com",
+              "favorite": false,
+              "fields": {
+                "account-id": {
+                  "type": "text",
+                  "value": "123456789012"
+                },
+                "password": {
+                  "concurrent": [
+                    {
+                      "author": "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+                      "seq": 18,
+                      "type": "secret",
+                      "value": "aws-from-alpha"
+                    },
+                    {
+                      "author": "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c",
+                      "seq": 3,
+                      "type": "secret",
+                      "value": "aws-from-beta"
+                    }
+                  ],
+                  "type": "secret",
+                  "value": "aws-from-beta"
+                },
+                "recovery-codes": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "eaa4564651dff991904d1fd3605a6ea1fa2dfe35db4e6af5c2979585cc2011bb",
+                    "name": "aws-recovery.txt",
+                    "sha256": "77a77301084e36ad9bf299b4ff6882acd3ff60f30d7e0eaf7a8b12186d22dcb6",
+                    "size": 30
+                  }
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://signin.aws.amazon.com/"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "admin@example.com"
+                }
+              },
+              "id": "2a647aeab6a3c0532bc8303e9e07395c",
+              "label": "AWS Console",
+              "name": "AWS Console",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": null,
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "secret",
+                  "value": "root shell: ssh deploy@10.0.0.6\nedited on gamma"
+                }
+              },
+              "id": "329379667d503a91a4b3afc10809a4d5",
+              "label": "Server notes",
+              "name": "Server notes",
+              "password_changed": null,
+              "tags": [
+                "Work"
+              ],
+              "type": "note"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada@lovelace.example",
+              "favorite": false,
+              "fields": {
+                "birthday": {
+                  "type": "date",
+                  "value": "1815-12-10"
+                },
+                "city": {
+                  "type": "text",
+                  "value": "London"
+                },
+                "country": {
+                  "type": "text",
+                  "value": "GB"
+                },
+                "email": {
+                  "type": "email",
+                  "value": "ada@lovelace.example"
+                },
+                "family-name": {
+                  "type": "text",
+                  "value": "Lovelace"
+                },
+                "given-name": {
+                  "type": "text",
+                  "value": "Ada"
+                },
+                "phone": {
+                  "type": "text",
+                  "value": "+15550100"
+                }
+              },
+              "id": "35a80ad34f7f27cd276014f353f69453",
+              "label": "Me",
+              "name": "Me",
+              "password_changed": null,
+              "tags": [],
+              "type": "identity"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "credential-id": {
+                  "type": "text",
+                  "value": "AAECAwQFBgcICQoLDA0ODw"
+                },
+                "display-name": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkWf5XYx1A72QWuW8KrUeh2T_dsLHoni_SpHy2lYkMNKhRANCAATaAx_H3ZMBcOOsQoRoi-B-Z_2k9FPqnAINQdeAOV9mR_NE5LWVcS9yrGGqGKw4V4nN1MLX3_M0XTAhgtdXSX0r"
+                },
+                "rp-id": {
+                  "type": "text",
+                  "value": "example.com"
+                },
+                "user-handle": {
+                  "type": "text",
+                  "value": "dXNlci1oYW5kbGUtMQ"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "518b3f3714c241b3af67194d0071f5e8",
+              "label": "example.com passkey",
+              "name": "example.com passkey",
+              "password_changed": null,
+              "tags": [],
+              "type": "passkey"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "rot",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "after-rotation-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "rot"
+                }
+              },
+              "id": "5e1aa47a34a2940329f72dd0823838f1",
+              "label": "After rotation",
+              "name": "After rotation",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "256 bytes",
+              "favorite": true,
+              "fields": {
+                "file": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "4a495ba42461748eca8fdad618f976aa726cc2903de9fcb40735a786ac1c196b",
+                    "name": "passport.bin",
+                    "sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+                    "size": 256
+                  }
+                },
+                "notes": {
+                  "type": "note",
+                  "value": "scanned 2023"
+                }
+              },
+              "id": "7221f5f1276085f0c09d0307d58cab58",
+              "label": "Passport scan",
+              "name": "Passport scan",
+              "password_changed": null,
+              "tags": [
+                "Personal/Docs"
+              ],
+              "type": "document"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "04/29",
+              "favorite": true,
+              "fields": {
+                "brand": {
+                  "type": "text",
+                  "value": "visa"
+                },
+                "cardholder": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "cvv": {
+                  "type": "secret",
+                  "value": "123"
+                },
+                "expiry": {
+                  "type": "month",
+                  "value": "2029-04"
+                },
+                "number": {
+                  "type": "secret",
+                  "value": "4111111111111111"
+                }
+              },
+              "id": "97ea618ba4f1a0026c65a96a4d591756",
+              "label": "Visa",
+              "name": "Visa",
+              "password_changed": null,
+              "tags": [
+                "Finance"
+              ],
+              "type": "card"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "deploy@fixture",
+              "favorite": false,
+              "fields": {
+                "comment": {
+                  "type": "text",
+                  "value": "deploy@fixture"
+                },
+                "fingerprint": {
+                  "type": "text",
+                  "value": "SHA256:RvCaZ6BhCNPIxh1qw3iG/GBvFlNO54i45XktMgWbgG4"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hgAAAJhHK/QkRyv0\nJAAAAAtzc2gtZWQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hg\nAAAEBdSOCuKpbk0nI9qAD+CS3Dyaf+jPXqQTaEEhzT3bVDhTocyXEO70HEdjiLXFkGAjUc\nyJBbjYyxvW8ha8yMcbyGAAAADmRlcGxveUBmaXh0dXJlAQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n"
+                },
+                "public-key": {
+                  "type": "text",
+                  "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDocyXEO70HEdjiLXFkGAjUcyJBbjYyxvW8ha8yMcbyG deploy@fixture"
+                }
+              },
+              "id": "c7dced59c24099e3c363a29ddb0fd136",
+              "label": "Deploy key",
+              "name": "Deploy key",
+              "password_changed": null,
+              "tags": [
+                "Work/Infra"
+              ],
+              "type": "ssh"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "pp",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "post-pack-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "pp"
+                }
+              },
+              "id": "d43cac48d14cf8cf7889945060bc3977",
+              "label": "Post-pack login",
+              "name": "Post-pack login",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": true,
+              "deleted_at": 1700000000,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "forum-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "d5d4ca254532662a9a9509b008582b1b",
+              "label": "Old forum",
+              "name": "Old forum",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "test",
+              "favorite": false,
+              "fields": {
+                "credential": {
+                  "type": "secret",
+                  "value": "sk_test_fixture_0123456789"
+                },
+                "environment": {
+                  "type": "text",
+                  "value": "test"
+                },
+                "host": {
+                  "type": "text",
+                  "value": "api.stripe.com"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://dashboard.stripe.com/"
+                }
+              },
+              "id": "decd27fe329c57e615dcfa31801f95b0",
+              "label": "Stripe",
+              "name": "Stripe",
+              "password_changed": null,
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "api"
+            }
+          ],
+          "members": [
+            "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+            "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c"
+          ],
+          "name": "personal",
+          "removed_devices": [
+            "e0fec53e31e4c2ae1376638a52c7bcf5d68d9d0c5180aabfc9fc33a218316b34"
+          ],
+          "self_is_member": true,
+          "self_removed_in_own_view": false
+        }
+      ]
+    },
+    "beta": {
+      "device_id": "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c",
+      "device_name": "beta",
+      "files": {
+        "device/local-76.sealed": 757,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/local-2.sealed": 173,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/members.log": 3243,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/wal-0.log": 22766
+      },
+      "kdf": {
+        "algorithm": "argon2id-v13",
+        "m_cost_kib": 65536,
+        "p_cost": 1,
+        "t_cost": 3
+      },
+      "passphrase": "fixture-beta-pass",
+      "unavailable_vaults": [],
+      "vaults": [
+        {
+          "authorized_tips": [
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "base_checkpoint": null,
+          "clean_tips": [
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "epochs_held": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd",
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "epochs_known": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd",
+            "ea6a8a329b336af39f26dbda7c44d99ab7d4918fb87da952a73276ab1cbf8957"
+          ],
+          "fixture_removed_device_is_member": false,
+          "id": "d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931",
+          "items": [
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "WPA2",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "correct horse battery staple"
+                },
+                "security": {
+                  "type": "text",
+                  "value": "WPA2"
+                },
+                "ssid": {
+                  "type": "text",
+                  "value": "Lovelace-5G"
+                }
+              },
+              "id": "2135cc41bfdca4ee415bb574b2744844",
+              "label": "Home WiFi",
+              "name": "Home WiFi",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "wifi"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "octocat",
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "note",
+                  "value": "Main dev account\nsecond line"
+                },
+                "otp": {
+                  "type": "otp",
+                  "value": "otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+                },
+                "password": {
+                  "type": "secret",
+                  "value": "gh-pass-3"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://github.com/login"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "octocat"
+                }
+              },
+              "id": "2892236dc5ae6d4315dc946561fa759d",
+              "label": "GitHub",
+              "name": "GitHub",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "admin@example.com",
+              "favorite": false,
+              "fields": {
+                "account-id": {
+                  "type": "text",
+                  "value": "123456789012"
+                },
+                "password": {
+                  "concurrent": [
+                    {
+                      "author": "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+                      "seq": 18,
+                      "type": "secret",
+                      "value": "aws-from-alpha"
+                    },
+                    {
+                      "author": "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c",
+                      "seq": 3,
+                      "type": "secret",
+                      "value": "aws-from-beta"
+                    }
+                  ],
+                  "type": "secret",
+                  "value": "aws-from-beta"
+                },
+                "recovery-codes": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "eaa4564651dff991904d1fd3605a6ea1fa2dfe35db4e6af5c2979585cc2011bb",
+                    "name": "aws-recovery.txt",
+                    "sha256": "77a77301084e36ad9bf299b4ff6882acd3ff60f30d7e0eaf7a8b12186d22dcb6",
+                    "size": 30
+                  }
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://signin.aws.amazon.com/"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "admin@example.com"
+                }
+              },
+              "id": "2a647aeab6a3c0532bc8303e9e07395c",
+              "label": "AWS Console",
+              "name": "AWS Console",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": null,
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "secret",
+                  "value": "root shell: ssh deploy@10.0.0.6\nedited on gamma"
+                }
+              },
+              "id": "329379667d503a91a4b3afc10809a4d5",
+              "label": "Server notes",
+              "name": "Server notes",
+              "password_changed": null,
+              "tags": [
+                "Work"
+              ],
+              "type": "note"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada@lovelace.example",
+              "favorite": false,
+              "fields": {
+                "birthday": {
+                  "type": "date",
+                  "value": "1815-12-10"
+                },
+                "city": {
+                  "type": "text",
+                  "value": "London"
+                },
+                "country": {
+                  "type": "text",
+                  "value": "GB"
+                },
+                "email": {
+                  "type": "email",
+                  "value": "ada@lovelace.example"
+                },
+                "family-name": {
+                  "type": "text",
+                  "value": "Lovelace"
+                },
+                "given-name": {
+                  "type": "text",
+                  "value": "Ada"
+                },
+                "phone": {
+                  "type": "text",
+                  "value": "+15550100"
+                }
+              },
+              "id": "35a80ad34f7f27cd276014f353f69453",
+              "label": "Me",
+              "name": "Me",
+              "password_changed": null,
+              "tags": [],
+              "type": "identity"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "credential-id": {
+                  "type": "text",
+                  "value": "AAECAwQFBgcICQoLDA0ODw"
+                },
+                "display-name": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkWf5XYx1A72QWuW8KrUeh2T_dsLHoni_SpHy2lYkMNKhRANCAATaAx_H3ZMBcOOsQoRoi-B-Z_2k9FPqnAINQdeAOV9mR_NE5LWVcS9yrGGqGKw4V4nN1MLX3_M0XTAhgtdXSX0r"
+                },
+                "rp-id": {
+                  "type": "text",
+                  "value": "example.com"
+                },
+                "user-handle": {
+                  "type": "text",
+                  "value": "dXNlci1oYW5kbGUtMQ"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "518b3f3714c241b3af67194d0071f5e8",
+              "label": "example.com passkey",
+              "name": "example.com passkey",
+              "password_changed": null,
+              "tags": [],
+              "type": "passkey"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "rot",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "after-rotation-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "rot"
+                }
+              },
+              "id": "5e1aa47a34a2940329f72dd0823838f1",
+              "label": "After rotation",
+              "name": "After rotation",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "256 bytes",
+              "favorite": true,
+              "fields": {
+                "file": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "4a495ba42461748eca8fdad618f976aa726cc2903de9fcb40735a786ac1c196b",
+                    "name": "passport.bin",
+                    "sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+                    "size": 256
+                  }
+                },
+                "notes": {
+                  "type": "note",
+                  "value": "scanned 2023"
+                }
+              },
+              "id": "7221f5f1276085f0c09d0307d58cab58",
+              "label": "Passport scan",
+              "name": "Passport scan",
+              "password_changed": null,
+              "tags": [
+                "Personal/Docs"
+              ],
+              "type": "document"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "04/29",
+              "favorite": true,
+              "fields": {
+                "brand": {
+                  "type": "text",
+                  "value": "visa"
+                },
+                "cardholder": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "cvv": {
+                  "type": "secret",
+                  "value": "123"
+                },
+                "expiry": {
+                  "type": "month",
+                  "value": "2029-04"
+                },
+                "number": {
+                  "type": "secret",
+                  "value": "4111111111111111"
+                }
+              },
+              "id": "97ea618ba4f1a0026c65a96a4d591756",
+              "label": "Visa",
+              "name": "Visa",
+              "password_changed": null,
+              "tags": [
+                "Finance"
+              ],
+              "type": "card"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "deploy@fixture",
+              "favorite": false,
+              "fields": {
+                "comment": {
+                  "type": "text",
+                  "value": "deploy@fixture"
+                },
+                "fingerprint": {
+                  "type": "text",
+                  "value": "SHA256:RvCaZ6BhCNPIxh1qw3iG/GBvFlNO54i45XktMgWbgG4"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hgAAAJhHK/QkRyv0\nJAAAAAtzc2gtZWQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hg\nAAAEBdSOCuKpbk0nI9qAD+CS3Dyaf+jPXqQTaEEhzT3bVDhTocyXEO70HEdjiLXFkGAjUc\nyJBbjYyxvW8ha8yMcbyGAAAADmRlcGxveUBmaXh0dXJlAQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n"
+                },
+                "public-key": {
+                  "type": "text",
+                  "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDocyXEO70HEdjiLXFkGAjUcyJBbjYyxvW8ha8yMcbyG deploy@fixture"
+                }
+              },
+              "id": "c7dced59c24099e3c363a29ddb0fd136",
+              "label": "Deploy key",
+              "name": "Deploy key",
+              "password_changed": null,
+              "tags": [
+                "Work/Infra"
+              ],
+              "type": "ssh"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "pp",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "post-pack-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "pp"
+                }
+              },
+              "id": "d43cac48d14cf8cf7889945060bc3977",
+              "label": "Post-pack login",
+              "name": "Post-pack login",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": true,
+              "deleted_at": 1700000000,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "forum-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "d5d4ca254532662a9a9509b008582b1b",
+              "label": "Old forum",
+              "name": "Old forum",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "test",
+              "favorite": false,
+              "fields": {
+                "credential": {
+                  "type": "secret",
+                  "value": "sk_test_fixture_0123456789"
+                },
+                "environment": {
+                  "type": "text",
+                  "value": "test"
+                },
+                "host": {
+                  "type": "text",
+                  "value": "api.stripe.com"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://dashboard.stripe.com/"
+                }
+              },
+              "id": "decd27fe329c57e615dcfa31801f95b0",
+              "label": "Stripe",
+              "name": "Stripe",
+              "password_changed": null,
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "api"
+            }
+          ],
+          "members": [
+            "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+            "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c"
+          ],
+          "name": "personal",
+          "removed_devices": [
+            "e0fec53e31e4c2ae1376638a52c7bcf5d68d9d0c5180aabfc9fc33a218316b34"
+          ],
+          "self_is_member": true,
+          "self_removed_in_own_view": false
+        }
+      ]
+    },
+    "gamma": {
+      "device_id": "e0fec53e31e4c2ae1376638a52c7bcf5d68d9d0c5180aabfc9fc33a218316b34",
+      "device_name": "gamma",
+      "files": {
+        "device/local-64.sealed": 757,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/local-1.sealed": 107,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/members.log": 2383,
+        "v/d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931/wal-0.log": 20634
+      },
+      "kdf": {
+        "algorithm": "argon2id-v13",
+        "m_cost_kib": 1024,
+        "p_cost": 1,
+        "t_cost": 2
+      },
+      "passphrase": "fixture-gamma-pass",
+      "unavailable_vaults": [],
+      "vaults": [
+        {
+          "authorized_tips": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd"
+          ],
+          "base_checkpoint": null,
+          "clean_tips": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd"
+          ],
+          "epochs_held": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd"
+          ],
+          "epochs_known": [
+            "9faa25e941c6cf94bc4921b5f99540197a781d96508e07bfe2cf68990a0fe1dd"
+          ],
+          "fixture_removed_device_is_member": true,
+          "id": "d6b158ffaab02304364e87ea998944bad7094dd81a73db8e4efc184b95d4f931",
+          "items": [
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "WPA2",
+              "favorite": true,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "correct horse battery staple"
+                },
+                "security": {
+                  "type": "text",
+                  "value": "WPA2"
+                },
+                "ssid": {
+                  "type": "text",
+                  "value": "Lovelace-5G"
+                }
+              },
+              "id": "2135cc41bfdca4ee415bb574b2744844",
+              "label": "Home WiFi",
+              "name": "Home WiFi",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "wifi"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "octocat",
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "note",
+                  "value": "Main dev account\nsecond line"
+                },
+                "otp": {
+                  "type": "otp",
+                  "value": "otpauth://totp/GitHub:octocat?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+                },
+                "password": {
+                  "type": "secret",
+                  "value": "gh-pass-2"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://github.com/login"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "octocat"
+                }
+              },
+              "id": "2892236dc5ae6d4315dc946561fa759d",
+              "label": "GitHub",
+              "name": "GitHub",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "admin@example.com",
+              "favorite": false,
+              "fields": {
+                "account-id": {
+                  "type": "text",
+                  "value": "123456789012"
+                },
+                "password": {
+                  "concurrent": [
+                    {
+                      "author": "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+                      "seq": 18,
+                      "type": "secret",
+                      "value": "aws-from-alpha"
+                    },
+                    {
+                      "author": "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c",
+                      "seq": 3,
+                      "type": "secret",
+                      "value": "aws-from-beta"
+                    }
+                  ],
+                  "type": "secret",
+                  "value": "aws-from-beta"
+                },
+                "recovery-codes": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "eaa4564651dff991904d1fd3605a6ea1fa2dfe35db4e6af5c2979585cc2011bb",
+                    "name": "aws-recovery.txt",
+                    "sha256": "77a77301084e36ad9bf299b4ff6882acd3ff60f30d7e0eaf7a8b12186d22dcb6",
+                    "size": 30
+                  }
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://signin.aws.amazon.com/"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "admin@example.com"
+                }
+              },
+              "id": "2a647aeab6a3c0532bc8303e9e07395c",
+              "label": "AWS Console",
+              "name": "AWS Console",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": null,
+              "favorite": false,
+              "fields": {
+                "notes": {
+                  "type": "secret",
+                  "value": "gamma offline edit after removal"
+                }
+              },
+              "id": "329379667d503a91a4b3afc10809a4d5",
+              "label": "Server notes",
+              "name": "Server notes",
+              "password_changed": null,
+              "tags": [
+                "Work"
+              ],
+              "type": "note"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada@lovelace.example",
+              "favorite": false,
+              "fields": {
+                "birthday": {
+                  "type": "date",
+                  "value": "1815-12-10"
+                },
+                "city": {
+                  "type": "text",
+                  "value": "London"
+                },
+                "country": {
+                  "type": "text",
+                  "value": "GB"
+                },
+                "email": {
+                  "type": "email",
+                  "value": "ada@lovelace.example"
+                },
+                "family-name": {
+                  "type": "text",
+                  "value": "Lovelace"
+                },
+                "given-name": {
+                  "type": "text",
+                  "value": "Ada"
+                },
+                "phone": {
+                  "type": "text",
+                  "value": "+15550100"
+                }
+              },
+              "id": "35a80ad34f7f27cd276014f353f69453",
+              "label": "Me",
+              "name": "Me",
+              "password_changed": null,
+              "tags": [],
+              "type": "identity"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "credential-id": {
+                  "type": "text",
+                  "value": "AAECAwQFBgcICQoLDA0ODw"
+                },
+                "display-name": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgkWf5XYx1A72QWuW8KrUeh2T_dsLHoni_SpHy2lYkMNKhRANCAATaAx_H3ZMBcOOsQoRoi-B-Z_2k9FPqnAINQdeAOV9mR_NE5LWVcS9yrGGqGKw4V4nN1MLX3_M0XTAhgtdXSX0r"
+                },
+                "rp-id": {
+                  "type": "text",
+                  "value": "example.com"
+                },
+                "user-handle": {
+                  "type": "text",
+                  "value": "dXNlci1oYW5kbGUtMQ"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "518b3f3714c241b3af67194d0071f5e8",
+              "label": "example.com passkey",
+              "name": "example.com passkey",
+              "password_changed": null,
+              "tags": [],
+              "type": "passkey"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "256 bytes",
+              "favorite": true,
+              "fields": {
+                "file": {
+                  "type": "file",
+                  "value": {
+                    "blake3": "4a495ba42461748eca8fdad618f976aa726cc2903de9fcb40735a786ac1c196b",
+                    "name": "passport.bin",
+                    "sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880",
+                    "size": 256
+                  }
+                },
+                "notes": {
+                  "type": "note",
+                  "value": "scanned 2023"
+                }
+              },
+              "id": "7221f5f1276085f0c09d0307d58cab58",
+              "label": "Passport scan",
+              "name": "Passport scan",
+              "password_changed": null,
+              "tags": [
+                "Personal/Docs"
+              ],
+              "type": "document"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "04/29",
+              "favorite": true,
+              "fields": {
+                "brand": {
+                  "type": "text",
+                  "value": "visa"
+                },
+                "cardholder": {
+                  "type": "text",
+                  "value": "Ada Lovelace"
+                },
+                "cvv": {
+                  "type": "secret",
+                  "value": "123"
+                },
+                "expiry": {
+                  "type": "month",
+                  "value": "2029-04"
+                },
+                "number": {
+                  "type": "secret",
+                  "value": "4111111111111111"
+                }
+              },
+              "id": "97ea618ba4f1a0026c65a96a4d591756",
+              "label": "Visa",
+              "name": "Visa",
+              "password_changed": null,
+              "tags": [
+                "Finance"
+              ],
+              "type": "card"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "deploy@fixture",
+              "favorite": false,
+              "fields": {
+                "comment": {
+                  "type": "text",
+                  "value": "deploy@fixture"
+                },
+                "fingerprint": {
+                  "type": "text",
+                  "value": "SHA256:RvCaZ6BhCNPIxh1qw3iG/GBvFlNO54i45XktMgWbgG4"
+                },
+                "private-key": {
+                  "type": "secret",
+                  "value": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hgAAAJhHK/QkRyv0\nJAAAAAtzc2gtZWQyNTUxOQAAACA6HMlxDu9BxHY4i1xZBgI1HMiQW42Msb1vIWvMjHG8hg\nAAAEBdSOCuKpbk0nI9qAD+CS3Dyaf+jPXqQTaEEhzT3bVDhTocyXEO70HEdjiLXFkGAjUc\nyJBbjYyxvW8ha8yMcbyGAAAADmRlcGxveUBmaXh0dXJlAQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n"
+                },
+                "public-key": {
+                  "type": "text",
+                  "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDocyXEO70HEdjiLXFkGAjUcyJBbjYyxvW8ha8yMcbyG deploy@fixture"
+                }
+              },
+              "id": "c7dced59c24099e3c363a29ddb0fd136",
+              "label": "Deploy key",
+              "name": "Deploy key",
+              "password_changed": null,
+              "tags": [
+                "Work/Infra"
+              ],
+              "type": "ssh"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "pp",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "post-pack-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "pp"
+                }
+              },
+              "id": "d43cac48d14cf8cf7889945060bc3977",
+              "label": "Post-pack login",
+              "name": "Post-pack login",
+              "password_changed": "2023-11-14",
+              "tags": [
+                "Work/AWS"
+              ],
+              "type": "login"
+            },
+            {
+              "deleted": true,
+              "deleted_at": 1700000000,
+              "detail": "ada",
+              "favorite": false,
+              "fields": {
+                "password": {
+                  "type": "secret",
+                  "value": "forum-pass"
+                },
+                "username": {
+                  "type": "text",
+                  "value": "ada"
+                }
+              },
+              "id": "d5d4ca254532662a9a9509b008582b1b",
+              "label": "Old forum",
+              "name": "Old forum",
+              "password_changed": "2023-11-14",
+              "tags": [],
+              "type": "login"
+            },
+            {
+              "deleted": false,
+              "deleted_at": null,
+              "detail": "test",
+              "favorite": false,
+              "fields": {
+                "credential": {
+                  "type": "secret",
+                  "value": "sk_test_fixture_0123456789"
+                },
+                "environment": {
+                  "type": "text",
+                  "value": "test"
+                },
+                "host": {
+                  "type": "text",
+                  "value": "api.stripe.com"
+                },
+                "url": {
+                  "type": "url",
+                  "value": "https://dashboard.stripe.com/"
+                }
+              },
+              "id": "decd27fe329c57e615dcfa31801f95b0",
+              "label": "Stripe",
+              "name": "Stripe",
+              "password_changed": null,
+              "tags": [
+                "Work/AWS",
+                "personal"
+              ],
+              "type": "api"
+            }
+          ],
+          "members": [
+            "1cb374352cab55e2ecef16463b1bf00b220c813e15cd915ae22abca588050f0c",
+            "50c00c50a25913b7b6354c5b97684b91b160b64b508e8bbc28b0c43cdfa1f68c",
+            "e0fec53e31e4c2ae1376638a52c7bcf5d68d9d0c5180aabfc9fc33a218316b34"
+          ],
+          "name": "personal",
+          "removed_devices": [],
+          "self_is_member": true,
+          "self_removed_in_own_view": false
+        }
+      ]
+    }
+  },
+  "generator": "deadbolt rust-final, crates/cli/src/daemon/sim/fixtures.rs",
+  "note": "Values read back from the fixture dirs with the old app's own unlock and fold. Field lists in `concurrent` are every standing register write in canonical order; the last one wins and is `value`."
+}

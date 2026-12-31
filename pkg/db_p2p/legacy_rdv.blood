@@ -1,0 +1,252 @@
+/// Legacy-import rendezvous over `deadbolt-legacy/1` (prefix `dp_lr_`): devices that imported the
+/// same old Rust vault hold the same 32-byte rendezvous secret (derived from the old vault's current
+/// clean-tip epoch key), publish under lookup keys derived from it, prove it to each other with a
+/// keyed BLAKE3 confirmation bound to both link identities and fresh nonces, and then the device
+/// whose vault loses `dp_lr_beats` joins the other's vault with the four-word pairing's join,
+/// bundle and commit frames. The secret has full entropy, so no PAKE or Argon2id is needed. Sans-IO.
+namespace db_p2p
+
+pub const DP_PROTO_LEGACY: str = "deadbolt-legacy/1"
+pub const DP_LR_SLOTS: u64 = 8u64
+pub const DP_LR_BUCKET_SECS: u64 = 21600u64
+priv const DP_LR_LOOKUP_DOMAIN: str = "deadbolt.v1.legacy-rdv-lookup"
+priv const DP_LR_MAC_DOMAIN: str = "deadbolt.v1.legacy-rdv-mac"
+priv const DP_LR_HELLO: u8 = 0x30u8
+priv const DP_LR_PROOF: u8 = 0x31u8
+priv const DP_LR_JOIN: u8 = 0x10u8
+priv const DP_LR_BUNDLE: u8 = 0x11u8
+priv const DP_LR_COMMIT: u8 = 0x12u8
+priv const DP_LR_DESC_LEN: u64 = 44u64
+priv const DP_LR_MAX_BUNDLE: u64 = 4 * 1024 * 1024u64
+
+/// What a device says about the new vault it holds: which vault, how many active members it has
+/// and when that vault was made from the old one. Every device compares descriptors the same way.
+@derive(Copy, Eq)
+pub struct LrDesc {
+    pub vault_id: [u8; 32]
+    pub members: u32
+    pub created_at: u64
+}
+
+/// Lookup keypair for `slot` in the 6-hour bucket `bucket` (BLAKE3, no KDF stretching: the secret
+/// is a 256-bit key).
+pub fn dp_lr_lookup_key(secret: [u8; 32], bucket: u64, slot: u64) -> p2p_pair.LookupKey needs { crypto.Crypto } fails { db_crypto.CryptoError } {
+    let m = std.bytes.Bytes.with_capacity(48u64)
+    defer m.zeroize()
+    m.push_bytes(secret)
+    m.push_u64_le(bucket)
+    m.push_u64_le(slot)
+    let seed = db_crypto.blake3_derive_key(DP_LR_LOOKUP_DOMAIN, m.view_of())?
+    let pub_key = db_crypto.ed25519_public(seed)
+    p2p_pair.LookupKey { bucket, seed, pub_key, key_hash: p2p_pair.mp_lookup_key_hash(pub_key) }
+}
+
+/// The slot a device publishes in (spreads devices so they rarely overwrite each other).
+pub fn dp_lr_slot_for(device_pub: [u8; 32]) -> u64 { device_pub[0].to_u64() % DP_LR_SLOTS }
+
+pub fn dp_lr_bucket(unix_secs: u64) -> u64 { unix_secs / DP_LR_BUCKET_SECS }
+
+/// True when vault `a` should absorb vault `b`: more active members, then made earlier, then the
+/// smaller vault id.
+pub fn dp_lr_beats(a: LrDesc, b: LrDesc) -> bool {
+    if a.members != b.members { return a.members > b.members }
+    if a.created_at != b.created_at { return a.created_at < b.created_at }
+    for i in 0u64..32u64 {
+        if a.vault_id[i] != b.vault_id[i] { return a.vault_id[i] < b.vault_id[i] }
+    }
+    false
+}
+
+priv fn dp_lr_push_desc(mut out: std.bytes.Bytes, d: LrDesc) {
+    out.push_bytes(d.vault_id)
+    out.push_u32_le(d.members)
+    out.push_u64_le(d.created_at)
+}
+
+priv fn dp_lr_read_desc(b: [u8], at: u64) -> LrDesc {
+    let vid: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { vid[i] = b[at + i] }
+    let m: u32 = std.bytes.load_u32_le(b, at + 32u64)
+    let c: u64 = std.bytes.load_u64_le(b, at + 36u64)
+    LrDesc { vault_id: vid, members: m, created_at: c }
+}
+
+priv fn dp_lr_proof(
+    secret: [u8; 32], from_pub: [u8; 32], to_pub: [u8; 32], from_nonce: [u8; 32], to_nonce: [u8; 32],
+    from_desc: LrDesc, to_desc: LrDesc,
+) -> [u8; 32] fails { db_crypto.CryptoError } {
+    let k = db_crypto.blake3_derive_key(DP_LR_MAC_DOMAIN, secret)?
+    defer db_crypto.wipe_bytes(mut k)
+    let m = std.bytes.Bytes.with_capacity(256u64)
+    m.push_str("proof")
+    m.push_bytes(from_pub)
+    m.push_bytes(to_pub)
+    m.push_bytes(from_nonce)
+    m.push_bytes(to_nonce)
+    dp_lr_push_desc(mut m, from_desc)
+    dp_lr_push_desc(mut m, to_desc)
+    db_crypto.blake3_keyed(k, m.view_of())?
+}
+
+pub enum LrNeed {
+    None
+    /// Both devices hold the same new vault already: nothing to merge (sync as usual).
+    Same
+    /// This device's vault wins: build the onboarding bundle for `ed_pk` and send it with
+    /// `dp_lr_bundle_frames`.
+    Bundle { ed_pk: [u8; 32], keys: JoinKeys }
+    /// This device's vault loses: store the bundle as this device's vault, merge the old vault's
+    /// items into it, then send `dp_lr_commit_frame`.
+    Joined { bytes: Vec<u8>, peer_desc: LrDesc }
+    /// The losing device stored the bundle.
+    Committed
+    Failed { reason: str }
+}
+
+pub struct LrStep {
+    pub send: Vec<Vec<u8>>
+    pub need: LrNeed
+}
+
+@derive(Copy, Eq)
+priv enum LrStage { Hello, Proof, Join, Bundle, Commit, Finished }
+
+pub struct LegacyRdv {
+    priv secret: [u8; 32]
+    priv my_pub: [u8; 32]
+    priv peer_pub: [u8; 32]
+    priv my_nonce: [u8; 32]
+    priv peer_nonce: [u8; 32]
+    priv my_desc: LrDesc
+    priv peer_desc: LrDesc
+    priv keys: JoinKeys
+    priv stage: LrStage
+    priv sent_proof: bool
+    priv got_proof: bool
+    priv buf: std.bytes.Bytes
+    priv total: u64
+}
+
+/// Starts a rendezvous session on a link to `peer_pub`; returns it and the HELLO to send.
+pub fn dp_lr_new(
+    secret: [u8; 32], my_pub: [u8; 32], peer_pub: [u8; 32], desc: LrDesc, keys: JoinKeys, nonce: [u8; 32],
+) -> (LegacyRdv, Vec<u8>) {
+    let hello = std.bytes.Bytes.with_capacity(1u64 + 32u64 + DP_LR_DESC_LEN)
+    hello.push_byte(DP_LR_HELLO)
+    hello.push_bytes(nonce)
+    dp_lr_push_desc(mut hello, desc)
+    let s = LegacyRdv {
+        secret, my_pub, peer_pub, my_nonce: nonce, peer_nonce: [0u8; 32], my_desc: desc,
+        peer_desc: LrDesc { vault_id: [0u8; 32], members: 0u32, created_at: 0u64 }, keys,
+        stage: .Hello, sent_proof: false, got_proof: false, buf: std.bytes.Bytes.new(), total: 0u64,
+    }
+    (s, hello.into_vec())
+}
+
+pub fn dp_lr_wipe(mut s: LegacyRdv) {
+    db_crypto.wipe_bytes(mut s.secret)
+    s.buf.zeroize()
+}
+
+pub fn dp_lr_peer_desc(s: LegacyRdv) -> LrDesc { s.peer_desc }
+
+/// True when the session finished (merged, same vault, or failed).
+pub fn dp_lr_done(s: LegacyRdv) -> bool { s.stage == .Finished }
+
+/// Splits `bundle` into bundle frames (same layout as four-word pairing).
+pub fn dp_lr_bundle_frames(bundle: [u8]) -> Vec<Vec<u8>> { dp_pair_bundle_frames(bundle) }
+
+pub fn dp_lr_commit_frame() -> Vec<u8> { [DP_LR_COMMIT] }
+
+priv fn dp_lr_step(move send: Vec<Vec<u8>>, move need: LrNeed) -> LrStep { LrStep { send, need } }
+
+priv fn dp_lr_fail(mut s: LegacyRdv, reason: str) -> LrStep {
+    s.stage = .Finished
+    dp_lr_wipe(mut s)
+    dp_lr_step([], .Failed { reason: reason.clone() })
+}
+
+priv fn dp_lr_join_frame(k: JoinKeys) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(65u64)
+    out.push_byte(DP_LR_JOIN)
+    out.push_bytes(k.kem_pk)
+    out.push_bytes(k.noise_pk)
+    out.into_vec()
+}
+
+/// After both proofs: decide who joins whom.
+priv fn dp_lr_decide(mut s: LegacyRdv, move send: Vec<Vec<u8>>) -> LrStep {
+    if s.my_desc.vault_id == s.peer_desc.vault_id {
+        s.stage = .Finished
+        dp_lr_wipe(mut s)
+        return dp_lr_step(move send, .Same)
+    }
+    if dp_lr_beats(s.my_desc, s.peer_desc) {
+        s.stage = .Join
+        return dp_lr_step(move send, .None)
+    }
+    s.stage = .Bundle
+    send.push(dp_lr_join_frame(s.keys))
+    dp_lr_step(move send, .None)
+}
+
+pub fn dp_lr_on_frame(mut s: LegacyRdv, frame: [u8]) -> LrStep needs { crypto.Crypto } {
+    if frame.len() == 0u64 { return dp_lr_step([], .None) }
+    if s.stage == .Hello {
+        if frame.len() != 1u64 + 32u64 + DP_LR_DESC_LEN || frame[0] != DP_LR_HELLO { return dp_lr_fail(mut s, "bad hello") }
+        for i in 0u64..32u64 { s.peer_nonce[i] = frame[1u64 + i] }
+        s.peer_desc = dp_lr_read_desc(frame, 33u64)
+        let p = try { dp_lr_proof(s.secret, s.my_pub, s.peer_pub, s.my_nonce, s.peer_nonce, s.my_desc, s.peer_desc)? }
+        let .Ok(mac) = p else { return dp_lr_fail(mut s, "proof failed") }
+        let f = std.bytes.Bytes.with_capacity(33u64)
+        f.push_byte(DP_LR_PROOF)
+        f.push_bytes(mac)
+        s.stage = .Proof
+        s.sent_proof = true
+        return dp_lr_step([f.into_vec()], .None)
+    }
+    if s.stage == .Proof {
+        if frame.len() != 33u64 || frame[0] != DP_LR_PROOF { return dp_lr_fail(mut s, "bad proof") }
+        let p = try { dp_lr_proof(s.secret, s.peer_pub, s.my_pub, s.peer_nonce, s.my_nonce, s.peer_desc, s.my_desc)? }
+        let .Ok(want) = p else { return dp_lr_fail(mut s, "proof failed") }
+        if !db_crypto.ct_eq(want, frame[1..33]) { return dp_lr_fail(mut s, "peer does not hold the same old vault") }
+        s.got_proof = true
+        return dp_lr_decide(mut s, [])
+    }
+    if s.stage == .Join {
+        if frame.len() != 65u64 || frame[0] != DP_LR_JOIN { return dp_lr_fail(mut s, "bad join message") }
+        s.stage = .Commit
+        let keys = JoinKeys { kem_pk: dp_lr_copy32(frame, 1u64), noise_pk: dp_lr_copy32(frame, 33u64) }
+        return dp_lr_step([], .Bundle { ed_pk: s.peer_pub, keys })
+    }
+    if s.stage == .Commit {
+        if frame.len() == 1u64 && frame[0] == DP_LR_COMMIT {
+            s.stage = .Finished
+            dp_lr_wipe(mut s)
+            return dp_lr_step([], .Committed)
+        }
+        return dp_lr_step([], .None)
+    }
+    if s.stage == .Bundle {
+        if frame.len() < 10u64 || frame[0] != DP_LR_BUNDLE { return dp_lr_fail(mut s, "bad bundle frame") }
+        let total = std.bytes.load_u32_le(frame, 1u64).to_u64()
+        let off = std.bytes.load_u32_le(frame, 5u64).to_u64()
+        if total == 0u64 || total > DP_LR_MAX_BUNDLE { return dp_lr_fail(mut s, "bundle too large") }
+        if off == 0u64 { s.total = total; s.buf.zeroize() }
+        if total != s.total || off != s.buf.len() || off + (frame.len() - 9u64) > total { return dp_lr_fail(mut s, "bad bundle frame") }
+        s.buf.push_bytes(frame[9..frame.len()])
+        if s.buf.len() < s.total { return dp_lr_step([], .None) }
+        s.stage = .Finished
+        let bytes = std.mem.replace(mut s.buf, std.bytes.Bytes.new()).into_vec()
+        let pd = s.peer_desc
+        dp_lr_wipe(mut s)
+        return dp_lr_step([], .Joined { bytes, peer_desc: pd })
+    }
+    dp_lr_step([], .None)
+}
+
+priv fn dp_lr_copy32(b: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { out[i] = b[at + i] }
+    out
+}

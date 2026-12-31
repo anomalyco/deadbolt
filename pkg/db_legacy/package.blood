@@ -1,0 +1,13 @@
+/// Read-only reader for vaults written by the old Rust Deadbolt app (`rust-final`): unlocks the
+/// device slot with the old passphrase, unwraps the epoch keys the device holds, and folds the
+/// newest pack plus WAL into plain items. Pure: callers pass file bytes in, it never writes.
+Package {
+    name: "db_legacy"
+    // Temporary: transitive .Fs from pkg/tls via db_crypto. No std.sys.Fs used.
+    caps: [.Fs]
+    test_caps: []
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "db_crypto", caps: [.Fs] }
+    ]
+}

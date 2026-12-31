@@ -1,0 +1,53 @@
+/// Plain data read out of an old Rust Deadbolt vault (prefix `lg_`). Everything here is already
+/// decrypted; callers wipe it with `lg_wipe_vault` when done.
+namespace db_legacy
+
+/// One standing write of a field register (old field type name and raw value bytes; a `file`
+/// field holds `name\n<base64>` as the old app stored it).
+pub struct LgValue {
+    pub kind: str
+    pub value: Vec<u8>
+}
+
+/// A field and every concurrent standing write, in the old app's canonical order (last = the
+/// value the old app showed).
+pub struct LgField {
+    pub name: str
+    pub values: Vec<LgValue>
+}
+
+pub struct LgItem {
+    pub id: [u8; 16]
+    pub item_type: str
+    pub name: str
+    pub label: str
+    pub fields: Vec<LgField>
+    pub tags: Vec<str>
+    pub favorite: bool
+    pub deleted: bool
+    pub password_changed: str
+}
+
+pub struct LgVault {
+    pub id: [u8; 32]
+    pub name: str
+    pub items: Vec<LgItem>
+    /// True when this device's own view of membership says it was removed.
+    pub removed: bool
+    /// Clean-tip epoch ids (the old resolver's current write epochs) this device holds keys for.
+    pub tips: Vec<[u8; 32]>
+    /// One rendezvous secret per held clean tip: only current members of the old vault can derive it.
+    pub rdv_secrets: Vec<[u8; 32]>
+}
+
+pub fn lg_wipe_vault(mut v: LgVault) {
+    for i in 0u64..v.items.len() {
+        for f in 0u64..v.items[i].fields.len() {
+            for k in 0u64..v.items[i].fields[f].values.len() {
+                let b = std.bytes.Bytes.from_vec(std.mem.replace(mut v.items[i].fields[f].values[k].value, []))
+                b.zeroize()
+            }
+        }
+    }
+    for i in 0u64..v.rdv_secrets.len() { std.mem.volatile_zero(mut v.rdv_secrets[i]) }
+}

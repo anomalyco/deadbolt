@@ -6,6 +6,7 @@ Workspace {
         "pkg/db_store",
         "pkg/db_sync",
         "pkg/db_p2p",
+        "pkg/db_legacy",
         "pkg/db_broker",
         "apps/deadbolt",
         "apps/deadbolt-cli",

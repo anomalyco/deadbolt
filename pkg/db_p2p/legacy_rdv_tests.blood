@@ -1,0 +1,95 @@
+namespace db_p2p
+
+priv fn lrt_desc(v: u8, members: u32, created: u64) -> LrDesc {
+    LrDesc { vault_id: [v; 32], members, created_at: created }
+}
+
+priv fn lrt_run(mut a: LegacyRdv, mut b: LegacyRdv, ha: Vec<u8>, hb: Vec<u8>) -> (u64, u64, u64, bool) needs { crypto.Crypto } {
+    // returns (same count, bundle requests, joined count, committed)
+    let to_a: Vec<Vec<u8>> = [hb.clone()]
+    let to_b: Vec<Vec<u8>> = [ha.clone()]
+    let same: u64 = 0u64
+    let bundles: u64 = 0u64
+    let joined: u64 = 0u64
+    let committed = false
+    for _ in 0u64..12u64 {
+        let na: Vec<Vec<u8>> = []
+        let nb: Vec<Vec<u8>> = []
+        for f in to_a {
+            let st = dp_lr_on_frame(mut a, f.view_of())
+            for s in move st.send { nb.push(move s) }
+            match st.need {
+                .Same => { same += 1u64 }
+                .Bundle { .. } => { bundles += 1u64; for bf in move dp_lr_bundle_frames([7u8, 8u8, 9u8]) { nb.push(move bf) } }
+                .Joined { .. } => { joined += 1u64; nb.push(dp_lr_commit_frame()) }
+                .Committed => { committed = true }
+                .Failed { reason } => { assert reason == "" }
+                .None => (),
+            }
+        }
+        for f in to_b {
+            let st = dp_lr_on_frame(mut b, f.view_of())
+            for s in move st.send { na.push(move s) }
+            match st.need {
+                .Same => { same += 1u64 }
+                .Bundle { .. } => { bundles += 1u64; for bf in move dp_lr_bundle_frames([7u8, 8u8, 9u8]) { na.push(move bf) } }
+                .Joined { .. } => { joined += 1u64; na.push(dp_lr_commit_frame()) }
+                .Committed => { committed = true }
+                .Failed { reason } => { assert reason == "" }
+                .None => (),
+            }
+        }
+        to_a = move na
+        to_b = move nb
+    }
+    (same, bundles, joined, committed)
+}
+
+test "legacy rendezvous: the losing vault joins the winner" {
+    provide { crypto.Unaudited } {
+        let pa = p2p_core.mc_ed25519_public([1u8; 32])
+        let pb = p2p_core.mc_ed25519_public([2u8; 32])
+        let k = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
+        let (a, ha) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 2u32, 100u64), k, [10u8; 32])
+        let (b, hb) = dp_lr_new([9u8; 32], pb, pa, lrt_desc(6u8, 1u32, 50u64), k, [11u8; 32])
+        let (same, bundles, joined, committed) = lrt_run(mut a, mut b, ha, hb)
+        assert same == 0u64
+        assert bundles == 1u64
+        assert joined == 1u64
+        assert committed
+    }
+}
+
+test "legacy rendezvous: same vault is a no-op, wrong secret fails" {
+    provide { crypto.Unaudited } {
+        let pa = p2p_core.mc_ed25519_public([1u8; 32])
+        let pb = p2p_core.mc_ed25519_public([2u8; 32])
+        let k = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
+        let (a, ha) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
+        let (b, hb) = dp_lr_new([9u8; 32], pb, pa, lrt_desc(5u8, 1u32, 1u64), k, [11u8; 32])
+        let (same, bundles, _, _) = lrt_run(mut a, mut b, ha, hb)
+        assert same == 2u64
+        assert bundles == 0u64
+        let (c, hc) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
+        let (d, hd) = dp_lr_new([8u8; 32], pb, pa, lrt_desc(6u8, 1u32, 1u64), k, [11u8; 32])
+        let _ = dp_lr_on_frame(mut d, hc.view_of())
+        let st = dp_lr_on_frame(mut c, hd.view_of())
+        assert st.send.len() == 1u64
+        let st2 = dp_lr_on_frame(mut d, st.send[0].view_of())
+        assert st2.need is .Failed { .. }
+    }
+}
+
+test "legacy rendezvous: ordering and lookup keys" {
+    provide { crypto.Unaudited } {
+        assert dp_lr_beats(lrt_desc(9u8, 3u32, 9u64), lrt_desc(1u8, 2u32, 1u64))
+        assert dp_lr_beats(lrt_desc(9u8, 1u32, 1u64), lrt_desc(1u8, 1u32, 2u64))
+        assert dp_lr_beats(lrt_desc(1u8, 1u32, 1u64), lrt_desc(2u8, 1u32, 1u64))
+        assert !dp_lr_beats(lrt_desc(1u8, 1u32, 1u64), lrt_desc(1u8, 1u32, 1u64))
+        let k1 = dp_lr_lookup_key([1u8; 32], 7u64, 0u64)?
+        let k2 = dp_lr_lookup_key([1u8; 32], 7u64, 1u64)?
+        let k3 = dp_lr_lookup_key([2u8; 32], 7u64, 0u64)?
+        assert !(k1.pub_key == k2.pub_key)
+        assert !(k1.pub_key == k3.pub_key)
+    }
+}

@@ -1,0 +1,222 @@
+/// Import of an old Rust Deadbolt vault (read by `db_legacy`) into a new vault, deterministically
+/// (prefix `lgi_`): every device that imports the same old vault writes the same item ids, the
+/// same values under the same import dots and the same overview, so their copies merge with no
+/// fake conflicts. Item ids come from (old VaultId, old ItemId); each imported value is written
+/// under its own dot `(H(old vault, item, field, value), 1)`, so equal values collapse and later
+/// real edits (which observe that dot) supersede it or conflict as usual.
+namespace deadbolt
+
+priv const LGI_ITEM_ID_DOMAIN: str = "deadbolt.v1.legacy-item-id"
+priv const LGI_DOT_DOMAIN: str = "deadbolt.v1.legacy-import-dot"
+/// `updated_at` of every imported overview: before any real edit, the same on every device.
+pub const LGI_IMPORT_UPDATED_AT: u64 = 1u64
+
+/// New item id for old item `old_item` of old vault `old_vault`.
+pub fn lgi_item_id(old_vault: [u8; 32], old_item: [u8; 16]) -> [u8; 16] fails { CliError } {
+    let m = std.bytes.Bytes.with_capacity(48u64)
+    m.push_bytes(old_vault)
+    m.push_bytes(old_item)
+    let h = try { db_crypto.blake3_derive_key(LGI_ITEM_ID_DOMAIN, m.view_of())? } catch { _ => fail .Crypto }
+    hx_copy_16(h, 0u64)
+}
+
+priv fn lgi_dot(old_vault: [u8; 32], item_id: [u8; 16], what: str, value: [u8]) -> db_vault.Dot fails { CliError } {
+    let m = std.bytes.Bytes.with_capacity(64u64 + what.len() + value.len())
+    defer m.zeroize()
+    m.push_bytes(old_vault)
+    m.push_bytes(item_id)
+    m.push_u32_le(what.len().to_u32())
+    m.push_str(what)
+    m.push_bytes(value)
+    let h = try { db_crypto.blake3_derive_key(LGI_DOT_DOMAIN, m.view_of())? } catch { _ => fail .Crypto }
+    db_vault.Dot { device: db_vault.DeviceId { bytes: h }, counter: 1u64 }
+}
+
+/// Register holding every concurrent old value under its deterministic import dot.
+priv fn lgi_mvr(old_vault: [u8; 32], item_id: [u8; 16], field: str, values: [Vec<u8>]) -> db_vault.Mvr fails { CliError } {
+    let mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    for i in 0u64..values.len() {
+        let dot = lgi_dot(old_vault, item_id, field, values[i].view_of())?
+        let empty = try { db_vault.dvv_new()? } catch { _ => fail .Vault }
+        let r = try { db_vault.mvr_apply(mut mvr, dot, empty, values[i].view_of())? }
+        if r is .Err(_) { () }
+    }
+    mvr
+}
+
+/// New template id for an old item type.
+pub fn lgi_template(old_type: str) -> str {
+    if old_type == "login" { "login" } else if old_type == "card" { "credit_card" }
+    else if old_type == "note" { "secure_note" } else if old_type == "ssh" { "ssh_key" }
+    else if old_type == "identity" { "identity" } else if old_type == "passkey" { "passkey" }
+    else if old_type == "api" { "api_credential" } else if old_type == "database" { "database" }
+    else if old_type == "server" { "server" } else if old_type == "wifi" { "wifi" }
+    else if old_type == "license" { "software_license" } else if old_type == "bank" { "bank_account" }
+    else if old_type == "document" { "document" } else if old_type == "passport" { "passport" }
+    else if old_type == "driver-license" { "driver_license" } else if old_type == "membership" { "membership" }
+    else if old_type == "crypto" { "crypto_wallet" } else if old_type == "id-document" { "id_document" }
+    else { "login" }
+}
+
+priv fn lgi_kind(tpl: str) -> db_vault.ItemKind {
+    if tpl == "login" { db_vault.ItemKind.Login } else if tpl == "credit_card" { db_vault.ItemKind.Card }
+    else if tpl == "identity" { db_vault.ItemKind.Identity } else if tpl == "ssh_key" { db_vault.ItemKind.SshKey }
+    else if tpl == "api_credential" { db_vault.ItemKind.ApiSecret } else if tpl == "passkey" { db_vault.ItemKind.Passkey }
+    else { db_vault.ItemKind.Note }
+}
+
+priv fn lgi_dashes(name: str) -> str {
+    let out = ""
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        if b == '-' { out.push("_") } else { out.push(name[i..i + 1u64]) }
+    }
+    out
+}
+
+/// New field name for old field `name` of an old `old_type` item ("" = the item's notes).
+pub fn lgi_field_name(old_type: str, name: str) -> str {
+    if name == "notes" { return if old_type == "note" { "note" } else { "" } }
+    if name == "otp" { return "totp_seed" }
+    if old_type == "card" {
+        if name == "number" { return "card_number" }
+    } else if old_type == "ssh" {
+        if name == "private-key" { return "private_key" }
+        if name == "public-key" { return "public_key" }
+    } else if old_type == "identity" {
+        if name == "given-name" { return "first_name" }
+        if name == "family-name" { return "last_name" }
+        if name == "organization" { return "company" }
+    } else if old_type == "passkey" {
+        if name == "rp-id" { return "rp_id" }
+        if name == "credential-id" { return "cred_id" }
+        if name == "private-key" { return "passkey_key" }
+    } else if old_type == "api" {
+        if name == "credential" { return "api_secret" }
+        if name == "url" { return "endpoint" }
+        if name == "host" { return "service" }
+    } else if old_type == "database" {
+        if name == "type" { return "engine" }
+    } else if old_type == "server" {
+        if name == "url" { return "host" }
+    } else if old_type == "license" {
+        if name == "license-key" { return "license_key" }
+    } else if old_type == "bank" {
+        if name == "bank" { return "bank_name" }
+        if name == "account-number" { return "account_number" }
+        if name == "routing-number" { return "routing_number" }
+    } else if old_type == "passport" {
+        if name == "full-name" { return "full_name" }
+        if name == "issuing-country" { return "country" }
+    } else if old_type == "document" {
+        if name == "file" { return "file" }
+    }
+    lgi_dashes(name)
+}
+
+priv fn lgi_first_text(item: db_legacy.LgItem, field: str) -> str {
+    for i in 0u64..item.fields.len() {
+        let f = item.fields[i]
+        if f.name == field && f.values.len() > 0u64 {
+            let v = f.values[f.values.len() - 1u64].value.view_of()
+            return std.text.from_utf8_slice(v) ?? ""
+        }
+    }
+    ""
+}
+
+priv fn lgi_find_field(fields: [db_vault.SecretField], name: str) -> u64 {
+    for i in 0u64..fields.len() { if fields[i].name == name { return i } }
+    fields.len()
+}
+
+/// Deterministic new `(overview, detail)` for one old item.
+pub fn lgi_build_item(old_vault: [u8; 32], item: db_legacy.LgItem) -> (db_vault.ItemOverview, db_vault.ItemDetail) fails { CliError } {
+    let item_id = lgi_item_id(old_vault, item.id)?
+    let tpl = lgi_template(item.item_type)
+    let kind = lgi_kind(tpl)
+    let notes = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: notes, blobs: [] }
+    errdefer io_wipe_detail(mut detail)
+    for i in 0u64..item.fields.len() {
+        let f = item.fields[i]
+        let name = lgi_field_name(item.item_type, f.name)
+        let vals: Vec<Vec<u8>> = []
+        for k in 0u64..f.values.len() { vals.push(std.slice.to_vec(f.values[k].value.view_of())) }
+        defer { for k in 0u64..vals.len() { hx_wipe_vec_mut(mut vals[k]) } }
+        if name.len() == 0u64 {
+            io_wipe_mvr(mut detail.notes)
+            detail.notes = lgi_mvr(old_vault, item_id, "@notes", vals.view_of())?
+        } else if lgi_find_field(detail.fields.view_of(), name) == detail.fields.len() {
+            detail.fields.push(db_vault.SecretField { name: name.clone(), value: lgi_mvr(old_vault, item_id, name, vals.view_of())? })
+        }
+    }
+    if item.password_changed.len() > 0u64 && lgi_find_field(detail.fields.view_of(), "password_changed") == detail.fields.len() {
+        let pc: Vec<Vec<u8>> = [hx_str_to_vec(item.password_changed)]
+        detail.fields.push(db_vault.SecretField { name: "password_changed", value: lgi_mvr(old_vault, item_id, "password_changed", pc.view_of())? })
+    }
+    detail.fields.sort_by(|a: db_vault.SecretField, b: db_vault.SecretField| -> Ordering { lgi_cmp_str(a.name, b.name) })
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    for t in 0u64..item.tags.len() {
+        let d = lgi_dot(old_vault, item_id, "@tag", std.bytes.of_str(item.tags[t]))?
+        let _ = try { db_vault.orset_add(mut tags, d.device, item.tags[t])? } catch { _ => fail .Vault }
+    }
+    let username = lgi_first_text(item, "username")
+    let url = lgi_first_text(item, "url")
+    let origins: Vec<str> = []
+    if url.len() > 0u64 && !la_totp_uri(url) && (url.starts_with("https://") || url.starts_with("http://")) { origins.push(url.clone()) }
+    let title = if item.name.len() > 0u64 { item.name.clone() } else { item.label.clone() }
+    let subtitle = if kind == db_vault.ItemKind.Note && tpl != "secure_note" { "template:$tpl" } else { username.clone() }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id, kind: kind, title: title, subtitle: subtitle, origins: origins,
+        favorite: item.favorite, trashed: false, deleted: false, tags: tags, updated_at: LGI_IMPORT_UPDATED_AT,
+    }
+    (overview, detail)
+}
+
+priv fn lgi_cmp_str(a: str, b: str) -> Ordering {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0u64..n {
+        if a.byte(i) < b.byte(i) { return Ordering.Less }
+        if a.byte(i) > b.byte(i) { return Ordering.Greater }
+    }
+    if a.len() < b.len() { Ordering.Less } else if a.len() > b.len() { Ordering.Greater } else { Ordering.Equal }
+}
+
+/// Writes every live item of `v` into the unlocked new vault `sess` (an existing item id is
+/// skipped, so importing twice adds nothing). Returns the number of items written.
+pub fn la_legacy_import(sess: LaSession, v: db_legacy.LgVault) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let written: u64 = 0u64
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
+        for i in 0u64..v.items.len() {
+            let it = v.items[i]
+            if it.deleted { continue }
+            let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+            let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+            let item_id = lgi_item_id(v.id, it.id)?
+            if rp_find_slot(replay.slots.view_of(), item_id) < replay.slots.len() { continue }
+            let (overview, detail) = lgi_build_item(v.id, it)?
+            defer io_wipe_detail(mut detail)
+            let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+            defer rnd.zeroize()
+            let rv: [u8] = rnd.view_of()
+            let payload = io_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), overview, detail)?
+            rp_append_delta(
+                sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64),
+                mut replay.log_idx, replay.next_seq, replay.prev_hash,
+                db_vault.DeltaKind.ItemPut, move payload,
+            )?
+            written += 1u64
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+    written
+}
