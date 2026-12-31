@@ -276,7 +276,7 @@ priv fn ap_hpke_seal(
     info_s: str,
     pt: [u8],
     ikm: [u8],
-) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+) -> (Vec<u8>, Vec<u8>) needs { crypto.Crypto } fails { SyncError } {
     let info = ap_str_to_vec(info_s)
     let sealed = try {
         db_crypto.hpke_seal_base_with_ephemeral(pk, info.view_of(), b"", pt, ikm)?
@@ -293,7 +293,7 @@ priv fn ap_hpke_open(
     info_s: str,
     enc: [u8],
     ct: [u8],
-) -> Vec<u8> fails { SyncError } {
+) -> Vec<u8> needs { crypto.Crypto } fails { SyncError } {
     if enc.len() != 32u64 { fail .InvalidFormat }
     let enc32: [u8; 32] = [0u8; 32]
     for i: u64 in 0..32 { enc32[i] = enc[i] }
@@ -359,7 +359,7 @@ pub fn ap_seal_request(
     approver_kem_pk: [u8; 32],
     req: CredRequest,
     ikm: [u8],
-) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+) -> (Vec<u8>, Vec<u8>) needs { crypto.Crypto } fails { SyncError } {
     let plain = ap_request_encode(req)?
     let pv: [u8] = plain.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -371,7 +371,7 @@ pub fn ap_open_request(
     approver_kem_sk: [u8; 32],
     enc: [u8],
     ct: [u8],
-) -> CredRequest fails { SyncError } {
+) -> CredRequest needs { crypto.Crypto } fails { SyncError } {
     let pt = ap_hpke_open(approver_kem_sk, AP_REQ_INFO, enc, ct)?
     let pv: [u8] = pt.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -379,7 +379,7 @@ pub fn ap_open_request(
 }
 
 /// Sets `req.sig` using `ed25519_sign(ask_sk, blake3_derive_key(AP_REQ_SIG_DOMAIN, unsigned))`.
-pub fn ap_sign_request(mut req: CredRequest, ask_sk: [u8; 32]) fails { SyncError } {
+pub fn ap_sign_request(mut req: CredRequest, ask_sk: [u8; 32]) needs { crypto.Crypto } fails { SyncError } {
     let unsigned = ap_request_unsigned(req)?
     let uv: [u8] = unsigned.view_of_mut()
     defer db_crypto.wipe_bytes(mut uv)
@@ -393,7 +393,7 @@ pub fn ap_verify_request(
     req: CredRequest,
     ask_pk: [u8; 32],
     now_secs: u64,
-) fails { SyncError } {
+) needs { crypto.Crypto } fails { SyncError } {
     if req.version != AP_VERSION { fail .InvalidParam }
     if req.query.len() > AP_MAX_QUERY || req.reason.len() > AP_MAX_REASON {
         fail .InvalidParam
@@ -471,7 +471,7 @@ pub fn ap_seal_grant(
     req_eph_pk: [u8; 32],
     grant: CredGrant,
     ikm: [u8],
-) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+) -> (Vec<u8>, Vec<u8>) needs { crypto.Crypto } fails { SyncError } {
     let plain = ap_grant_encode(grant)?
     let pv: [u8] = plain.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -483,7 +483,7 @@ pub fn ap_open_grant(
     req_eph_sk: [u8; 32],
     enc: [u8],
     ct: [u8],
-) -> CredGrant fails { SyncError } {
+) -> CredGrant needs { crypto.Crypto } fails { SyncError } {
     let pt = ap_hpke_open(req_eph_sk, AP_GRANT_INFO, enc, ct)?
     let pv: [u8] = pt.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -491,7 +491,7 @@ pub fn ap_open_grant(
 }
 
 /// Sets `grant.sig` using `ed25519_sign(approver_ed_sk, blake3_derive_key(AP_GRANT_SIG_DOMAIN, unsigned))`.
-pub fn ap_sign_grant(mut grant: CredGrant, approver_ed_sk: [u8; 32]) fails { SyncError } {
+pub fn ap_sign_grant(mut grant: CredGrant, approver_ed_sk: [u8; 32]) needs { crypto.Crypto } fails { SyncError } {
     let unsigned = ap_grant_unsigned(grant)?
     let uv: [u8] = unsigned.view_of_mut()
     defer db_crypto.wipe_bytes(mut uv)
@@ -506,7 +506,7 @@ pub fn ap_verify_grant(
     approver_ed_pk: [u8; 32],
     expected_req_id: [u8; 16],
     now_secs: u64,
-) fails { SyncError } {
+) needs { crypto.Crypto } fails { SyncError } {
     if grant.version != AP_VERSION { fail .InvalidParam }
     if grant.title.len() > AP_MAX_TITLE { fail .InvalidParam }
     if grant.fields.len() > AP_MAX_FIELDS { fail .InvalidParam }
@@ -573,7 +573,7 @@ pub fn ap_seal_deny(
     req_eph_pk: [u8; 32],
     deny: CredDeny,
     ikm: [u8],
-) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+) -> (Vec<u8>, Vec<u8>) needs { crypto.Crypto } fails { SyncError } {
     let plain = ap_deny_encode(deny)?
     let pv: [u8] = plain.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -585,7 +585,7 @@ pub fn ap_open_deny(
     req_eph_sk: [u8; 32],
     enc: [u8],
     ct: [u8],
-) -> CredDeny fails { SyncError } {
+) -> CredDeny needs { crypto.Crypto } fails { SyncError } {
     let pt = ap_hpke_open(req_eph_sk, AP_DENY_INFO, enc, ct)?
     let pv: [u8] = pt.view_of_mut()
     defer db_crypto.wipe_bytes(mut pv)
@@ -593,7 +593,7 @@ pub fn ap_open_deny(
 }
 
 /// Sets `deny.sig` using `ed25519_sign(approver_ed_sk, blake3_derive_key(AP_DENY_SIG_DOMAIN, unsigned))`.
-pub fn ap_sign_deny(mut deny: CredDeny, approver_ed_sk: [u8; 32]) fails { SyncError } {
+pub fn ap_sign_deny(mut deny: CredDeny, approver_ed_sk: [u8; 32]) needs { crypto.Crypto } fails { SyncError } {
     let unsigned = ap_deny_unsigned(deny)?
     let uv: [u8] = unsigned.view_of_mut()
     defer db_crypto.wipe_bytes(mut uv)
@@ -607,7 +607,7 @@ pub fn ap_verify_deny(
     deny: CredDeny,
     approver_ed_pk: [u8; 32],
     expected_req_id: [u8; 16],
-) fails { SyncError } {
+) needs { crypto.Crypto } fails { SyncError } {
     if deny.version != AP_VERSION { fail .InvalidParam }
     if deny.reason.len() > AP_MAX_REASON { fail .InvalidParam }
     if !db_crypto.ct_eq(deny.req_id, expected_req_id) { fail .Unauthorized }

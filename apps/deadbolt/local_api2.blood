@@ -46,7 +46,7 @@ pub fn la_check_current_epoch(sh: db_store.StoreHandle, u: UnlockedVault) needs 
 
 priv fn la_set_flags(
     sess: LaSession, id_hex: str, set_trash: bool, trashed: bool, set_fav: bool, favorite: bool, min_ts: u64,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -93,26 +93,26 @@ priv fn la_set_flags(
 }
 
 /// Moves an active item to the trash while preserving all overview metadata and secret detail.
-pub fn la_trash_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_trash_item(sess: LaSession, id_hex: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     la_set_flags(sess, id_hex, true, true, false, false, 0u64)?
 }
 
-priv fn la_trash_item_at(sess: LaSession, id_hex: str, min_ts: u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+priv fn la_trash_item_at(sess: LaSession, id_hex: str, min_ts: u64) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     la_set_flags(sess, id_hex, true, true, false, false, min_ts)?
 }
 
 /// Restores a trashed item back to the active item list.
-pub fn la_restore_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_restore_item(sess: LaSession, id_hex: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     la_set_flags(sess, id_hex, true, false, false, false, 0u64)?
 }
 
 /// Updates an item's favorite flag while preserving all other overview metadata and secret detail.
-pub fn la_set_favorite(sess: LaSession, id_hex: str, favorite: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_set_favorite(sess: LaSession, id_hex: str, favorite: bool) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     la_set_flags(sess, id_hex, false, false, true, favorite, 0u64)?
 }
 
 /// Lists all trashed (non-deleted) item overviews in deterministic sorted order.
-pub fn la_list_trash(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fails { CliError } {
+pub fn la_list_trash(sess: LaSession) -> Vec<LaOverview> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
@@ -130,7 +130,7 @@ pub fn la_list_trash(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fa
 }
 
 /// Permanently deletes all trashed items via `la_delete_item` and returns the deleted count.
-pub fn la_empty_trash(sess: LaSession) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_empty_trash(sess: LaSession) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let rows = la_list_trash(sess)?
     let count: u64 = 0u64
     for i in 0u64..rows.len() {
@@ -143,7 +143,7 @@ pub fn la_empty_trash(sess: LaSession) -> u64 needs { std.sys.Fs, std.sys.Random
 /// Permanently deletes trashed items with `updated_at + max_age_secs <= now_secs`; returns count.
 pub fn la_purge_expired_trash(
     sess: LaSession, max_age_secs: u64,
-) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let now: u64 = hx_now_secs()
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
@@ -184,7 +184,7 @@ priv fn la_wipe_export_items(mut items: Vec<db_vault.ExportItem>) {
     items.clear()
 }
 
-priv fn la_collect_export_items(sess: LaSession) -> Vec<db_vault.ExportItem> needs { std.sys.Fs } fails { CliError } {
+priv fn la_collect_export_items(sess: LaSession) -> Vec<db_vault.ExportItem> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
@@ -236,7 +236,7 @@ priv fn la_collect_export_items(sess: LaSession) -> Vec<db_vault.ExportItem> nee
 }
 
 /// Exports all non-deleted (active and trashed) items as RFC 4180 CSV.
-pub fn la_export_csv(sess: LaSession) -> str needs { std.sys.Fs } fails { CliError } {
+pub fn la_export_csv(sess: LaSession) -> str needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let items = la_collect_export_items(sess)?
     defer la_wipe_export_items(mut items)
     db_vault.exp_csv(items.view_of())
@@ -245,7 +245,7 @@ pub fn la_export_csv(sess: LaSession) -> str needs { std.sys.Fs } fails { CliErr
 /// Exports all non-deleted items into an authenticated encrypted `DBBK` v1 backup blob.
 pub fn la_export_encrypted(
     sess: LaSession, passphrase: str,
-) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> Vec<u8> needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     if passphrase.len() == 0u64 { fail .Usage }
     let items = la_collect_export_items(sess)?
     defer la_wipe_export_items(mut items)
@@ -262,7 +262,7 @@ pub fn la_export_encrypted(
 /// Opens an encrypted `DBBK` v1 backup blob and imports its items via `la_add_item_full`; returns count.
 pub fn la_import_backup(
     sess: LaSession, blob: [u8], passphrase: str,
-) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let items = try { db_vault.exp_open_backup(blob, passphrase)? } catch { e => fail la_map_export_err(e) }
     defer la_wipe_export_items(mut items)
     let count: u64 = 0u64
@@ -294,7 +294,7 @@ pub fn la_import_backup(
 /// Initializes a new vault at `vault_dir` headlessly and registers `name -> vault_dir`.
 pub fn la_create_vault(
     name: str, vault_dir: str, password: str,
-) -> VoInitResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> VoInitResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     if name.len() == 0u64 || vault_dir.len() == 0u64 || password.len() == 0u64 { fail .Usage }
     let clean_dir: str = hx_trim_dir(vault_dir)
     if !vr_valid_name(name) || !vr_valid_path(clean_dir) { fail .Usage }
@@ -372,7 +372,7 @@ priv fn la_set_in_vec(
 pub fn la_add_item_full(
     sess: LaSession, title: str, template: str, username: str, password: str,
     url: str, notes: str, tags: [str], favorite: bool, extra_fields: [LaField],
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
@@ -446,7 +446,7 @@ pub fn la_add_item_full(
 pub fn la_edit_item_full(
     sess: LaSession, id_hex: str, expected_seq: u64, title: str, template: str, username: str, password: str,
     url: str, notes: str, tags: [str], favorite: bool, extra_fields: [LaField],
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -540,7 +540,7 @@ pub fn la_edit_item_full(
 }
 
 /// Permanently deletes an item only if it is still trashed and not deleted under the vault lock.
-pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -584,7 +584,7 @@ pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, s
 /// ensures it is registered in the multi-vault registry (ignoring duplicate names).
 pub fn la_recover_vault(
     name: str, vault_dir: str, words_str: str, password: str,
-) -> RcRecoverResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> RcRecoverResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     if vault_dir.len() == 0u64 || words_str.len() == 0u64 || password.len() == 0u64 { fail .Usage }
     let clean_dir: str = hx_trim_dir(vault_dir)
     if !vr_valid_path(clean_dir) { fail .Usage }
@@ -613,7 +613,7 @@ pub struct LaConflictSet {
 }
 
 /// Returns the head sequence and all fields (and item notes) holding more than one MVR value.
-pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> LaConflictSet needs { std.sys.Fs } fails { CliError } {
+pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> LaConflictSet needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
@@ -658,7 +658,7 @@ pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> LaConflictSet needs { s
 /// `picks` match stored field `raw_name` (or unprefixed name); `notes_pick` targets item notes only.
 pub fn la_resolve_item(
     sess: LaSession, id_hex: str, expected_seq: u64, picks: [LaField], notes_pick: Option<str>,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked

@@ -85,7 +85,7 @@ priv fn nn_handle_register_route(
     mut sess: nw_Session,
     tag: u8,
     plain: [u8],
-) needs { std.sys.Fs, std.sys.Net } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Net } {
     let rid = hx_copy_32(plain, 1u64)
     let wpk = hx_copy_32(plain, 33u64)
     let apk = hx_copy_32(plain, 65u64)
@@ -144,7 +144,7 @@ priv fn nn_handle_push(
     data: [u8],
     sig: [u8; 64],
     now_secs: u64,
-) needs { std.sys.Fs, std.sys.Net } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Net } {
     let rid = metas[ridx].route_id
     let peer = sess.peer
     let was_in_route = nc_has_hash(metas[ridx].blobs.view_of(), hash)
@@ -237,7 +237,7 @@ priv fn nn_handle_frame(
     tag: u8,
     plain: [u8],
     now_secs: u64,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Random } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random } {
     if plain.len() == NC_NODE_REG_LEN && plain[0] == NC_TAG_NODE_REG_ROUTE {
         nn_handle_register_route(fd, sh, mut bn, mut metas, limits, mut sess, tag, plain)
         return
@@ -341,7 +341,7 @@ pub fn nn_run(
     timeout_ms: Option<u64>,
     closed: bool,
     move allow_routes: Vec<[u8; 32]>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = try { db_store.store_init(data_dir)? } catch { err => fail hx_map_store_err(err) }
     let lock_fd = vo_lock_vault(sh)?
     defer vo_unlock_vault_quiet(move lock_fd)
@@ -382,7 +382,7 @@ pub fn nn_run(
 
 pub fn nn_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let data_dir: Option<str> = Option.None
     let listen_addr: Option<str> = Option.None
     let quota_mib: u64 = 32u64

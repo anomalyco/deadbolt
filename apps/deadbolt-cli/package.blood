@@ -7,6 +7,8 @@ Package {
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     test_caps: []
     deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
 }

@@ -131,44 +131,46 @@ test "pc_room_id_and_cpace_binding" {
 }
 
 test "pc_noise_xxpsk0_uses_public_psk" {
-    let room = pc_room_id("K7M2")?
-    let pro = pc_prologue(room)
-    defer pro.zeroize()
-    let psk: [u8; 32] = [0u8; 32]
-    let sk_i: [u8; 32] = [0x22u8; 32]
-    let sk_r: [u8; 32] = [0x33u8; 32]
-    let ek_i: [u8; 32] = [0x44u8; 32]
-    let ek_r: [u8; 32] = [0x55u8; 32]
-    let hs_i = db_crypto.noise_init_handshake(
-        db_crypto.NoisePattern.XXpsk0, db_crypto.NoiseRole.Initiator,
-        pro.view_of(), sk_i, ek_i, Option.None, psk,
-    )?
-    let hs_r = db_crypto.noise_init_handshake(
-        db_crypto.NoisePattern.XXpsk0, db_crypto.NoiseRole.Responder,
-        pro.view_of(), sk_r, ek_r, Option.None, psk,
-    )?
-    let m0 = db_crypto.noise_write_message(mut hs_i, b"")?
-    let p0 = db_crypto.noise_read_message(mut hs_r, m0.view_of())?
-    assert p0.len() == 0u64
-    let m1 = db_crypto.noise_write_message(mut hs_r, b"")?
-    let p1 = db_crypto.noise_read_message(mut hs_i, m1.view_of())?
-    assert p1.len() == 0u64
-    let m2 = db_crypto.noise_write_message(mut hs_i, b"")?
-    let p2 = db_crypto.noise_read_message(mut hs_r, m2.view_of())?
-    assert p2.len() == 0u64
-    let pair_i = db_crypto.noise_split_datagram(mut hs_i)?
-    let pair_r = db_crypto.noise_split_datagram(mut hs_r)?
-    defer db_crypto.noise_wipe_datagram_pair(mut pair_i)
-    defer db_crypto.noise_wipe_datagram_pair(mut pair_r)
-    assert db_crypto.ct_eq(pair_i.handshake_hash, pair_r.handshake_hash)
+    provide { crypto.Unaudited } {
+        let room = pc_room_id("K7M2")?
+        let pro = pc_prologue(room)
+        defer pro.zeroize()
+        let psk: [u8; 32] = [0u8; 32]
+        let sk_i: [u8; 32] = [0x22u8; 32]
+        let sk_r: [u8; 32] = [0x33u8; 32]
+        let ek_i: [u8; 32] = [0x44u8; 32]
+        let ek_r: [u8; 32] = [0x55u8; 32]
+        let hs_i = db_crypto.noise_init_handshake(
+            db_crypto.NoisePattern.XXpsk0, db_crypto.NoiseRole.Initiator,
+            pro.view_of(), sk_i, ek_i, Option.None, psk,
+        )?
+        let hs_r = db_crypto.noise_init_handshake(
+            db_crypto.NoisePattern.XXpsk0, db_crypto.NoiseRole.Responder,
+            pro.view_of(), sk_r, ek_r, Option.None, psk,
+        )?
+        let m0 = db_crypto.noise_write_message(mut hs_i, b"")?
+        let p0 = db_crypto.noise_read_message(mut hs_r, m0.view_of())?
+        assert p0.len() == 0u64
+        let m1 = db_crypto.noise_write_message(mut hs_r, b"")?
+        let p1 = db_crypto.noise_read_message(mut hs_i, m1.view_of())?
+        assert p1.len() == 0u64
+        let m2 = db_crypto.noise_write_message(mut hs_i, b"")?
+        let p2 = db_crypto.noise_read_message(mut hs_r, m2.view_of())?
+        assert p2.len() == 0u64
+        let pair_i = db_crypto.noise_split_datagram(mut hs_i)?
+        let pair_r = db_crypto.noise_split_datagram(mut hs_r)?
+        defer db_crypto.noise_wipe_datagram_pair(mut pair_i)
+        defer db_crypto.noise_wipe_datagram_pair(mut pair_r)
+        assert db_crypto.ct_eq(pair_i.handshake_hash, pair_r.handshake_hash)
 
-    // Scratch-state helpers reject bogus m0/m1/m2 without aborting.
-    assert pc_try_host_m0(pro.view_of(), sk_r, ek_r, psk, b"bad") is Option.None
-    assert pc_try_join_m1(pro.view_of(), sk_i, ek_i, psk, b"bad") is Option.None
-    let bad_m2 = pc_try_host_m2(pro.view_of(), sk_r, ek_r, psk, m0.view_of(), b"bad")
-    let is_none: bool = match move bad_m2 {
-        Option.None => true,
-        Option.Some { value: p } => { db_crypto.noise_wipe_datagram_pair(mut p); false }
+        // Scratch-state helpers reject bogus m0/m1/m2 without aborting.
+        assert pc_try_host_m0(pro.view_of(), sk_r, ek_r, psk, b"bad") is Option.None
+        assert pc_try_join_m1(pro.view_of(), sk_i, ek_i, psk, b"bad") is Option.None
+        let bad_m2 = pc_try_host_m2(pro.view_of(), sk_r, ek_r, psk, m0.view_of(), b"bad")
+        let is_none: bool = match move bad_m2 {
+            Option.None => true,
+            Option.Some { value: p } => { db_crypto.noise_wipe_datagram_pair(mut p); false }
+        }
+        assert is_none
     }
-    assert is_none
 }

@@ -83,7 +83,7 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
 }
 
 priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
     fails { deadbolt.CliError } {
     match req.job {
@@ -143,7 +143,7 @@ priv fn dui_drop_session(move session: Option<deadbolt.LaSession>) {
 }
 
 priv fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<DuiReply>)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge } {
     loop {
         let request = try { input.recv()? } catch { std.sync.ChannelClosed {} => break }
@@ -165,7 +165,7 @@ priv fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<Du
     }
 }
 
-priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { std.sys.Fs } {
+priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { crypto.Crypto, std.sys.Fs } {
     let .Some(sess) = s.session else { return false }
     let epoch_res = try {
         let sh = deadbolt.vo_store_handle(sess.vault_dir)?
@@ -182,7 +182,7 @@ priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { std.sys.Fs } {
 }
 
 priv fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if s.live != reply.job || s.is_demo || s.live == .None {
         dui_drop_session(move reply.session)
         return

@@ -34,7 +34,7 @@ priv fn dui_extra_values(s: AppState, replace_otp: bool) -> Vec<deadbolt.LaField
 }
 
 priv fn dui_edit_metadata(sess: deadbolt.LaSession, id: str, expected: u64)
-    -> (Vec<str>, bool) needs { std.sys.Fs } fails { deadbolt.CliError } {
+    -> (Vec<str>, bool) needs { crypto.Crypto, std.sys.Fs } fails { deadbolt.CliError } {
     let sh = deadbolt.vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     deadbolt.la_check_current_epoch(sh, u)?
@@ -60,7 +60,7 @@ priv fn dui_tags_equal(a: [str], b: [str]) -> bool {
 }
 
 priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
-    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     if s.draft.type_index >= s.templates.len() { fail .Usage }
     let title = s.new_title.value
     let template = s.templates[s.draft.type_index].id
@@ -98,7 +98,7 @@ priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
     id.clone()
 }
 
-priv fn dui_exec_save(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_save(mut s: AppState) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !dui_editing(s) || dui_missing_field(s) { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
     // Passkey signing records never pass through a redacted UI string.

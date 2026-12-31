@@ -243,7 +243,7 @@ pub fn epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError } {
 
 /// Sign `kdf("epoch-sig", epoch_canonical_bytes(manifest))` with `signer_ed_seed`
 /// and store the 64-byte Ed25519 signature in `manifest.sig`. Wipes the digest.
-pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails { VaultError } {
+pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) needs { crypto.Crypto } fails { VaultError } {
     let canonical = epoch_canonical_bytes(manifest)?
     let digest = try {
         db_crypto.blake3_derive_key(EPOCH_SIG_DOMAIN, canonical.view_of())?
@@ -306,7 +306,7 @@ priv fn ep_check_member_ids(members: [DeviceRecord]) fails { VaultError } {
     }
 }
 
-priv fn ep_verify_sig(manifest: EpochManifest, signer_ed_pk: [u8; 32]) fails { VaultError } {
+priv fn ep_verify_sig(manifest: EpochManifest, signer_ed_pk: [u8; 32]) needs { crypto.Crypto } fails { VaultError } {
     let canonical = epoch_canonical_bytes(manifest)?
     let digest = ep_derive(EPOCH_SIG_DOMAIN, canonical.view_of())?
     defer db_crypto.wipe_bytes(mut digest)
@@ -317,7 +317,7 @@ priv fn ep_verify_sig(manifest: EpochManifest, signer_ed_pk: [u8; 32]) fails { V
 
 /// Low-level self-consistency and Ed25519 signature check over `manifest`.
 /// Untrusted DAG verification MUST call `epoch_verify_genesis` or `epoch_verify_child`.
-pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
+pub fn epoch_verify(manifest: EpochManifest) needs { crypto.Crypto } fails { VaultError } {
     ep_check_structure(manifest)?
     let signer_found: bool = false
     let role_ok: bool = false
@@ -346,7 +346,7 @@ pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
 /// Checks `seq == 0`, no parents, `vault_id == vault_id_from_recovery(recovery_pk, genesis_nonce)`,
 /// signer is active `RecoveryRoot` matching `recovery_pk`, canonical member `device_id` bindings,
 /// and all `epoch_verify` structural/signature checks.
-pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) fails { VaultError } {
+pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) needs { crypto.Crypto } fails { VaultError } {
     if manifest.seq != 0u64 || manifest.parents.len() != 0u64 { fail .InvalidFormat }
     let want_vid = vault_id_from_recovery(recovery_pk, manifest.genesis_nonce)?
     if manifest.vault_id != want_vid { fail .Unauthorized }
@@ -420,7 +420,7 @@ priv fn ep_check_recovery_roots(manifest: EpochManifest, parent: EpochManifest) 
 /// Authorizes `manifest.signer` strictly against `parent.members` (active `RecoveryRoot` or
 /// `Admin`), preserves and requires a wrapped epoch key for every active `RecoveryRoot`,
 /// and verifies the signature against the parent-recorded `ed_pk`.
-pub fn epoch_verify_child(manifest: EpochManifest, parent: EpochManifest) fails { VaultError } {
+pub fn epoch_verify_child(manifest: EpochManifest, parent: EpochManifest) needs { crypto.Crypto } fails { VaultError } {
     ep_check_structure(manifest)?
     if manifest.vault_id != parent.vault_id { fail .Unauthorized }
     if !db_crypto.ct_eq(manifest.genesis_nonce, parent.genesis_nonce) { fail .Unauthorized }
@@ -463,7 +463,7 @@ pub fn epoch_wrap_key_x25519(
     recipient_pk: [u8; 32],
     epoch_key: [u8; 32],
     ikm_e: [u8],
-) -> WrappedEpochKey fails { VaultError } {
+) -> WrappedEpochKey needs { crypto.Crypto } fails { VaultError } {
     let info = ep_wrap_info(vault_id, epoch, recipient, prekey_id)
     defer info.zeroize()
     let empty: [u8] = b""
@@ -493,7 +493,7 @@ pub fn epoch_unwrap_key_x25519(
     epoch: EpochId,
     wrapped: WrappedEpochKey,
     recipient_sk: [u8; 32],
-) -> [u8; 32] fails { VaultError } {
+) -> [u8; 32] needs { crypto.Crypto } fails { VaultError } {
     if wrapped.kem_id != KEM_ID_X25519 || wrapped.enc.len() != 32u64 {
         fail .InvalidFormat
     }
@@ -539,7 +539,7 @@ pub fn epoch_unwrap_key_verified(
     manifest: EpochManifest,
     wrapped: WrappedEpochKey,
     sk_r: [u8; 32],
-) -> [u8; 32] fails { VaultError } {
+) -> [u8; 32] needs { crypto.Crypto } fails { VaultError } {
     let eid = epoch_id(manifest)?
     let k_e = epoch_unwrap_key_x25519(manifest.vault_id, eid, wrapped, sk_r)?
     let cmt = try {

@@ -2,7 +2,7 @@
 namespace deadbolt_ui
 
 test "duit_picker_hosts_all_types_and_routes_secret_edits_by_index" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         duit_key(mut t, 'n', true)
@@ -63,7 +63,7 @@ priv fn duit_template_value(name: str) -> str {
 }
 
 priv fn duit_make_typed(mut w: ui.Scene<Msg>, mut app: AppState, idx: u64)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let label = app.templates[idx].name.clone()
     let kind = if app.templates[idx].id == "secure_note" { "Note" } else { label.clone() }
     duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
@@ -104,87 +104,89 @@ priv fn duit_make_typed(mut w: ui.Scene<Msg>, mut app: AppState, idx: u64)
 }
 
 test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let dir = "/templates"
-        let key = duit_init_fast_vault(dir, "test passphrase")?
-        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "test passphrase")
-        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", key)
-        deadbolt.to_create(dir, "badge", "Distribution credentials",
-            ["issuer:text:true:Issuer", "access_code:secret:true:Access code"])?
-        let s = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut s)
-        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
-        dui_exec_unlock(mut s, dir, "test passphrase", key)
-        assert !s.locked && s.templates.len() == 15 && s.templates[14].id == "badge"
-        for i in 0..s.templates.len() { duit_make_typed(mut w, mut s, i) }
-        let id = s.items[s.selected_item].id.clone()
-        assert s.items[s.selected_item].type_id == "badge" && s.items[s.selected_item].username == ""
-        duit_dispatch(mut w, mut s, .Lock)
-        assert s.templates.is_empty()
-        dui_exec_unlock(mut s, dir, "test passphrase", key)
-        assert s.items.len() == 15
-        for i in 0..s.items.len() {
-            if s.items[i].template != "Passkey" { continue }
-            duit_dispatch(mut w, mut s, .SelectItem { idx: i })
-            assert !dui_can_send(s)
-            let .Some(d) = s.detail else { assert false; return }
-            let initial = d.fields.len()
-            let k = initial
-            for j in 0..d.fields.len() { if dui_private_key(d.fields[j]) { k = j } }
-            assert k < d.fields.len()
-            duit_dispatch(mut w, mut s, .ToggleFieldReveal { idx: k })
-            duit_dispatch(mut w, mut s, .CopyField { idx: k })
-            assert s.pending_clip is .None && s.detail is .Some(masked) && !masked.fields[k].revealed
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let dir = "/templates"
+            let key = duit_init_fast_vault(dir, "test passphrase")?
+            std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "test passphrase")
+            std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", key)
+            deadbolt.to_create(dir, "badge", "Distribution credentials",
+                ["issuer:text:true:Issuer", "access_code:secret:true:Access code"])?
+            let s = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut s)
+            let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
+            dui_exec_unlock(mut s, dir, "test passphrase", key)
+            assert !s.locked && s.templates.len() == 15 && s.templates[14].id == "badge"
+            for i in 0..s.templates.len() { duit_make_typed(mut w, mut s, i) }
+            let id = s.items[s.selected_item].id.clone()
+            assert s.items[s.selected_item].type_id == "badge" && s.items[s.selected_item].username == ""
+            duit_dispatch(mut w, mut s, .Lock)
+            assert s.templates.is_empty()
+            dui_exec_unlock(mut s, dir, "test passphrase", key)
+            assert s.items.len() == 15
+            for i in 0..s.items.len() {
+                if s.items[i].template != "Passkey" { continue }
+                duit_dispatch(mut w, mut s, .SelectItem { idx: i })
+                assert !dui_can_send(s)
+                let .Some(d) = s.detail else { assert false; return }
+                let initial = d.fields.len()
+                let k = initial
+                for j in 0..d.fields.len() { if dui_private_key(d.fields[j]) { k = j } }
+                assert k < d.fields.len()
+                duit_dispatch(mut w, mut s, .ToggleFieldReveal { idx: k })
+                duit_dispatch(mut w, mut s, .CopyField { idx: k })
+                assert s.pending_clip is .None && s.detail is .Some(masked) && !masked.fields[k].revealed
+                duit_dispatch(mut w, mut s, .OpenEditItem)
+                assert s.draft.typed.is_empty()
+                duit_dispatch(mut w, mut s, .SaveEditItem)
+                assert s.modal == .None && s.detail is .Some(updated) && updated.fields[k].value == DUI_MASK
+                duit_dispatch(mut w, mut s, .OpenEditItem)
+                assert s.draft.extra_fields.is_empty()
+                duit_extra(mut s, "Account hint", "sample", true)
+                duit_dispatch(mut w, mut s, .SaveEditItem)
+                assert s.detail is .Some(added) && added.fields.len() == initial + 1 && added.fields[k].value == DUI_MASK
+                duit_dispatch(mut w, mut s, .OpenEditItem)
+                assert s.draft.extra_fields.len() == 1 && s.draft.extra_fields[0].is_secret
+                duit_dispatch(mut w, mut s, .RemoveField { idx: 0 })
+                duit_dispatch(mut w, mut s, .SaveEditItem)
+                assert s.detail is .Some(clean) && clean.fields.len() == initial && clean.fields[k].value == DUI_MASK
+                break
+            }
+            for i in 0..s.items.len() {
+                if s.items[i].id == id { duit_dispatch(mut w, mut s, .SelectItem { idx: i }); break }
+            }
             duit_dispatch(mut w, mut s, .OpenEditItem)
-            assert s.draft.typed.is_empty()
+            assert s.draft.type_index == 14 && s.draft.typed[1].secret
+            assert s.draft.typed[1].field.value == duit_template_value("access_code")
+            duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(6, "New issuer") })
             duit_dispatch(mut w, mut s, .SaveEditItem)
-            assert s.modal == .None && s.detail is .Some(updated) && updated.fields[k].value == DUI_MASK
+            assert s.modal == .None && s.detail is .Some(edited) && edited.fields[0].value == "New issuer"
             duit_dispatch(mut w, mut s, .OpenEditItem)
             assert s.draft.extra_fields.is_empty()
-            duit_extra(mut s, "Account hint", "sample", true)
+            duit_extra(mut s, "Region", "Europe", false)
             duit_dispatch(mut w, mut s, .SaveEditItem)
-            assert s.detail is .Some(added) && added.fields.len() == initial + 1 && added.fields[k].value == DUI_MASK
+            assert s.detail is .Some(full) && full.template == "Distribution credentials" && full.fields[2].value == "Europe"
             duit_dispatch(mut w, mut s, .OpenEditItem)
-            assert s.draft.extra_fields.len() == 1 && s.draft.extra_fields[0].is_secret
+            assert s.draft.typed.len() == 2 && s.draft.extra_fields.len() == 1
             duit_dispatch(mut w, mut s, .RemoveField { idx: 0 })
             duit_dispatch(mut w, mut s, .SaveEditItem)
-            assert s.detail is .Some(clean) && clean.fields.len() == initial && clean.fields[k].value == DUI_MASK
-            break
+            assert s.detail is .Some(stripped) && stripped.fields.len() == 2
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            let other = deadbolt.la_unlock(dir, "test passphrase", key)?
+            defer deadbolt.la_wipe(mut other)
+            let _ = deadbolt.la_add_item(other, "Other", "sam", "example", "", "", "login")?
+            duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(10, "Stale") })
+            duit_dispatch(mut w, mut s, .SaveEditItem)
+            assert s.modal == .EditItem && s.modal_error.len() > 0
+            let saved = deadbolt.la_get_item(other, id)?
+            assert saved.fields[0].value == "New issuer" && saved.fields[1].value == duit_template_value("access_code")
         }
-        for i in 0..s.items.len() {
-            if s.items[i].id == id { duit_dispatch(mut w, mut s, .SelectItem { idx: i }); break }
-        }
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        assert s.draft.type_index == 14 && s.draft.typed[1].secret
-        assert s.draft.typed[1].field.value == duit_template_value("access_code")
-        duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(6, "New issuer") })
-        duit_dispatch(mut w, mut s, .SaveEditItem)
-        assert s.modal == .None && s.detail is .Some(edited) && edited.fields[0].value == "New issuer"
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        assert s.draft.extra_fields.is_empty()
-        duit_extra(mut s, "Region", "Europe", false)
-        duit_dispatch(mut w, mut s, .SaveEditItem)
-        assert s.detail is .Some(full) && full.template == "Distribution credentials" && full.fields[2].value == "Europe"
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        assert s.draft.typed.len() == 2 && s.draft.extra_fields.len() == 1
-        duit_dispatch(mut w, mut s, .RemoveField { idx: 0 })
-        duit_dispatch(mut w, mut s, .SaveEditItem)
-        assert s.detail is .Some(stripped) && stripped.fields.len() == 2
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        let other = deadbolt.la_unlock(dir, "test passphrase", key)?
-        defer deadbolt.la_wipe(mut other)
-        let _ = deadbolt.la_add_item(other, "Other", "sam", "example", "", "", "login")?
-        duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(10, "Stale") })
-        duit_dispatch(mut w, mut s, .SaveEditItem)
-        assert s.modal == .EditItem && s.modal_error.len() > 0
-        let saved = deadbolt.la_get_item(other, id)?
-        assert saved.fields[0].value == "New issuer" && saved.fields[1].value == duit_template_value("access_code")
     }
 }
 
@@ -217,7 +219,7 @@ priv fn duit_template_screen(mut app: AppState, name: str) {
     }
 }
 
-priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowHost } {
+priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { crypto.Crypto, ui.WindowHost } {
     let .Some(i) = t.w.slab.shown.find(id) else { assert false; return ui.Rect.zero() }
     let view = t.w.slab.shown.presented[i]
     let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
@@ -229,7 +231,7 @@ priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowH
 }
 
 test "duit_scrolled_template_choices_and_fields_clear_the_fixed_footer" {
-    provide { ui.WindowHost, std.sys.SystemStdio } {
+    provide { crypto.Unaudited, ui.WindowHost, std.sys.SystemStdio } {
         let t = DuitSim {
             w: ui.Scene.open<Msg>(2048, 760.0, 480.0),
             app: duit_screen("type_picker"), sh: ui.Window.headless(.Dark),

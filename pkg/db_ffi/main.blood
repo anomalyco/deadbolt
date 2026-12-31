@@ -19,7 +19,7 @@ pub fn dbf_version() -> u32 { DBF_VERSION }
 
 @export("dbf_call")
 pub fn dbf_call(req: [u8], mut out: [u8], mut written: u64) -> i32 {
-    deadbolt_wasm.dbw_call_impl(req, mut out, mut written)
+    provide { crypto.awslc.Sys, crypto.awslc.Live } { deadbolt_wasm.dbw_call_impl(req, mut out, mut written) }
 }
 
 /// Stateful device on the real vault engine (same ops as the browser; see
@@ -32,7 +32,7 @@ pub fn dbf_device_free(h: u64) -> i32 { deadbolt_wasm.dbw_device_free_impl(h) }
 
 @export("dbf_device_call")
 pub fn dbf_device_call(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 {
-    provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
+    provide { crypto.awslc.Sys, crypto.awslc.Live, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
         deadbolt_wasm.dbw_device_call_sys(h, req, mut out, mut written)
     }
 }

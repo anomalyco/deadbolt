@@ -62,7 +62,7 @@ pub fn nw_handshake_init(
     remote_pk: [u8; 32],
     psk: [u8; 32],
     deadline_ms: u64,
-) -> (db_crypto.NoiseDatagramPair, [u8; 16]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+) -> (db_crypto.NoiseDatagramPair, [u8; 16]) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let eph_sk = nc_rand_32()?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let msg0: Vec<u8> = {
@@ -120,7 +120,7 @@ pub fn nw_register_route(
     write_pk: [u8; 32],
     admin_pk: [u8; 32],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let sig_in = nc_node_reg_sig_input(conn_nonce, route_id, write_pk, admin_pk)
     let sig = db_crypto.ed25519_sign(write_sk, sig_in.view_of())
     let body = std.bytes.Bytes.with_capacity(NC_NODE_REG_LEN)
@@ -335,7 +335,7 @@ priv fn nw_fetch_apply_chunk(
 priv fn nw_make_push_chunk(
     write_sk: [u8; 32], route_id: [u8; 32], conn_nonce: [u8; 16], msg_seq: u64,
     hash: db_vault.BlobHash, offset: u64, total: u64, chunk: [u8], c_hash: [u8; 32],
-) -> db_sync.SyncMsg {
+) -> db_sync.SyncMsg needs { crypto.Crypto } {
     let sig = db_sync.sync_sign_write(
         write_sk, db_sync.SYNC_OP_PUSH, route_id, conn_nonce, msg_seq, hash, offset, total, c_hash,
     )
@@ -450,7 +450,7 @@ pub fn nw_push_obj(
     hash: db_vault.BlobHash,
     data: [u8],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let total: u64 = data.len()
     let rx_buf = std.bytes.Bytes.new()
     let offset: u64 = 0u64
@@ -503,7 +503,7 @@ pub fn nw_pin_set(
     mut msg_seq: u64,
     entry: db_sync.PinEntry,
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let op = db_sync.sync_pin_op(entry.kind)
     let first_seq: u64 = msg_seq + 1u64
     let rx_buf = std.bytes.Bytes.new()
@@ -723,7 +723,7 @@ pub fn nw_accept_into(
     extra_pk: Option<[u8; 32]>,
     mut tbl: nw_SessionTable,
     now_ms: u64,
-) needs { std.sys.Net, std.sys.Random } {
+) needs { crypto.Crypto, std.sys.Net, std.sys.Random } {
     let m0_digest = match try { db_crypto.blake3_hash(msg0)? } {
         Result.Ok { value: d } => d,
         Result.Err { .. } => return,

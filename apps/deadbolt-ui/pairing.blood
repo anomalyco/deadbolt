@@ -135,7 +135,7 @@ priv fn dui_set_pair_code(mut s: AppState, code: str) {
 }
 
 priv fn dui_pair_host(sess: deadbolt.LaSession, relay: str)
-    -> str needs { DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
+    -> str needs { crypto.Crypto, DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Random, std.sys.Stdio }
     fails { deadbolt.CliError } {
     DuiPairBridge.begin("", "")

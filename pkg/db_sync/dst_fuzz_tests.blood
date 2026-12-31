@@ -242,215 +242,219 @@ test "dsf_sync_wire_and_rbsr_fuzz_500" {
 }
 
 test "dsf_approval_and_pairing_fuzz_500" {
-    let rng = dsf_rng(0xd5f2_0002u64)
-    let ask_seed = dsf_arr32(0x11u8)
-    let ask_pk = db_crypto.ed25519_public(ask_seed)
-    let app_seed = dsf_arr32(0x22u8)
-    let app_pk = db_crypto.ed25519_public(app_seed)
-    let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
-    defer db_crypto.wipe_bytes(mut kem.sk)
+    provide { crypto.Unaudited } {
+        let rng = dsf_rng(0xd5f2_0002u64)
+        let ask_seed = dsf_arr32(0x11u8)
+        let ask_pk = db_crypto.ed25519_public(ask_seed)
+        let app_seed = dsf_arr32(0x22u8)
+        let app_pk = db_crypto.ed25519_public(app_seed)
+        let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
+        defer db_crypto.wipe_bytes(mut kem.sk)
 
-    let req = CredRequest {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
-        ask_pk: ask_pk,
-        reply_eph_pk: kem.pk,
-        item_id: Option.None,
-        query: "github",
-        reason: "deploy",
-        created_at: 1000u64,
-        expires_at: 1120u64,
-        sig: [0u8; 64],
-    }
-    ap_sign_request(mut req, ask_seed)?
-    let req_raw = ap_request_encode(req)?
-    let (req_enc, req_ct) = ap_seal_request(kem.pk, req, dsf_arr32(0x61u8))?
-
-    let grant = CredGrant {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
-        item_id: dsf_arr16(0x02u8),
-        title: "GitHub",
-        fields: [CredGrantField { name: "token", value: [0x61u8, 0x62u8, 0x63u8] }],
-        issued_at: 1010u64,
-        expires_at: 1120u64,
-        sig: [0u8; 64],
-    }
-    defer ap_wipe_grant(mut grant)
-    ap_sign_grant(mut grant, app_seed)?
-    let grant_raw = ap_grant_encode(grant)?
-    let (grant_enc, grant_ct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x62u8))?
-
-    let deny = CredDeny {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
-        reason: "rejected",
-        issued_at: 1010u64,
-        sig: [0u8; 64],
-    }
-    ap_sign_deny(mut deny, app_seed)?
-    let deny_raw = ap_deny_encode(deny)?
-    let (deny_enc, deny_ct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x63u8))?
-
-    let qr = QrPayload {
-        version: PAIR_VERSION,
-        psk: dsf_arr32(0x77u8),
-        room_id: dsf_arr16(0x03u8),
-        relay_hint: "relay.example",
-        host_pk_hash: dsf_arr32(0x88u8),
-    }
-    let qr_raw = pr_qr_encode(qr)?
-    let qr_uri = pr_qr_uri_encode(qr)?
-
-    for i: u64 in 0..500u64 {
-        let br = dsf_fuzz_buf(mut rng, req_raw.view_of(), i)
-        let dr = try { ap_request_decode(br.view_of())? }
-        if dr is Result.Ok { value: rv } {
-            let _ = try { ap_verify_request(rv, ask_pk, 1050u64)?; true }
+        let req = CredRequest {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
+            ask_pk: ask_pk,
+            reply_eph_pk: kem.pk,
+            item_id: Option.None,
+            query: "github",
+            reason: "deploy",
+            created_at: 1000u64,
+            expires_at: 1120u64,
+            sig: [0u8; 64],
         }
-        let bg = dsf_fuzz_buf(mut rng, grant_raw.view_of(), i)
-        let dg = try { ap_grant_decode(bg.view_of())? }
-        if dg is Result.Ok { value: gv } {
-            let _ = try { ap_verify_grant(gv, app_pk, dsf_arr16(0x01u8), 1050u64)?; true }
+        ap_sign_request(mut req, ask_seed)?
+        let req_raw = ap_request_encode(req)?
+        let (req_enc, req_ct) = ap_seal_request(kem.pk, req, dsf_arr32(0x61u8))?
+
+        let grant = CredGrant {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+            item_id: dsf_arr16(0x02u8),
+            title: "GitHub",
+            fields: [CredGrantField { name: "token", value: [0x61u8, 0x62u8, 0x63u8] }],
+            issued_at: 1010u64,
+            expires_at: 1120u64,
+            sig: [0u8; 64],
         }
-        let bd = dsf_fuzz_buf(mut rng, deny_raw.view_of(), i)
-        let dd = try { ap_deny_decode(bd.view_of())? }
-        if dd is Result.Ok { value: dv } {
-            let _ = try { ap_verify_deny(dv, app_pk, dsf_arr16(0x01u8))?; true }
+        defer ap_wipe_grant(mut grant)
+        ap_sign_grant(mut grant, app_seed)?
+        let grant_raw = ap_grant_encode(grant)?
+        let (grant_enc, grant_ct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x62u8))?
+
+        let deny = CredDeny {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+            reason: "rejected",
+            issued_at: 1010u64,
+            sig: [0u8; 64],
         }
+        ap_sign_deny(mut deny, app_seed)?
+        let deny_raw = ap_deny_encode(deny)?
+        let (deny_enc, deny_ct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x63u8))?
 
-        // Mutated sealed enc/ct (varying lengths & random bytes).
-        let re = dsf_fuzz_buf(mut rng, req_enc.view_of(), i)
-        let rc = dsf_fuzz_buf(mut rng, req_ct.view_of(), i + 1u64)
-        let _ = try { let _ = ap_open_request(kem.sk, re.view_of(), rc.view_of())?; true }
+        let qr = QrPayload {
+            version: PAIR_VERSION,
+            psk: dsf_arr32(0x77u8),
+            room_id: dsf_arr16(0x03u8),
+            relay_hint: "relay.example",
+            host_pk_hash: dsf_arr32(0x88u8),
+        }
+        let qr_raw = pr_qr_encode(qr)?
+        let qr_uri = pr_qr_uri_encode(qr)?
 
-        let ge = dsf_fuzz_buf(mut rng, grant_enc.view_of(), i + 2u64)
-        let gc = dsf_fuzz_buf(mut rng, grant_ct.view_of(), i)
-        let _ = try { let _ = ap_open_grant(kem.sk, ge.view_of(), gc.view_of())?; true }
+        for i: u64 in 0..500u64 {
+            let br = dsf_fuzz_buf(mut rng, req_raw.view_of(), i)
+            let dr = try { ap_request_decode(br.view_of())? }
+            if dr is Result.Ok { value: rv } {
+                let _ = try { ap_verify_request(rv, ask_pk, 1050u64)?; true }
+            }
+            let bg = dsf_fuzz_buf(mut rng, grant_raw.view_of(), i)
+            let dg = try { ap_grant_decode(bg.view_of())? }
+            if dg is Result.Ok { value: gv } {
+                let _ = try { ap_verify_grant(gv, app_pk, dsf_arr16(0x01u8), 1050u64)?; true }
+            }
+            let bd = dsf_fuzz_buf(mut rng, deny_raw.view_of(), i)
+            let dd = try { ap_deny_decode(bd.view_of())? }
+            if dd is Result.Ok { value: dv } {
+                let _ = try { ap_verify_deny(dv, app_pk, dsf_arr16(0x01u8))?; true }
+            }
 
-        let de = dsf_fuzz_buf(mut rng, deny_enc.view_of(), i)
-        let dc = dsf_fuzz_buf(mut rng, deny_ct.view_of(), i + 3u64)
-        let _ = try { let _ = ap_open_deny(kem.sk, de.view_of(), dc.view_of())?; true }
+            // Mutated sealed enc/ct (varying lengths & random bytes).
+            let re = dsf_fuzz_buf(mut rng, req_enc.view_of(), i)
+            let rc = dsf_fuzz_buf(mut rng, req_ct.view_of(), i + 1u64)
+            let _ = try { let _ = ap_open_request(kem.sk, re.view_of(), rc.view_of())?; true }
 
-        // Mutated verify parameters (sig/time/req_id).
-        let bad_req = req
-        let sp: u64 = dsf_u64(mut rng, 64u64)
-        bad_req.sig[sp] = bad_req.sig[sp] ^ 0x01u8
-        let _ = try { ap_verify_request(bad_req, ask_pk, dsf_next(mut rng))?; true }
+            let ge = dsf_fuzz_buf(mut rng, grant_enc.view_of(), i + 2u64)
+            let gc = dsf_fuzz_buf(mut rng, grant_ct.view_of(), i)
+            let _ = try { let _ = ap_open_grant(kem.sk, ge.view_of(), gc.view_of())?; true }
 
-        let bad_grant = grant
-        bad_grant.sig[sp] = bad_grant.sig[sp] ^ 0x01u8
-        let _ = try { ap_verify_grant(bad_grant, app_pk, dsf_arr16(0x01u8), dsf_next(mut rng))?; true }
+            let de = dsf_fuzz_buf(mut rng, deny_enc.view_of(), i)
+            let dc = dsf_fuzz_buf(mut rng, deny_ct.view_of(), i + 3u64)
+            let _ = try { let _ = ap_open_deny(kem.sk, de.view_of(), dc.view_of())?; true }
 
-        let bad_deny = deny
-        bad_deny.sig[sp] = bad_deny.sig[sp] ^ 0x01u8
-        let _ = try { ap_verify_deny(bad_deny, app_pk, dsf_arr16(0x01u8))?; true }
+            // Mutated verify parameters (sig/time/req_id).
+            let bad_req = req
+            let sp: u64 = dsf_u64(mut rng, 64u64)
+            bad_req.sig[sp] = bad_req.sig[sp] ^ 0x01u8
+            let _ = try { ap_verify_request(bad_req, ask_pk, dsf_next(mut rng))?; true }
 
-        // Pairing QR binary + URI fuzz.
-        let bq = dsf_fuzz_buf(mut rng, qr_raw.view_of(), i)
-        let _ = try { let _ = pr_qr_decode(bq.view_of())?; true }
-        let su = dsf_mutate_str(mut rng, qr_uri, i % 5u64)
-        let _ = try { let _ = pr_qr_uri_decode(su)?; true }
+            let bad_grant = grant
+            bad_grant.sig[sp] = bad_grant.sig[sp] ^ 0x01u8
+            let _ = try { ap_verify_grant(bad_grant, app_pk, dsf_arr16(0x01u8), dsf_next(mut rng))?; true }
+
+            let bad_deny = deny
+            bad_deny.sig[sp] = bad_deny.sig[sp] ^ 0x01u8
+            let _ = try { ap_verify_deny(bad_deny, app_pk, dsf_arr16(0x01u8))?; true }
+
+            // Pairing QR binary + URI fuzz.
+            let bq = dsf_fuzz_buf(mut rng, qr_raw.view_of(), i)
+            let _ = try { let _ = pr_qr_decode(bq.view_of())?; true }
+            let su = dsf_mutate_str(mut rng, qr_uri, i % 5u64)
+            let _ = try { let _ = pr_qr_uri_decode(su)?; true }
+        }
     }
 }
 
 test "dsf_approval_single_byte_flip_fails" {
-    let ask_seed = dsf_arr32(0x11u8)
-    let ask_pk = db_crypto.ed25519_public(ask_seed)
-    let app_seed = dsf_arr32(0x22u8)
-    let app_pk = db_crypto.ed25519_public(app_seed)
-    let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
-    defer db_crypto.wipe_bytes(mut kem.sk)
+    provide { crypto.Unaudited } {
+        let ask_seed = dsf_arr32(0x11u8)
+        let ask_pk = db_crypto.ed25519_public(ask_seed)
+        let app_seed = dsf_arr32(0x22u8)
+        let app_pk = db_crypto.ed25519_public(app_seed)
+        let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
+        defer db_crypto.wipe_bytes(mut kem.sk)
 
-    let req = CredRequest {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
-        ask_pk: ask_pk,
-        reply_eph_pk: kem.pk,
-        item_id: Option.Some { value: dsf_arr16(0x09u8) },
-        query: "stripe",
-        reason: "invoice",
-        created_at: 2000u64,
-        expires_at: 2100u64,
-        sig: [0u8; 64],
-    }
-    ap_sign_request(mut req, ask_seed)?
-    let (renc, rct) = ap_seal_request(kem.pk, req, dsf_arr32(0x71u8))?
-    let ropen = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?
-    ap_verify_request(ropen, ask_pk, 2050u64)?
-    assert renc.len() == 32u64 && rct.len() > 16u64
-    for i: u64 in 0..renc.len() {
-        renc[i] = renc[i] ^ 0x01u8
-        assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
-        renc[i] = renc[i] ^ 0x01u8
-    }
-    for i: u64 in 0..rct.len() {
-        rct[i] = rct[i] ^ 0x01u8
-        assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
-        rct[i] = rct[i] ^ 0x01u8
-    }
+        let req = CredRequest {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
+            ask_pk: ask_pk,
+            reply_eph_pk: kem.pk,
+            item_id: Option.Some { value: dsf_arr16(0x09u8) },
+            query: "stripe",
+            reason: "invoice",
+            created_at: 2000u64,
+            expires_at: 2100u64,
+            sig: [0u8; 64],
+        }
+        ap_sign_request(mut req, ask_seed)?
+        let (renc, rct) = ap_seal_request(kem.pk, req, dsf_arr32(0x71u8))?
+        let ropen = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?
+        ap_verify_request(ropen, ask_pk, 2050u64)?
+        assert renc.len() == 32u64 && rct.len() > 16u64
+        for i: u64 in 0..renc.len() {
+            renc[i] = renc[i] ^ 0x01u8
+            assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
+            renc[i] = renc[i] ^ 0x01u8
+        }
+        for i: u64 in 0..rct.len() {
+            rct[i] = rct[i] ^ 0x01u8
+            assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
+            rct[i] = rct[i] ^ 0x01u8
+        }
 
-    let grant = CredGrant {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
-        item_id: dsf_arr16(0x09u8),
-        title: "Stripe",
-        fields: [CredGrantField { name: "key", value: [0x73u8, 0x6bu8, 0x5fu8, 0x74u8] }],
-        issued_at: 2010u64,
-        expires_at: 2100u64,
-        sig: [0u8; 64],
-    }
-    defer ap_wipe_grant(mut grant)
-    ap_sign_grant(mut grant, app_seed)?
-    let (genc, gct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x72u8))?
-    let gopen = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?
-    defer ap_wipe_grant(mut gopen)
-    ap_verify_grant(gopen, app_pk, dsf_arr16(0x01u8), 2050u64)?
-    assert genc.len() == 32u64 && gct.len() > 16u64
-    for i: u64 in 0..genc.len() {
-        genc[i] = genc[i] ^ 0x01u8
-        assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
-        genc[i] = genc[i] ^ 0x01u8
-    }
-    for i: u64 in 0..gct.len() {
-        gct[i] = gct[i] ^ 0x01u8
-        assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
-        gct[i] = gct[i] ^ 0x01u8
-    }
+        let grant = CredGrant {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+            item_id: dsf_arr16(0x09u8),
+            title: "Stripe",
+            fields: [CredGrantField { name: "key", value: [0x73u8, 0x6bu8, 0x5fu8, 0x74u8] }],
+            issued_at: 2010u64,
+            expires_at: 2100u64,
+            sig: [0u8; 64],
+        }
+        defer ap_wipe_grant(mut grant)
+        ap_sign_grant(mut grant, app_seed)?
+        let (genc, gct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x72u8))?
+        let gopen = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?
+        defer ap_wipe_grant(mut gopen)
+        ap_verify_grant(gopen, app_pk, dsf_arr16(0x01u8), 2050u64)?
+        assert genc.len() == 32u64 && gct.len() > 16u64
+        for i: u64 in 0..genc.len() {
+            genc[i] = genc[i] ^ 0x01u8
+            assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
+            genc[i] = genc[i] ^ 0x01u8
+        }
+        for i: u64 in 0..gct.len() {
+            gct[i] = gct[i] ^ 0x01u8
+            assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
+            gct[i] = gct[i] ^ 0x01u8
+        }
 
-    let deny = CredDeny {
-        version: AP_VERSION,
-        req_id: dsf_arr16(0x01u8),
-        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
-        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
-        reason: "denied",
-        issued_at: 2010u64,
-        sig: [0u8; 64],
-    }
-    ap_sign_deny(mut deny, app_seed)?
-    let (denc, dct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x73u8))?
-    let dopen = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?
-    ap_verify_deny(dopen, app_pk, dsf_arr16(0x01u8))?
-    assert denc.len() == 32u64 && dct.len() > 16u64
-    for i: u64 in 0..denc.len() {
-        denc[i] = denc[i] ^ 0x01u8
-        assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
-        denc[i] = denc[i] ^ 0x01u8
-    }
-    for i: u64 in 0..dct.len() {
-        dct[i] = dct[i] ^ 0x01u8
-        assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
-        dct[i] = dct[i] ^ 0x01u8
+        let deny = CredDeny {
+            version: AP_VERSION,
+            req_id: dsf_arr16(0x01u8),
+            vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+            approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+            reason: "denied",
+            issued_at: 2010u64,
+            sig: [0u8; 64],
+        }
+        ap_sign_deny(mut deny, app_seed)?
+        let (denc, dct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x73u8))?
+        let dopen = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?
+        ap_verify_deny(dopen, app_pk, dsf_arr16(0x01u8))?
+        assert denc.len() == 32u64 && dct.len() > 16u64
+        for i: u64 in 0..denc.len() {
+            denc[i] = denc[i] ^ 0x01u8
+            assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
+            denc[i] = denc[i] ^ 0x01u8
+        }
+        for i: u64 in 0..dct.len() {
+            dct[i] = dct[i] ^ 0x01u8
+            assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
+            dct[i] = dct[i] ^ 0x01u8
+        }
     }
 }
 

@@ -8,7 +8,7 @@ priv fn dbwf_next(mut state: u64) -> u64 {
     state
 }
 
-priv fn dbwf_check_resp(input: [u8]) {
+priv fn dbwf_check_resp(input: [u8]) needs { crypto.Crypto } {
     let resp: str = dbw_handle_bytes(input)
     assert resp.len() >= 2u64
     assert resp.byte(0u64) == 123u8
@@ -73,201 +73,203 @@ priv fn dbwf_edge_token(idx: u64) -> str {
 }
 
 test "dbwf_dispatch_500_seeded_fuzz_inputs" {
-    let seed: u64 = 0x5eed_cafe_d00d_0007u64
-    let ran: u64 = 0u64
+    provide { crypto.Unaudited } {
+        let seed: u64 = 0x5eed_cafe_d00d_0007u64
+        let ran: u64 = 0u64
 
-    // 0..100: malformed random raw bytes (0..384 B, including empty and invalid UTF-8).
-    let i: u64 = 0u64
-    while i < 100u64 {
-        let len: u64 = if i == 0u64 { 0u64 } else { (dbwf_next(mut seed) % 384u64) + 1u64 }
-        let buf: Vec<u8> = Vec.with_capacity<u8>(len)
-        let j: u64 = 0u64
-        while j < len {
-            buf.push((dbwf_next(mut seed) & 0xffu64).to_u8())
-            j += 1u64
+        // 0..100: malformed random raw bytes (0..384 B, including empty and invalid UTF-8).
+        let i: u64 = 0u64
+        while i < 100u64 {
+            let len: u64 = if i == 0u64 { 0u64 } else { (dbwf_next(mut seed) % 384u64) + 1u64 }
+            let buf: Vec<u8> = Vec.with_capacity<u8>(len)
+            let j: u64 = 0u64
+            while j < len {
+                buf.push((dbwf_next(mut seed) & 0xffu64).to_u8())
+                j += 1u64
+            }
+            dbwf_check_resp(buf.view_of())
+            ran += 1u64
+            i += 1u64
         }
-        dbwf_check_resp(buf.view_of())
-        ran += 1u64
-        i += 1u64
-    }
 
-    // 100..180: truncated valid JSON ops.
-    i = 0u64
-    while i < 80u64 {
-        let base = std.bytes.of_str(dbwf_corpus(dbwf_next(mut seed)))
-        let cut: u64 = if base.len() <= 1u64 { 0u64 } else { dbwf_next(mut seed) % base.len() }
-        dbwf_check_resp(base.view_of()[0u64..cut])
-        ran += 1u64
-        i += 1u64
-    }
+        // 100..180: truncated valid JSON ops.
+        i = 0u64
+        while i < 80u64 {
+            let base = std.bytes.of_str(dbwf_corpus(dbwf_next(mut seed)))
+            let cut: u64 = if base.len() <= 1u64 { 0u64 } else { dbwf_next(mut seed) % base.len() }
+            dbwf_check_resp(base.view_of()[0u64..cut])
+            ran += 1u64
+            i += 1u64
+        }
 
-    // 180..250: deeply nested JSON (balanced & unbalanced, around/above DBW_MAX_JSON_DEPTH).
-    i = 0u64
-    while i < 70u64 {
-        let depth: u64 = 16u64 + (dbwf_next(mut seed) % 240u64)
-        let mode: u64 = dbwf_next(mut seed) % 3u64
-        let buf: Vec<u8> = Vec.with_capacity<u8>(depth * 6u64)
-        let d: u64 = 0u64
-        if mode == 0u64 {
-            while d < depth { buf.push(123u8); d += 1u64 }
-            if (i & 1u64) == 0u64 {
+        // 180..250: deeply nested JSON (balanced & unbalanced, around/above DBW_MAX_JSON_DEPTH).
+        i = 0u64
+        while i < 70u64 {
+            let depth: u64 = 16u64 + (dbwf_next(mut seed) % 240u64)
+            let mode: u64 = dbwf_next(mut seed) % 3u64
+            let buf: Vec<u8> = Vec.with_capacity<u8>(depth * 6u64)
+            let d: u64 = 0u64
+            if mode == 0u64 {
+                while d < depth { buf.push(123u8); d += 1u64 }
+                if (i & 1u64) == 0u64 {
+                    d = 0u64
+                    while d < depth { buf.push(125u8); d += 1u64 }
+                }
+            } else if mode == 1u64 {
+                dbwf_push_str(mut buf, "{\"op\":\"version\",\"x\":")
+                while d < depth { buf.push(91u8); d += 1u64 }
+                buf.push(48u8)
+                d = 0u64
+                while d < depth { buf.push(93u8); d += 1u64 }
+                buf.push(125u8)
+            } else {
+                while d < depth { dbwf_push_str(mut buf, "{\"a\":"); d += 1u64 }
+                dbwf_push_str(mut buf, "null")
                 d = 0u64
                 while d < depth { buf.push(125u8); d += 1u64 }
             }
-        } else if mode == 1u64 {
-            dbwf_push_str(mut buf, "{\"op\":\"version\",\"x\":")
-            while d < depth { buf.push(91u8); d += 1u64 }
-            buf.push(48u8)
-            d = 0u64
-            while d < depth { buf.push(93u8); d += 1u64 }
-            buf.push(125u8)
-        } else {
-            while d < depth { dbwf_push_str(mut buf, "{\"a\":"); d += 1u64 }
-            dbwf_push_str(mut buf, "null")
-            d = 0u64
-            while d < depth { buf.push(125u8); d += 1u64 }
-        }
-        dbwf_check_resp(buf.view_of())
-        ran += 1u64
-        i += 1u64
-    }
-
-    // 250..310: duplicate keys and excessive object field counts.
-    i = 0u64
-    while i < 60u64 {
-        let buf: Vec<u8> = Vec.with_capacity<u8>(256u64)
-        let mode: u64 = i % 3u64
-        if mode == 0u64 {
-            dbwf_push_str(mut buf, "{\"op\":\"version\",\"op\":\"templates_list\"}")
-        } else if mode == 1u64 {
-            let k: u64 = dbwf_next(mut seed) % 97u64
-            dbwf_push_str(mut buf, "{\"op\":\"version\",\"nested\":{\"k")
-            dbwf_push_u64(mut buf, k)
-            dbwf_push_str(mut buf, "\":1,\"k")
-            dbwf_push_u64(mut buf, k)
-            dbwf_push_str(mut buf, "\":2}}")
-        } else {
-            let count: u64 = 120u64 + (dbwf_next(mut seed) % 32u64)
-            dbwf_push_str(mut buf, "{\"op\":\"version\"")
-            let f: u64 = 0u64
-            while f < count {
-                dbwf_push_str(mut buf, ",\"f")
-                dbwf_push_u64(mut buf, f)
-                dbwf_push_str(mut buf, "\":0")
-                f += 1u64
-            }
-            buf.push(125u8)
-        }
-        dbwf_check_resp(buf.view_of())
-        ran += 1u64
-        i += 1u64
-    }
-
-    // 310..380: unicode, surrogates, escapes, control bytes, and invalid UTF-8 inside JSON strings.
-    i = 0u64
-    while i < 70u64 {
-        let buf: Vec<u8> = Vec.with_capacity<u8>(96u64)
-        let kind: u64 = i % 7u64
-        dbwf_push_str(mut buf, "{\"op\":\"approval_match\",\"query\":\"")
-        if kind == 0u64 {
-            dbwf_push_str(mut buf, "\\uD800\\uZZZZ\\u0000\\")
-        } else if kind == 1u64 {
-            dbwf_push_str(mut buf, "\\uD83D\\uDE00\\uD800\\uD800")
-        } else if kind == 2u64 {
-            buf.push(0xc0u8)
-            buf.push(0xafu8)
-            buf.push(0xffu8)
-            buf.push(0xfeu8)
-        } else if kind == 3u64 {
-            buf.push(0x00u8)
-            buf.push(0x0au8)
-            buf.push(0x0du8)
-            buf.push(0x1fu8)
-        } else if kind == 4u64 {
-            buf.push(0xefu8)
-            buf.push(0xbbu8)
-            buf.push(0xbfu8)
-            dbwf_push_str(mut buf, "héllo-日本語-🔐")
-        } else if kind == 5u64 {
-            let n: u64 = 1u64 + (dbwf_next(mut seed) % 16u64)
-            let j: u64 = 0u64
-            while j < n { buf.push(92u8); j += 1u64 }
-        } else {
-            buf.push(0xedu8)
-            buf.push(0xa0u8)
-            buf.push(0x80u8)
-            buf.push(0xf4u8)
-            buf.push(0x90u8)
-        }
-        dbwf_push_str(mut buf, "\",\"title\":\"T\",\"username\":\"\",\"url\":\"\",\"tags\":[]}")
-        dbwf_check_resp(buf.view_of())
-        ran += 1u64
-        i += 1u64
-    }
-
-    // 380..400: oversized inputs (> DBW_MAX_REQ_BYTES), reusing one backing buffer.
-    let over_len: u64 = DBW_MAX_REQ_BYTES + 16u64
-    let over: Vec<u8> = Vec.with_capacity<u8>(over_len)
-    i = 0u64
-    while i < over_len {
-        over.push(32u8)
-        i += 1u64
-    }
-    i = 0u64
-    while i < 20u64 {
-        let extra: u64 = 1u64 + (i % 16u64)
-        over[0u64] = if (i & 1u64) == 0u64 { 123u8 } else { (dbwf_next(mut seed) & 0xffu64).to_u8() }
-        over[DBW_MAX_REQ_BYTES + extra - 1u64] = (dbwf_next(mut seed) & 0xffu64).to_u8()
-        let resp = dbw_handle_bytes(over.view_of()[0u64..DBW_MAX_REQ_BYTES + extra])
-        assert resp == "{\"ok\":false,\"error\":\"input too large\"}"
-        ran += 1u64
-        i += 1u64
-    }
-
-    // 400..500: mutated valid JSON ops (byte flips, deletions, edge-token injections).
-    i = 0u64
-    while i < 100u64 {
-        let src = std.bytes.of_str(dbwf_corpus(dbwf_next(mut seed)))
-        let mode: u64 = dbwf_next(mut seed) % 3u64
-        if mode == 0u64 {
-            let flips: u64 = 1u64 + (dbwf_next(mut seed) % 4u64)
-            let f: u64 = 0u64
-            while f < flips && src.len() > 0u64 {
-                let pos: u64 = dbwf_next(mut seed) % src.len()
-                let mask: u8 = ((dbwf_next(mut seed) % 255u64) + 1u64).to_u8()
-                src[pos] = src[pos] ^ mask
-                f += 1u64
-            }
-            dbwf_check_resp(src.view_of())
-        } else if mode == 1u64 {
-            let pos: u64 = if src.len() == 0u64 { 0u64 } else { dbwf_next(mut seed) % src.len() }
-            let buf: Vec<u8> = Vec.with_capacity<u8>(src.len() + 32u64)
-            let sv: [u8] = src.view_of()
-            let j: u64 = 0u64
-            while j < pos { buf.push(sv[j]); j += 1u64 }
-            dbwf_push_str(mut buf, dbwf_edge_token(dbwf_next(mut seed)))
-            while j < sv.len() { buf.push(sv[j]); j += 1u64 }
             dbwf_check_resp(buf.view_of())
-        } else {
-            let tok = dbwf_edge_token(dbwf_next(mut seed))
-            let op_idx: u64 = dbwf_next(mut seed) % 5u64
-            let s: str = if op_idx == 0u64 {
-                "{\"op\":$tok}"
-            } else if op_idx == 1u64 {
-                "{\"op\":\"vault_delete\",\"id\":\"00000000000000000000000000000000\",\"nonce_hex\":\"000000000000000000000000000000000000000000000000\",\"now_ms\":$tok}"
-            } else if op_idx == 2u64 {
-                "{\"op\":\"rbsr_init\",\"hashes\":$tok}"
-            } else if op_idx == 3u64 {
-                "{\"op\":\"gen_password\",\"rand_hex\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"len\":$tok}"
-            } else {
-                "{\"op\":\"totp_code\",\"secret_b32\":\"JBSWY3DPEHPK3PXP\",\"unix_secs\":$tok,\"digits\":$tok,\"period\":$tok}"
-            }
-            let raw = std.bytes.of_str(s)
-            dbwf_check_resp(raw.view_of())
+            ran += 1u64
+            i += 1u64
         }
-        ran += 1u64
-        i += 1u64
-    }
 
-    assert ran == 500u64
+        // 250..310: duplicate keys and excessive object field counts.
+        i = 0u64
+        while i < 60u64 {
+            let buf: Vec<u8> = Vec.with_capacity<u8>(256u64)
+            let mode: u64 = i % 3u64
+            if mode == 0u64 {
+                dbwf_push_str(mut buf, "{\"op\":\"version\",\"op\":\"templates_list\"}")
+            } else if mode == 1u64 {
+                let k: u64 = dbwf_next(mut seed) % 97u64
+                dbwf_push_str(mut buf, "{\"op\":\"version\",\"nested\":{\"k")
+                dbwf_push_u64(mut buf, k)
+                dbwf_push_str(mut buf, "\":1,\"k")
+                dbwf_push_u64(mut buf, k)
+                dbwf_push_str(mut buf, "\":2}}")
+            } else {
+                let count: u64 = 120u64 + (dbwf_next(mut seed) % 32u64)
+                dbwf_push_str(mut buf, "{\"op\":\"version\"")
+                let f: u64 = 0u64
+                while f < count {
+                    dbwf_push_str(mut buf, ",\"f")
+                    dbwf_push_u64(mut buf, f)
+                    dbwf_push_str(mut buf, "\":0")
+                    f += 1u64
+                }
+                buf.push(125u8)
+            }
+            dbwf_check_resp(buf.view_of())
+            ran += 1u64
+            i += 1u64
+        }
+
+        // 310..380: unicode, surrogates, escapes, control bytes, and invalid UTF-8 inside JSON strings.
+        i = 0u64
+        while i < 70u64 {
+            let buf: Vec<u8> = Vec.with_capacity<u8>(96u64)
+            let kind: u64 = i % 7u64
+            dbwf_push_str(mut buf, "{\"op\":\"approval_match\",\"query\":\"")
+            if kind == 0u64 {
+                dbwf_push_str(mut buf, "\\uD800\\uZZZZ\\u0000\\")
+            } else if kind == 1u64 {
+                dbwf_push_str(mut buf, "\\uD83D\\uDE00\\uD800\\uD800")
+            } else if kind == 2u64 {
+                buf.push(0xc0u8)
+                buf.push(0xafu8)
+                buf.push(0xffu8)
+                buf.push(0xfeu8)
+            } else if kind == 3u64 {
+                buf.push(0x00u8)
+                buf.push(0x0au8)
+                buf.push(0x0du8)
+                buf.push(0x1fu8)
+            } else if kind == 4u64 {
+                buf.push(0xefu8)
+                buf.push(0xbbu8)
+                buf.push(0xbfu8)
+                dbwf_push_str(mut buf, "héllo-日本語-🔐")
+            } else if kind == 5u64 {
+                let n: u64 = 1u64 + (dbwf_next(mut seed) % 16u64)
+                let j: u64 = 0u64
+                while j < n { buf.push(92u8); j += 1u64 }
+            } else {
+                buf.push(0xedu8)
+                buf.push(0xa0u8)
+                buf.push(0x80u8)
+                buf.push(0xf4u8)
+                buf.push(0x90u8)
+            }
+            dbwf_push_str(mut buf, "\",\"title\":\"T\",\"username\":\"\",\"url\":\"\",\"tags\":[]}")
+            dbwf_check_resp(buf.view_of())
+            ran += 1u64
+            i += 1u64
+        }
+
+        // 380..400: oversized inputs (> DBW_MAX_REQ_BYTES), reusing one backing buffer.
+        let over_len: u64 = DBW_MAX_REQ_BYTES + 16u64
+        let over: Vec<u8> = Vec.with_capacity<u8>(over_len)
+        i = 0u64
+        while i < over_len {
+            over.push(32u8)
+            i += 1u64
+        }
+        i = 0u64
+        while i < 20u64 {
+            let extra: u64 = 1u64 + (i % 16u64)
+            over[0u64] = if (i & 1u64) == 0u64 { 123u8 } else { (dbwf_next(mut seed) & 0xffu64).to_u8() }
+            over[DBW_MAX_REQ_BYTES + extra - 1u64] = (dbwf_next(mut seed) & 0xffu64).to_u8()
+            let resp = dbw_handle_bytes(over.view_of()[0u64..DBW_MAX_REQ_BYTES + extra])
+            assert resp == "{\"ok\":false,\"error\":\"input too large\"}"
+            ran += 1u64
+            i += 1u64
+        }
+
+        // 400..500: mutated valid JSON ops (byte flips, deletions, edge-token injections).
+        i = 0u64
+        while i < 100u64 {
+            let src = std.bytes.of_str(dbwf_corpus(dbwf_next(mut seed)))
+            let mode: u64 = dbwf_next(mut seed) % 3u64
+            if mode == 0u64 {
+                let flips: u64 = 1u64 + (dbwf_next(mut seed) % 4u64)
+                let f: u64 = 0u64
+                while f < flips && src.len() > 0u64 {
+                    let pos: u64 = dbwf_next(mut seed) % src.len()
+                    let mask: u8 = ((dbwf_next(mut seed) % 255u64) + 1u64).to_u8()
+                    src[pos] = src[pos] ^ mask
+                    f += 1u64
+                }
+                dbwf_check_resp(src.view_of())
+            } else if mode == 1u64 {
+                let pos: u64 = if src.len() == 0u64 { 0u64 } else { dbwf_next(mut seed) % src.len() }
+                let buf: Vec<u8> = Vec.with_capacity<u8>(src.len() + 32u64)
+                let sv: [u8] = src.view_of()
+                let j: u64 = 0u64
+                while j < pos { buf.push(sv[j]); j += 1u64 }
+                dbwf_push_str(mut buf, dbwf_edge_token(dbwf_next(mut seed)))
+                while j < sv.len() { buf.push(sv[j]); j += 1u64 }
+                dbwf_check_resp(buf.view_of())
+            } else {
+                let tok = dbwf_edge_token(dbwf_next(mut seed))
+                let op_idx: u64 = dbwf_next(mut seed) % 5u64
+                let s: str = if op_idx == 0u64 {
+                    "{\"op\":$tok}"
+                } else if op_idx == 1u64 {
+                    "{\"op\":\"vault_delete\",\"id\":\"00000000000000000000000000000000\",\"nonce_hex\":\"000000000000000000000000000000000000000000000000\",\"now_ms\":$tok}"
+                } else if op_idx == 2u64 {
+                    "{\"op\":\"rbsr_init\",\"hashes\":$tok}"
+                } else if op_idx == 3u64 {
+                    "{\"op\":\"gen_password\",\"rand_hex\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"len\":$tok}"
+                } else {
+                    "{\"op\":\"totp_code\",\"secret_b32\":\"JBSWY3DPEHPK3PXP\",\"unix_secs\":$tok,\"digits\":$tok,\"period\":$tok}"
+                }
+                let raw = std.bytes.of_str(s)
+                dbwf_check_resp(raw.view_of())
+            }
+            ran += 1u64
+            i += 1u64
+        }
+
+        assert ran == 500u64
+    }
 }

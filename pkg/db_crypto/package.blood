@@ -8,5 +8,6 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood }
     ]
 }

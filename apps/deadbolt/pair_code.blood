@@ -103,7 +103,7 @@ priv fn pc_try_host_m0(
     eph_sk: [u8; 32],
     psk: [u8; 32],
     m0: [u8],
-) -> Option<Vec<u8>> {
+) -> Option<Vec<u8>> needs { crypto.Crypto } {
     let hs = match try { pc_init_hs(db_crypto.NoiseRole.Responder, prologue, noise_sk, eph_sk, psk)? } {
         Result.Ok { value: h } => h,
         Result.Err { .. } => return Option.None,
@@ -130,7 +130,7 @@ priv fn pc_step_host_m2(
     psk: [u8; 32],
     m0: [u8],
     m2: [u8],
-) -> db_crypto.NoiseDatagramPair fails { CliError } {
+) -> db_crypto.NoiseDatagramPair needs { crypto.Crypto } fails { CliError } {
     let hs = pc_init_hs(db_crypto.NoiseRole.Responder, prologue, noise_sk, eph_sk, psk)?
     errdefer db_crypto.noise_wipe_handshake(mut hs)
     let p0 = try { db_crypto.noise_read_message(mut hs, m0)? } catch { _ => fail .Crypto }
@@ -153,7 +153,7 @@ priv fn pc_try_host_m2(
     psk: [u8; 32],
     m0: [u8],
     m2: [u8],
-) -> Option<db_crypto.NoiseDatagramPair> {
+) -> Option<db_crypto.NoiseDatagramPair> needs { crypto.Crypto } {
     match try { pc_step_host_m2(prologue, noise_sk, eph_sk, psk, m0, m2)? } {
         Result.Ok { value: pair } => Option.Some { value: move pair },
         Result.Err { .. } => Option.None,
@@ -166,7 +166,7 @@ priv fn pc_host_hs(
     psk: [u8; 32],
     room_id: [u8; 16],
     deadline: u64,
-) -> (db_mesh.Endpoint, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+) -> (db_mesh.Endpoint, db_crypto.NoiseDatagramPair) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let peer = db_mesh.Endpoint { ip: 0u32, port: 0u16 }
     let prologue = pc_prologue(room_id)
     defer prologue.zeroize()
@@ -208,7 +208,7 @@ priv fn pc_step_join_m1(
     eph_sk: [u8; 32],
     psk: [u8; 32],
     m1: [u8],
-) -> (Vec<u8>, db_crypto.NoiseDatagramPair) fails { CliError } {
+) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { crypto.Crypto } fails { CliError } {
     let hs = pc_init_hs(db_crypto.NoiseRole.Initiator, prologue, noise_sk, eph_sk, psk)?
     errdefer db_crypto.noise_wipe_handshake(mut hs)
     let m0_tmp = try { db_crypto.noise_write_message(mut hs, b"")? } catch { _ => fail .Crypto }
@@ -229,7 +229,7 @@ priv fn pc_try_join_m1(
     eph_sk: [u8; 32],
     psk: [u8; 32],
     m1: [u8],
-) -> Option<(Vec<u8>, db_crypto.NoiseDatagramPair)> {
+) -> Option<(Vec<u8>, db_crypto.NoiseDatagramPair)> needs { crypto.Crypto } {
     match try { pc_step_join_m1(prologue, noise_sk, eph_sk, psk, m1)? } {
         Result.Ok { value: out } => Option.Some { value: move out },
         Result.Err { .. } => Option.None,
@@ -244,7 +244,7 @@ priv fn pc_join_hs(
     room_id: [u8; 16],
     eph_sk: [u8; 32],
     deadline: u64,
-) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let prologue = pc_prologue(room_id)
     defer prologue.zeroize()
     let pv: [u8] = prologue.view_of()
@@ -441,7 +441,7 @@ pub fn pc_host_code(
     listen_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
     defer pw_buf.zeroize()
@@ -520,7 +520,7 @@ pub fn pc_join_code(
     peer_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
     pc_join_code_with_pw(vault_dir, code, peer_str, move pw, auto_yes, timeout_ms)?
 }
@@ -532,7 +532,7 @@ pub fn pc_join_code_with_pw(
     move password: Vec<u8>,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -591,7 +591,7 @@ pub fn pc_join_code_with_pw(
 pub fn pc_parse_pair_host(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let listen_opt: Option<str> = Option.None
     let saw_code: bool = false
@@ -678,7 +678,7 @@ priv fn pc_parse_join_config(
 pub fn pc_parse_pair_join(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let c = pc_parse_join_config(args, vault_in)?
     pc_join_code(c.vault, c.code, c.peer, c.auto_yes, c.timeout_ms)?
 }

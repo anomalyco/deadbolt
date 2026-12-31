@@ -124,7 +124,7 @@ priv fn dui_passkey_extras(s: AppState, mut detail: db_vault.ItemDetail, device:
 }
 
 priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
-    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     let sh = deadbolt.vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     let device = u.bootstrap.device_id
@@ -186,7 +186,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     deadbolt.hx_encode(item_id)
 }
 
-priv fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_template(mut s: AppState) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !dui_editing(s) || !dui_specialized(s) || dui_missing_field(s) { return }
     let .Some(sess) = s.session else { return }
     let result: Result<str, str> = try { .Ok(dui_store_template(s, sess)?) }

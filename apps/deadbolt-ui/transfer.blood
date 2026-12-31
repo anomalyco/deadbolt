@@ -71,7 +71,7 @@ priv fn dui_import_format(fmt: db_vault.ImportFormat) -> str {
 
 priv fn dui_import_count(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
 
-priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     // The vault API returns only counts. The same parser supplies the format
     // label and permits a read-only preview without a session.
     let parsed = try { db_vault.ic_import_bytes(data, .Auto)? } catch {
@@ -108,7 +108,7 @@ priv fn dui_transfer_path(path: str) -> str needs { std.sys.Env } {
     if tilde { dui_setup_path("", path) } else { path.clone() }
 }
 
-priv fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_import(mut s: AppState, commit: bool) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .Import || (commit && !dui_can_import(s)) { return }
     s.incoming.preview = ""
     s.incoming.count = 0

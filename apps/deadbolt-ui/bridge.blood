@@ -140,7 +140,7 @@ priv fn dui_lock_state(mut s: AppState) {
 }
 
 /// Loads a real vault's locked state using zero-KDF bootstrap and manifest verification.
-priv fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
+priv fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { crypto.Crypto, std.sys.Fs } {
     let clean: str = dui_trim_slash(vault_dir)
     let name: str = dui_basename(clean)
     let devices: Vec<DeviceRow> = []
@@ -199,7 +199,7 @@ priv fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std
 }
 
 /// Selects the initial `AppState` for `--demo`, `--vault`, registry default, or empty state.
-priv fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState needs { std.sys.Env, std.sys.Fs } {
+priv fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState needs { crypto.Crypto, std.sys.Env, std.sys.Fs } {
     if demo { return dui_demo_state() }
     if vault_dir_opt is .Some(dir) {
         let st = dui_load_state_from_vault(dir)
@@ -218,7 +218,7 @@ priv fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState ne
     st
 }
 
-priv fn dui_fetch_detail_for(s: AppState, id_hex: str) -> Result<ItemDetailView, str> needs { std.sys.Fs } {
+priv fn dui_fetch_detail_for(s: AppState, id_hex: str) -> Result<ItemDetailView, str> needs { crypto.Crypto, std.sys.Fs } {
     let .Some(sess) = s.session else { return .Err("Vault is locked") }
     try {
         let d = dui_map_detail(deadbolt.la_get_item(sess, id_hex)?)
@@ -229,7 +229,7 @@ priv fn dui_fetch_detail_for(s: AppState, id_hex: str) -> Result<ItemDetailView,
     }
 }
 
-priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Result<(), str> needs { std.sys.Fs } {
+priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Result<(), str> needs { crypto.Crypto, std.sys.Fs } {
     let fetched: Result<Vec<ItemRow>, str> = match s.session {
         .Some(sess) => try {
             .Ok(dui_map_overviews(deadbolt.la_list_items(sess)?))
@@ -299,7 +299,7 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
 }
 
 priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_key_hex: str)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let path_ok: bool = match s.vault_dir_opt {
         .Some(vdir) => vdir == vault_dir
             && (s.active_vault >= s.vaults.len() || s.vaults[s.active_vault].path == vdir),
@@ -319,7 +319,7 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
 }
 
 priv fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move res {
         .Err(msg) => {
             s.locked = true
@@ -358,7 +358,7 @@ priv fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<dead
 
 priv fn dui_finish_item_op(
     mut s: AppState, move res: Result<str, str>, from_modal: bool, verb: str, toast: str,
-) needs { std.sys.Fs } {
+) needs { crypto.Crypto, std.sys.Fs } {
     match move res {
         .Ok(id_hex) => {
             if from_modal {
@@ -383,7 +383,7 @@ priv fn dui_finish_item_op(
     }
 }
 
-priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move op {
         .GeneratePassword { phrase } => dui_generate(mut s, phrase)
         .Health => dui_exec_health(mut s)
@@ -429,7 +429,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
     }
 }
 
-priv fn dui_exec_favorite(mut s: AppState, id_hex: str, favorite: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_favorite(mut s: AppState, id_hex: str, favorite: bool) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let .Some(sess) = s.session else { s.status_toast = "Vault is locked"; return }
     let res: Result<(), str> = try { deadbolt.la_set_favorite(sess, id_hex, favorite)?; .Ok(()) }
         catch { e => .Err(deadbolt.la_err_text(e)) }
@@ -441,7 +441,7 @@ priv fn dui_exec_favorite(mut s: AppState, id_hex: str, favorite: bool) needs { 
     }
 }
 
-priv fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random } {
+priv fn dui_revoke_real(mut s: AppState, id: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } {
     let session = move s.session
     s.session = .None
     match move session {
@@ -494,7 +494,7 @@ priv fn dui_has_otpauth(v: str) -> bool {
     false
 }
 
-priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .ResolveConflict || s.conflict_item_id != id_hex { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
     let set = try { deadbolt.la_get_conflicts(sess, id_hex)? } catch { e => {
@@ -566,7 +566,7 @@ priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs
     s.conflicts = move out
 }
 
-priv fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_resolve_conflict(mut s: AppState) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .ResolveConflict || s.conflicts.len() == 0u64 || s.conflict_item_id.len() == 0u64 { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
     let id_hex = s.conflict_item_id.clone()
@@ -608,7 +608,7 @@ priv fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.R
 }
 
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
-priv fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_drain_pending(mut s: AppState) -> bool needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let dirty = s.settings_dirty
     if dirty { dui_persist_settings(mut s) }
     if s.pending_ops.len() == 0u64 { return dirty }
@@ -622,7 +622,7 @@ priv fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.
     true
 }
 
-priv fn dui_exec_create_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+priv fn dui_exec_create_live(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows && s.modal == .CreateVault && !s.is_demo && dui_confirm_password(mut s) {
         let dir = dui_setup_path(s.form.name.value, s.form.path.value)
         if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
@@ -642,7 +642,7 @@ priv fn dui_exec_create_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, s
     dui_exec_create(mut s)
 }
 
-priv fn dui_exec_recover_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+priv fn dui_exec_recover_live(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows && s.modal == .RecoverVault && !s.is_demo && dui_confirm_password(mut s) {
         let dir = dui_setup_path(s.form.name.value, s.form.path.value)
         if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
@@ -662,7 +662,7 @@ priv fn dui_exec_recover_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, 
 /// Live-window drain that enforces owner-only Windows NTFS DACLs on new vaults, registry, and exports
 /// while keeping `dui_drain_pending` free of `std.sys.Process` for in-memory tests.
 priv fn dui_drain_pending_live(mut s: AppState) -> bool
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if !(std.os.target() is .Windows) { return dui_drain_pending(mut s) }
     let dirty = s.settings_dirty
     if dirty { dui_persist_settings(mut s) }

@@ -5,7 +5,7 @@ pub const DBW_VERSION: str = "0.0.0-v1"
 pub const DBW_CORE: str = "blood-wasm"
 priv const DBW_BLAKE3_ABC_HEX: str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
 
-pub fn dbw_run_selftest() fails { DbwErr } {
+pub fn dbw_run_selftest() needs { crypto.Crypto } fails { DbwErr } {
     // 1. BLAKE3("abc")
     let b3 = try { db_crypto.blake3_hash(b"abc")? } catch { _ => fail .Crypto }
     let want_b3 = dbw_hex_32(DBW_BLAKE3_ABC_HEX)?
@@ -114,7 +114,7 @@ pub fn dbw_op_version() -> str {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_selftest() -> str fails { DbwErr } {
+pub fn dbw_op_selftest() -> str needs { crypto.Crypto } fails { DbwErr } {
     dbw_run_selftest()?
     dbw_ok_json("\"passed\":true")
 }
@@ -217,7 +217,7 @@ pub fn dbw_op_sas_code(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_sync_derive_route(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_sync_derive_route(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let k_epoch = dbw_hex_32(dbw_req_str(req, "k_epoch_hex")?)?
     defer db_crypto.wipe_bytes(mut k_epoch)
     let vid = db_vault.VaultId { bytes: dbw_hex_32(dbw_req_str(req, "vault_id_hex")?)? }

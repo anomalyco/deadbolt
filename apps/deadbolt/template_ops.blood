@@ -206,7 +206,7 @@ priv fn to_is_builtin(id: str) -> bool {
     false
 }
 
-pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn to_list(vault_dir: str) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
     let sess = LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
@@ -233,7 +233,7 @@ pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } 
     hx_write_out(out)?
 }
 
-pub fn to_show(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn to_show(vault_dir: str, id: str) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
     defer vo_wipe_unlocked(mut u)
@@ -265,7 +265,7 @@ pub fn to_create(
     id: str,
     name: str,
     field_specs: [str],
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
     defer vo_wipe_unlocked(mut u)
@@ -292,7 +292,7 @@ pub fn to_create(
     hx_write_out("created $id\n")?
 }
 
-pub fn to_delete(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+pub fn to_delete(vault_dir: str, id: str) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
     defer vo_wipe_unlocked(mut u)
@@ -329,7 +329,7 @@ pub fn to_delete(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.s
 pub fn to_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let idx: u64 = 0u64
     while idx < args.len() && args[idx] == "--vault" {

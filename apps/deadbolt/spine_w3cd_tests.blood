@@ -2,187 +2,191 @@
 namespace deadbolt
 
 test "sp3_multi_epoch_keyring_rotation" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w2d_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let (_, _, sk_hex, _) = w2d_setup("/sp3r")?
-        let id0 = w2d_add("/sp3r", "Epoch0", "u0", "pw0", "", "")?
-        let sh = vo_store_handle("/sp3r")?
-        let sk = hx_decode_32(sk_hex)?
-        let u0 = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
-        let e0 = u0.bootstrap.current_epoch_id
-        let k0 = u0.k_epoch
-        let k1: [u8; 32] = [0x5au8; 32]
-        let cmt1 = db_vault.epoch_key_commitment(k1)?
-        let child = bt_clone_manifest(u0.manifest)
-        child.seq = 1u64
-        child.parents = [e0]
-        child.key_cmt = cmt1
-        child.wrapped_keys = []
-        child.signer = u0.bootstrap.device_id
-        let e1 = db_vault.epoch_id(child)?
-        for mi in 0..child.members.len() {
-            let m = child.members[mi]
-            if m.active {
-                let ikm: [u8; 32] = [(mi + 1u64).to_u8(); 32]
-                child.wrapped_keys.push(db_vault.epoch_wrap_key_x25519(
-                    u0.bootstrap.vault_id, e1, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT, m.kem_lr_pk, k1, ikm,
-                )?)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w2d_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let (_, _, sk_hex, _) = w2d_setup("/sp3r")?
+            let id0 = w2d_add("/sp3r", "Epoch0", "u0", "pw0", "", "")?
+            let sh = vo_store_handle("/sp3r")?
+            let sk = hx_decode_32(sk_hex)?
+            let u0 = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
+            let e0 = u0.bootstrap.current_epoch_id
+            let k0 = u0.k_epoch
+            let k1: [u8; 32] = [0x5au8; 32]
+            let cmt1 = db_vault.epoch_key_commitment(k1)?
+            let child = bt_clone_manifest(u0.manifest)
+            child.seq = 1u64
+            child.parents = [e0]
+            child.key_cmt = cmt1
+            child.wrapped_keys = []
+            child.signer = u0.bootstrap.device_id
+            let e1 = db_vault.epoch_id(child)?
+            for mi in 0..child.members.len() {
+                let m = child.members[mi]
+                if m.active {
+                    let ikm: [u8; 32] = [(mi + 1u64).to_u8(); 32]
+                    child.wrapped_keys.push(db_vault.epoch_wrap_key_x25519(
+                        u0.bootstrap.vault_id, e1, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT, m.kem_lr_pk, k1, ikm,
+                    )?)
+                }
             }
-        }
-        db_vault.epoch_sign(mut child, u0.ed_seed)?
-        let cbytes = bt_encode_manifest(child)?
-        let chash = db_store.store_put_object(sh, cbytes.view_of())?
-        let chain_h: Vec<db_vault.BlobHash> = [u0.bootstrap.genesis_manifest_hash, chash]
-        let h0 = vo_load_head_in_epoch(sh, u0.bootstrap, u0.manifest)?
-        let h1 = db_store.LocalHead {
-            version: db_store.STORE_VERSION, vault_id: u0.bootstrap.vault_id, seq: h0.seq + 1u64,
-            epoch_id: e1, pack_gen: h0.pack_gen, pack_digest: h0.pack_digest,
-            wal_seg: h0.wal_seg, wal_offset: h0.wal_offset, tips: h0.tips.clone(),
-            author_tips: h0.author_tips.clone(), baseline_tips: h0.baseline_tips.clone(),
-            signer: u0.bootstrap.device_id, sig: [0u8; 64],
-        }
-        db_store.head_sign(mut h1, u0.ed_seed)?
-        db_store.store_write_head(sh, h1)?
+            db_vault.epoch_sign(mut child, u0.ed_seed)?
+            let cbytes = bt_encode_manifest(child)?
+            let chash = db_store.store_put_object(sh, cbytes.view_of())?
+            let chain_h: Vec<db_vault.BlobHash> = [u0.bootstrap.genesis_manifest_hash, chash]
+            let h0 = vo_load_head_in_epoch(sh, u0.bootstrap, u0.manifest)?
+            let h1 = db_store.LocalHead {
+                version: db_store.STORE_VERSION, vault_id: u0.bootstrap.vault_id, seq: h0.seq + 1u64,
+                epoch_id: e1, pack_gen: h0.pack_gen, pack_digest: h0.pack_digest,
+                wal_seg: h0.wal_seg, wal_offset: h0.wal_offset, tips: h0.tips.clone(),
+                author_tips: h0.author_tips.clone(), baseline_tips: h0.baseline_tips.clone(),
+                signer: u0.bootstrap.device_id, sig: [0u8; 64],
+            }
+            db_store.head_sign(mut h1, u0.ed_seed)?
+            db_store.store_write_head(sh, h1)?
 
-        // Reject conflicting current key and duplicate historical epoch_id.
-        let bad_cur: Vec<(db_vault.EpochId, [u8; 32])> = [(e1, k0)]
-        assert (try {
-            let _ = vo_build_bootstrap_bytes(
+            // Reject conflicting current key and duplicate historical epoch_id.
+            let bad_cur: Vec<(db_vault.EpochId, [u8; 32])> = [(e1, k0)]
+            assert (try {
+                let _ = vo_build_bootstrap_bytes(
+                    u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
+                    e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
+                    u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
+                    u0.bootstrap.salt, u0.bootstrap.kdf, [0x71u8; 24], b"init-pass-1", sk,
+                    u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, bad_cur.view_of(),
+                )?
+                false
+            } catch { e => e == CliError.Corrupt })
+            let dup_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(e0, k0), (e0, k0)]
+            assert (try {
+                let _ = vo_build_bootstrap_bytes(
+                    u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
+                    e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
+                    u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
+                    u0.bootstrap.salt, u0.bootstrap.kdf, [0x72u8; 24], b"init-pass-1", sk,
+                    u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, dup_hist.view_of(),
+                )?
+                false
+            } catch { e => e == CliError.Corrupt })
+
+            // Write bootstrap with bad historical key commitment and confirm vo_unlock rejects it.
+            let wrong_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(e0, [0x33u8; 32])]
+            let bad_boot = vo_build_bootstrap_bytes(
                 u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
                 e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
                 u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
-                u0.bootstrap.salt, u0.bootstrap.kdf, [0x71u8; 24], b"init-pass-1", sk,
-                u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, bad_cur.view_of(),
+                u0.bootstrap.salt, u0.bootstrap.kdf, [0x73u8; 24], b"init-pass-1", sk,
+                u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, wrong_hist.view_of(),
             )?
-            false
-        } catch { e => e == CliError.Corrupt })
-        let dup_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(e0, k0), (e0, k0)]
-        assert (try {
-            let _ = vo_build_bootstrap_bytes(
+            bt_write_file_atomic_replace(vo_bootstrap_path("/sp3r"), bad_boot.view_of())?
+            assert (try {
+                let ux = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
+                vo_wipe_unlocked(mut ux)
+                false
+            } catch { e => e == CliError.Corrupt })
+
+            // Write valid rotated bootstrap carrying (e0, k0) in hist_keys.
+            let boot_bytes = vo_build_bootstrap_bytes(
                 u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
                 e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
                 u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
-                u0.bootstrap.salt, u0.bootstrap.kdf, [0x72u8; 24], b"init-pass-1", sk,
-                u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, dup_hist.view_of(),
+                u0.bootstrap.salt, u0.bootstrap.kdf, [0x74u8; 24], b"init-pass-1", sk,
+                u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, u0.epoch_keys.view_of(),
             )?
-            false
-        } catch { e => e == CliError.Corrupt })
+            vo_wipe_unlocked(mut u0)
+            bt_write_file_atomic_replace(vo_bootstrap_path("/sp3r"), boot_bytes.view_of())?
 
-        // Write bootstrap with bad historical key commitment and confirm vo_unlock rejects it.
-        let wrong_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(e0, [0x33u8; 32])]
-        let bad_boot = vo_build_bootstrap_bytes(
-            u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
-            e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
-            u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
-            u0.bootstrap.salt, u0.bootstrap.kdf, [0x73u8; 24], b"init-pass-1", sk,
-            u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, wrong_hist.view_of(),
-        )?
-        bt_write_file_atomic_replace(vo_bootstrap_path("/sp3r"), bad_boot.view_of())?
-        assert (try {
-            let ux = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
-            vo_wipe_unlocked(mut ux)
-            false
-        } catch { e => e == CliError.Corrupt })
+            let u1 = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
+            assert u1.epoch_keys.len() == 2u64
+            assert db_crypto.ct_eq(vo_epoch_key(u1, e1)?, k1)
+            assert db_crypto.ct_eq(vo_epoch_key(u1, e0)?, k0)
+            vo_wipe_unlocked(mut u1)
+            assert db_crypto.ct_eq(u1.epoch_keys[0u64].1, [0u8; 32])
+            assert db_crypto.ct_eq(u1.epoch_keys[1u64].1, [0u8; 32])
 
-        // Write valid rotated bootstrap carrying (e0, k0) in hist_keys.
-        let boot_bytes = vo_build_bootstrap_bytes(
-            u0.bootstrap.vault_id, u0.bootstrap.device_id, e0, u0.bootstrap.genesis_manifest_hash,
-            e1, chash, chain_h.view_of(), u0.bootstrap.recovery_key_id, u0.bootstrap.recovery_pk,
-            u0.bootstrap.device_ed_pk, u0.bootstrap.device_kem_pk, u0.bootstrap.device_noise_pk,
-            u0.bootstrap.salt, u0.bootstrap.kdf, [0x74u8; 24], b"init-pass-1", sk,
-            u0.ed_seed, u0.kem_sk, u0.noise_sk, k1, u0.genesis_nonce, u0.epoch_keys.view_of(),
-        )?
-        vo_wipe_unlocked(mut u0)
-        bt_write_file_atomic_replace(vo_bootstrap_path("/sp3r"), boot_bytes.view_of())?
-
-        let u1 = vo_unlock("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
-        assert u1.epoch_keys.len() == 2u64
-        assert db_crypto.ct_eq(vo_epoch_key(u1, e1)?, k1)
-        assert db_crypto.ct_eq(vo_epoch_key(u1, e0)?, k0)
-        vo_wipe_unlocked(mut u1)
-        assert db_crypto.ct_eq(u1.epoch_keys[0u64].1, [0u8; 32])
-        assert db_crypto.ct_eq(u1.epoch_keys[1u64].1, [0u8; 32])
-
-        // Pre-rotation item readable from WAL, new item written under k1, both readable after compact.
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/sp3r", Option.None, id0.clone())?
-        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
-        let id1 = w2d_add("/sp3r", "Epoch1", "u1", "pw1", "", "")?
-        cm_compact("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/sp3r", Option.None, id0)?
-        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/sp3r", Option.None, id1)?
-        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw1"
+            // Pre-rotation item readable from WAL, new item written under k1, both readable after compact.
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/sp3r", Option.None, id0.clone())?
+            assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
+            let id1 = w2d_add("/sp3r", "Epoch1", "u1", "pw1", "", "")?
+            cm_compact("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/sp3r", Option.None, id0)?
+            assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/sp3r", Option.None, id1)?
+            assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw1"
+        }
     }
 }
 
 test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w2d_DetRandom,
-        std.sys.Net.Live,
-        std.sys.Dns.Live,
-        std.sys.TlsRoots.Empty,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let (_, _, sk_hex, _) = w2d_setup("/sp3cr")?
-        let sk = hx_decode_32(sk_hex)?
-        let sh = vo_store_handle("/sp3cr")?
-        let u0 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
-        let k1: [u8; 32] = [0x9bu8; 32]
-        let (child, e1) = dv_build_child_manifest(
-            u0.manifest, u0.bootstrap.current_epoch_id, u0.genesis_nonce,
-            u0.manifest.members.clone(), k1, u0.bootstrap.device_id, u0.ed_seed,
-        )?
-        let (cbytes, chash) = dv_encode_manifest_hash(child)?
-        let _ = db_store.store_put_object(sh, cbytes.view_of())?
-        let boot_bytes = vo_reseal_bootstrap(u0.bootstrap, u0, e1, chash, k1, b"init-pass-1", sk)?
-        let stale_sess = la_unlock("/sp3cr", "init-pass-1", sk_hex)?
-        defer la_wipe(mut stale_sess)
-        let h0 = vo_load_head_in_epoch(sh, u0.bootstrap, u0.manifest)?
-        let rep0 = rp_replay_overviews(sh, u0, h0)?
-        // Simulate crash immediately after replacing bootstrap.dbv and before store_write_head(h1).
-        bt_write_file_atomic_replace(vo_bootstrap_path("/sp3cr"), boot_bytes.view_of())?
-        // Stale E0 session/vault must fail .Exists before appending, merging, or contacting a relay.
-        assert try {
-            rp_append_delta(sh, u0.bootstrap, h0, u0.ed_seed, [0u8; 32], [0u8; 24],
-                mut rep0.log_idx, rep0.next_seq, rep0.prev_hash, db_vault.DeltaKind.ItemPut, [])?
-            false
-        } catch { e => e == CliError.Exists }
-        assert try { let _ = nm_merge_deltas(sh, u0)?; false } catch { e => e == CliError.Exists }
-        assert try { let _ = la_sync_once(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
-        assert try { let _ = eb_sync_all(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
-        assert try {
-            let _ = nrw_sync_via_relay_unlocked(sh, u0, "not-a-url", Option.None, Option.None, true, 100u64)?
-            false
-        } catch { e => e == CliError.Exists }
-        vo_wipe_unlocked(mut u0)
-        let u1 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
-        defer vo_wipe_unlocked(mut u1)
-        let recovered_head = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
-        assert recovered_head.seq == 0u64
-        // Subsequent write promotes head to e1 cleanly without filename collision.
-        let _ = w2d_add("/sp3cr", "AfterCrash", "u", "p", "", "")?
-        let promoted = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
-        assert promoted.epoch_id == e1 && promoted.seq == 1u64
-        // An unrelated epoch head (neither current nor parent) is still rejected.
-        let bogus = u1.bootstrap.clone()
-        bogus.current_epoch_id = db_vault.EpochId { bytes: [0x55u8; 32] }
-        let bogus_m = bt_clone_manifest(u1.manifest)
-        bogus_m.parents = [db_vault.EpochId { bytes: [0x44u8; 32] }]
-        assert try { let _ = vo_load_head_in_epoch(sh, bogus, bogus_m)?; false } catch { e => e == CliError.Corrupt }
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w2d_DetRandom,
+            std.sys.Net.Live,
+            std.sys.Dns.Live,
+            std.sys.TlsRoots.Empty,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let (_, _, sk_hex, _) = w2d_setup("/sp3cr")?
+            let sk = hx_decode_32(sk_hex)?
+            let sh = vo_store_handle("/sp3cr")?
+            let u0 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
+            let k1: [u8; 32] = [0x9bu8; 32]
+            let (child, e1) = dv_build_child_manifest(
+                u0.manifest, u0.bootstrap.current_epoch_id, u0.genesis_nonce,
+                u0.manifest.members.clone(), k1, u0.bootstrap.device_id, u0.ed_seed,
+            )?
+            let (cbytes, chash) = dv_encode_manifest_hash(child)?
+            let _ = db_store.store_put_object(sh, cbytes.view_of())?
+            let boot_bytes = vo_reseal_bootstrap(u0.bootstrap, u0, e1, chash, k1, b"init-pass-1", sk)?
+            let stale_sess = la_unlock("/sp3cr", "init-pass-1", sk_hex)?
+            defer la_wipe(mut stale_sess)
+            let h0 = vo_load_head_in_epoch(sh, u0.bootstrap, u0.manifest)?
+            let rep0 = rp_replay_overviews(sh, u0, h0)?
+            // Simulate crash immediately after replacing bootstrap.dbv and before store_write_head(h1).
+            bt_write_file_atomic_replace(vo_bootstrap_path("/sp3cr"), boot_bytes.view_of())?
+            // Stale E0 session/vault must fail .Exists before appending, merging, or contacting a relay.
+            assert try {
+                rp_append_delta(sh, u0.bootstrap, h0, u0.ed_seed, [0u8; 32], [0u8; 24],
+                    mut rep0.log_idx, rep0.next_seq, rep0.prev_hash, db_vault.DeltaKind.ItemPut, [])?
+                false
+            } catch { e => e == CliError.Exists }
+            assert try { let _ = nm_merge_deltas(sh, u0)?; false } catch { e => e == CliError.Exists }
+            assert try { let _ = la_sync_once(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
+            assert try { let _ = eb_sync_all(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
+            assert try {
+                let _ = nrw_sync_via_relay_unlocked(sh, u0, "not-a-url", Option.None, Option.None, true, 100u64)?
+                false
+            } catch { e => e == CliError.Exists }
+            vo_wipe_unlocked(mut u0)
+            let u1 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
+            defer vo_wipe_unlocked(mut u1)
+            let recovered_head = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
+            assert recovered_head.seq == 0u64
+            // Subsequent write promotes head to e1 cleanly without filename collision.
+            let _ = w2d_add("/sp3cr", "AfterCrash", "u", "p", "", "")?
+            let promoted = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
+            assert promoted.epoch_id == e1 && promoted.seq == 1u64
+            // An unrelated epoch head (neither current nor parent) is still rejected.
+            let bogus = u1.bootstrap.clone()
+            bogus.current_epoch_id = db_vault.EpochId { bytes: [0x55u8; 32] }
+            let bogus_m = bt_clone_manifest(u1.manifest)
+            bogus_m.parents = [db_vault.EpochId { bytes: [0x44u8; 32] }]
+            assert try { let _ = vo_load_head_in_epoch(sh, bogus, bogus_m)?; false } catch { e => e == CliError.Corrupt }
+        }
     }
 }

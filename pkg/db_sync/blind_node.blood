@@ -494,7 +494,7 @@ priv fn bn_verify_seq_sig(
     total_len: u64,
     data_hash: [u8; 32],
     sig: [u8; 64],
-) fails { SyncError } {
+) needs { crypto.Crypto } fails { SyncError } {
     if msg_seq <= last_seq {
         fail .Replay
     }
@@ -522,7 +522,7 @@ pub fn bn_handle_push(
     data: [u8],
     sig: [u8; 64],
     now_secs: u64,
-) -> bool fails { SyncError } {
+) -> bool needs { crypto.Crypto } fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
@@ -638,7 +638,7 @@ pub fn bn_handle_pin_set(
     msg_seq: u64,
     entry: PinEntry,
     sig: [u8; 64],
-) fails { SyncError } {
+) needs { crypto.Crypto } fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,

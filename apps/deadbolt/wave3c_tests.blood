@@ -33,7 +33,7 @@ priv struct w3ct_Dev {
     noise_pk: [u8; 32],
 }
 
-priv fn w3ct_make_dev(seed_byte: u8) -> w3ct_Dev fails { db_vault.VaultError } {
+priv fn w3ct_make_dev(seed_byte: u8) -> w3ct_Dev needs { crypto.Crypto } fails { db_vault.VaultError } {
     let ed_seed: [u8; 32] = [seed_byte; 32]
     let kem_sk: [u8; 32] = [seed_byte + 1u8; 32]
     let noise_sk: [u8; 32] = [seed_byte + 2u8; 32]
@@ -58,7 +58,7 @@ priv fn w3ct_init_vault_for(
     secret_key: [u8; 32],
     k_epoch: [u8; 32],
     genesis_nonce: [u8; 32],
-) needs { std.sys.Fs } fails { CliError, db_store.StoreError } {
+) needs { crypto.Crypto, std.sys.Fs } fails { CliError, db_store.StoreError } {
     let sh = db_store.store_init(dir)?
     let mh = db_store.store_put_object(sh, manifest_bytes)?
     assert mh == manifest_hash
@@ -84,7 +84,7 @@ priv fn w3ct_init_vault_for(
 
 priv fn w3ct_setup_four(
     prefix: str,
-) -> [u8; 32] needs { std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio.CaptureControl } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
+) -> [u8; 32] needs { crypto.Crypto, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio.CaptureControl } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
     let rec_entropy: [u8; 24] = [0x10u8; 24]
     let rec_seed = db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, rec_entropy)?
     let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)?
@@ -147,7 +147,7 @@ priv fn w3ct_setup_four(
 priv fn w3ct_last_wal_obj(
     dir: str,
     sk: [u8; 32],
-) -> Vec<u8> needs { std.sys.Fs } fails { CliError, db_store.StoreError } {
+) -> Vec<u8> needs { crypto.Crypto, std.sys.Fs } fails { CliError, db_store.StoreError } {
     let sh = vo_store_handle(dir)?
     let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
     defer vo_wipe_unlocked(mut u)
@@ -162,7 +162,7 @@ priv fn w3ct_deliver_one(
     dir: str,
     sk: [u8; 32],
     obj: [u8],
-) needs { std.sys.Fs, std.sys.Stdio } fails { CliError, db_store.StoreError, db_vault.VaultError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError, db_store.StoreError, db_vault.VaultError } {
     let sh = vo_store_handle(dir)?
     let _ = db_store.store_put_object(sh, obj)?
     let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
@@ -187,245 +187,253 @@ priv fn w3ct_mvr_has(mvr: db_vault.Mvr, want: [u8]) -> bool {
 }
 
 test "w3ct_concurrent_disjoint_fields_converge" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w3ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let sk = w3ct_setup_four("/w3d")?
-        let id_hex = w2d_add("/w3d-a", "GitHub", "alice", "pw1", "https://gh.io", "n1")?
-        let item_id = hx_decode_16(id_hex.clone())?
-        let d0 = w3ct_last_wal_obj("/w3d-a", sk)?
-        w3ct_deliver_one("/w3d-b", sk, d0.view_of())?
-        w3ct_deliver_one("/w3d-ab", sk, d0.view_of())?
-        w3ct_deliver_one("/w3d-ba", sk, d0.view_of())?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w3ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let sk = w3ct_setup_four("/w3d")?
+            let id_hex = w2d_add("/w3d-a", "GitHub", "alice", "pw1", "https://gh.io", "n1")?
+            let item_id = hx_decode_16(id_hex.clone())?
+            let d0 = w3ct_last_wal_obj("/w3d-a", sk)?
+            w3ct_deliver_one("/w3d-b", sk, d0.view_of())?
+            w3ct_deliver_one("/w3d-ab", sk, d0.view_of())?
+            w3ct_deliver_one("/w3d-ba", sk, d0.view_of())?
 
-        // Concurrent edits on distinct fields from the same base item.
-        io_edit("/w3d-a", Option.None, id_hex.clone(), Option.None, Option.Some { value: "alice2" }, Option.None, Option.None, Option.None, false)?
-        let da = w3ct_last_wal_obj("/w3d-a", sk)?
-        io_edit("/w3d-b", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pw2" }, Option.None, Option.None, false)?
-        let db = w3ct_last_wal_obj("/w3d-b", sk)?
+            // Concurrent edits on distinct fields from the same base item.
+            io_edit("/w3d-a", Option.None, id_hex.clone(), Option.None, Option.Some { value: "alice2" }, Option.None, Option.None, Option.None, false)?
+            let da = w3ct_last_wal_obj("/w3d-a", sk)?
+            io_edit("/w3d-b", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pw2" }, Option.None, Option.None, false)?
+            let db = w3ct_last_wal_obj("/w3d-b", sk)?
 
-        w3ct_deliver_one("/w3d-ab", sk, da.view_of())?
-        w3ct_deliver_one("/w3d-ab", sk, db.view_of())?
-        w3ct_deliver_one("/w3d-ba", sk, db.view_of())?
-        w3ct_deliver_one("/w3d-ba", sk, da.view_of())?
+            w3ct_deliver_one("/w3d-ab", sk, da.view_of())?
+            w3ct_deliver_one("/w3d-ab", sk, db.view_of())?
+            w3ct_deliver_one("/w3d-ba", sk, db.view_of())?
+            w3ct_deliver_one("/w3d-ba", sk, da.view_of())?
 
-        let u_ab = vo_unlock("/w3d-ab", hx_str_to_vec("init-pass-1"), sk)?
-        defer vo_wipe_unlocked(mut u_ab)
-        let sh_ab = vo_store_handle("/w3d-ab")?
-        let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
-        let sh_ba = vo_store_handle("/w3d-ba")?
-        let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
+            let u_ab = vo_unlock("/w3d-ab", hx_str_to_vec("init-pass-1"), sk)?
+            defer vo_wipe_unlocked(mut u_ab)
+            let sh_ab = vo_store_handle("/w3d-ab")?
+            let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
+            let sh_ba = vo_store_handle("/w3d-ba")?
+            let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
 
-        let ia = rp_find_slot(rep_ab.slots.view_of(), item_id)
-        let ib = rp_find_slot(rep_ba.slots.view_of(), item_id)
-        assert rep_ab.slots[ia].delta_details.len() == 2u64
-        assert rep_ba.slots[ib].delta_details.len() == 2u64
-        assert rep_ab.slots[ia].overview.updated_at == rep_ba.slots[ib].overview.updated_at
-        assert rep_ab.slots[ia].overview.title == rep_ba.slots[ib].overview.title
-        assert rep_ab.slots[ia].overview.subtitle == rep_ba.slots[ib].overview.subtitle
+            let ia = rp_find_slot(rep_ab.slots.view_of(), item_id)
+            let ib = rp_find_slot(rep_ba.slots.view_of(), item_id)
+            assert rep_ab.slots[ia].delta_details.len() == 2u64
+            assert rep_ba.slots[ib].delta_details.len() == 2u64
+            assert rep_ab.slots[ia].overview.updated_at == rep_ba.slots[ib].overview.updated_at
+            assert rep_ab.slots[ia].overview.title == rep_ba.slots[ib].overview.title
+            assert rep_ab.slots[ia].overview.subtitle == rep_ba.slots[ib].overview.subtitle
 
-        let det_ab = rp_open_merged_detail(u_ab, rep_ab.slots[ia])?
-        defer io_wipe_detail(mut det_ab)
-        let det_ba = rp_open_merged_detail(u_ab, rep_ba.slots[ib])?
-        defer io_wipe_detail(mut det_ba)
-        let enc_ab = db_vault.item_encode_detail(det_ab)?
-        let enc_ba = db_vault.item_encode_detail(det_ba)?
-        assert enc_ab.len() == enc_ba.len() && db_crypto.ct_eq(enc_ab.view_of(), enc_ba.view_of())
+            let det_ab = rp_open_merged_detail(u_ab, rep_ab.slots[ia])?
+            defer io_wipe_detail(mut det_ab)
+            let det_ba = rp_open_merged_detail(u_ab, rep_ba.slots[ib])?
+            defer io_wipe_detail(mut det_ba)
+            let enc_ab = db_vault.item_encode_detail(det_ab)?
+            let enc_ba = db_vault.item_encode_detail(det_ba)?
+            assert enc_ab.len() == enc_ba.len() && db_crypto.ct_eq(enc_ab.view_of(), enc_ba.view_of())
 
-        let uf = w3ct_find_field(det_ab, "username")
-        let pf = w3ct_find_field(det_ab, "password")
-        assert uf < det_ab.fields.len() && det_ab.fields[uf].value.entries.len() == 1u64
-        assert pf < det_ab.fields.len() && det_ab.fields[pf].value.entries.len() == 1u64
-        assert w3ct_mvr_has(det_ab.fields[uf].value, b"alice2")
-        assert w3ct_mvr_has(det_ab.fields[pf].value, b"pw2")
+            let uf = w3ct_find_field(det_ab, "username")
+            let pf = w3ct_find_field(det_ab, "password")
+            assert uf < det_ab.fields.len() && det_ab.fields[uf].value.entries.len() == 1u64
+            assert pf < det_ab.fields.len() && det_ab.fields[pf].value.entries.len() == 1u64
+            assert w3ct_mvr_has(det_ab.fields[uf].value, b"alice2")
+            assert w3ct_mvr_has(det_ab.fields[pf].value, b"pw2")
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3d-ab", Option.None, id_hex.clone())?
-        let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3d-ba", Option.None, id_hex)?
-        let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert out_ab == out_ba
-        assert w2d_field(out_ab, "username") == "alice2"
-        assert w2d_field(out_ab, "password") == "pw2"
-        assert w2d_field(out_ab, "notes") == "n1"
-        assert !w2d_contains(out_ab, "CONFLICT")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3d-ab", Option.None, id_hex.clone())?
+            let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3d-ba", Option.None, id_hex)?
+            let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert out_ab == out_ba
+            assert w2d_field(out_ab, "username") == "alice2"
+            assert w2d_field(out_ab, "password") == "pw2"
+            assert w2d_field(out_ab, "notes") == "n1"
+            assert !w2d_contains(out_ab, "CONFLICT")
+        }
     }
 }
 
 test "w3ct_concurrent_same_field_conflict_and_compact" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w3ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let sk = w3ct_setup_four("/w3c")?
-        let id_hex = w2d_add("/w3c-a", "Bank", "alice", "pw1", "", "note")?
-        let item_id = hx_decode_16(id_hex.clone())?
-        let d0 = w3ct_last_wal_obj("/w3c-a", sk)?
-        w3ct_deliver_one("/w3c-b", sk, d0.view_of())?
-        w3ct_deliver_one("/w3c-ab", sk, d0.view_of())?
-        w3ct_deliver_one("/w3c-ba", sk, d0.view_of())?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w3ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let sk = w3ct_setup_four("/w3c")?
+            let id_hex = w2d_add("/w3c-a", "Bank", "alice", "pw1", "", "note")?
+            let item_id = hx_decode_16(id_hex.clone())?
+            let d0 = w3ct_last_wal_obj("/w3c-a", sk)?
+            w3ct_deliver_one("/w3c-b", sk, d0.view_of())?
+            w3ct_deliver_one("/w3c-ab", sk, d0.view_of())?
+            w3ct_deliver_one("/w3c-ba", sk, d0.view_of())?
 
-        io_edit("/w3c-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwA" }, Option.None, Option.None, false)?
-        let da = w3ct_last_wal_obj("/w3c-a", sk)?
-        io_edit("/w3c-b", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwB" }, Option.None, Option.None, false)?
-        let db = w3ct_last_wal_obj("/w3c-b", sk)?
+            io_edit("/w3c-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwA" }, Option.None, Option.None, false)?
+            let da = w3ct_last_wal_obj("/w3c-a", sk)?
+            io_edit("/w3c-b", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwB" }, Option.None, Option.None, false)?
+            let db = w3ct_last_wal_obj("/w3c-b", sk)?
 
-        w3ct_deliver_one("/w3c-ab", sk, da.view_of())?
-        w3ct_deliver_one("/w3c-ab", sk, db.view_of())?
-        w3ct_deliver_one("/w3c-ba", sk, db.view_of())?
-        w3ct_deliver_one("/w3c-ba", sk, da.view_of())?
+            w3ct_deliver_one("/w3c-ab", sk, da.view_of())?
+            w3ct_deliver_one("/w3c-ab", sk, db.view_of())?
+            w3ct_deliver_one("/w3c-ba", sk, db.view_of())?
+            w3ct_deliver_one("/w3c-ba", sk, da.view_of())?
 
-        let u_ab = vo_unlock("/w3c-ab", hx_str_to_vec("init-pass-1"), sk)?
-        defer vo_wipe_unlocked(mut u_ab)
-        let sh_ab = vo_store_handle("/w3c-ab")?
-        let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
-        let sh_ba = vo_store_handle("/w3c-ba")?
-        let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
-        let det_ab = rp_open_merged_detail(u_ab, rep_ab.slots[rp_find_slot(rep_ab.slots.view_of(), item_id)])?
-        defer io_wipe_detail(mut det_ab)
-        let det_ba = rp_open_merged_detail(u_ab, rep_ba.slots[rp_find_slot(rep_ba.slots.view_of(), item_id)])?
-        defer io_wipe_detail(mut det_ba)
-        let enc_ab = db_vault.item_encode_detail(det_ab)?
-        let enc_ba = db_vault.item_encode_detail(det_ba)?
-        assert enc_ab.len() == enc_ba.len() && db_crypto.ct_eq(enc_ab.view_of(), enc_ba.view_of())
-        let pf = w3ct_find_field(det_ab, "password")
-        assert det_ab.fields[pf].value.entries.len() == 2u64
-        assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwA")
-        assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwB")
+            let u_ab = vo_unlock("/w3c-ab", hx_str_to_vec("init-pass-1"), sk)?
+            defer vo_wipe_unlocked(mut u_ab)
+            let sh_ab = vo_store_handle("/w3c-ab")?
+            let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
+            let sh_ba = vo_store_handle("/w3c-ba")?
+            let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
+            let det_ab = rp_open_merged_detail(u_ab, rep_ab.slots[rp_find_slot(rep_ab.slots.view_of(), item_id)])?
+            defer io_wipe_detail(mut det_ab)
+            let det_ba = rp_open_merged_detail(u_ab, rep_ba.slots[rp_find_slot(rep_ba.slots.view_of(), item_id)])?
+            defer io_wipe_detail(mut det_ba)
+            let enc_ab = db_vault.item_encode_detail(det_ab)?
+            let enc_ba = db_vault.item_encode_detail(det_ba)?
+            assert enc_ab.len() == enc_ba.len() && db_crypto.ct_eq(enc_ab.view_of(), enc_ba.view_of())
+            let pf = w3ct_find_field(det_ab, "password")
+            assert det_ab.fields[pf].value.entries.len() == 2u64
+            assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwA")
+            assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwB")
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3c-ab", Option.None, id_hex.clone())?
-        let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3c-ba", Option.None, id_hex.clone())?
-        let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert out_ab == out_ba
-        assert w2d_contains(out_ab, "CONFLICT: password has 2 values")
-        assert w2d_contains(out_ab, "pwA") && w2d_contains(out_ab, "pwB")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3c-ab", Option.None, id_hex.clone())?
+            let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3c-ba", Option.None, id_hex.clone())?
+            let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert out_ab == out_ba
+            assert w2d_contains(out_ab, "CONFLICT: password has 2 values")
+            assert w2d_contains(out_ab, "pwA") && w2d_contains(out_ab, "pwB")
 
-        // Compact on /w3c-ba preserves both concurrent siblings inside gen-1.pack.
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        cm_compact("/w3c-ba", hx_str_to_vec("init-pass-1"), sk)?
-        assert std.sys.Fs.exists(db_store.pack_path("/w3c-ba", 1u64))?
-        vo_verify("/w3c-ba")?
-        let rep_post = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
-        let post_slot_idx = rp_find_slot(rep_post.slots.view_of(), item_id)
-        assert rep_post.slots[post_slot_idx].delta_details.len() == 1u64
-        let det_post = rp_open_merged_detail(u_ab, rep_post.slots[post_slot_idx])?
-        defer io_wipe_detail(mut det_post)
-        let pf_post = w3ct_find_field(det_post, "password")
-        assert det_post.fields[pf_post].value.entries.len() == 2u64
-        assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwA")
-        assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwB")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3c-ba", Option.None, id_hex.clone())?
-        assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "CONFLICT: password has 2 values")
+            // Compact on /w3c-ba preserves both concurrent siblings inside gen-1.pack.
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            cm_compact("/w3c-ba", hx_str_to_vec("init-pass-1"), sk)?
+            assert std.sys.Fs.exists(db_store.pack_path("/w3c-ba", 1u64))?
+            vo_verify("/w3c-ba")?
+            let rep_post = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
+            let post_slot_idx = rp_find_slot(rep_post.slots.view_of(), item_id)
+            assert rep_post.slots[post_slot_idx].delta_details.len() == 1u64
+            let det_post = rp_open_merged_detail(u_ab, rep_post.slots[post_slot_idx])?
+            defer io_wipe_detail(mut det_post)
+            let pf_post = w3ct_find_field(det_post, "password")
+            assert det_post.fields[pf_post].value.entries.len() == 2u64
+            assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwA")
+            assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwB")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3c-ba", Option.None, id_hex.clone())?
+            assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "CONFLICT: password has 2 values")
 
-        // Reject edit without --resolve; succeed with --resolve on /w3c-ab.
-        assert (try {
-            io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, false)?
-            false
-        } catch { e => e == CliError.Vault })
-        io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, true)?
-        let rep_res = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
-        assert rep_res.slots[rp_find_slot(rep_res.slots.view_of(), item_id)].delta_details.len() == 1u64
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        io_get("/w3c-ab", Option.None, id_hex.clone())?
-        let out_res = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert w2d_field(out_res, "password") == "pwFinal" && !w2d_contains(out_res, "CONFLICT")
+            // Reject edit without --resolve; succeed with --resolve on /w3c-ab.
+            assert (try {
+                io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, false)?
+                false
+            } catch { e => e == CliError.Vault })
+            io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, true)?
+            let rep_res = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
+            assert rep_res.slots[rp_find_slot(rep_res.slots.view_of(), item_id)].delta_details.len() == 1u64
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            io_get("/w3c-ab", Option.None, id_hex.clone())?
+            let out_res = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert w2d_field(out_res, "password") == "pwFinal" && !w2d_contains(out_res, "CONFLICT")
+        }
     }
 }
 
 test "w3ct_concurrent_delete_wins_deterministically" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w3ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let sk = w3ct_setup_four("/w3t")?
-        let id_hex = w2d_add("/w3t-a", "Temp", "u", "p", "", "")?
-        let d0 = w3ct_last_wal_obj("/w3t-a", sk)?
-        w3ct_deliver_one("/w3t-b", sk, d0.view_of())?
-        w3ct_deliver_one("/w3t-ab", sk, d0.view_of())?
-        w3ct_deliver_one("/w3t-ba", sk, d0.view_of())?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w3ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let sk = w3ct_setup_four("/w3t")?
+            let id_hex = w2d_add("/w3t-a", "Temp", "u", "p", "", "")?
+            let d0 = w3ct_last_wal_obj("/w3t-a", sk)?
+            w3ct_deliver_one("/w3t-b", sk, d0.view_of())?
+            w3ct_deliver_one("/w3t-ab", sk, d0.view_of())?
+            w3ct_deliver_one("/w3t-ba", sk, d0.view_of())?
 
-        // A edits earlier; B deletes later (higher updated_at).
-        io_edit("/w3t-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "p2" }, Option.None, Option.None, false)?
-        let da = w3ct_last_wal_obj("/w3t-a", sk)?
-        std.sys.Clock.TestControl.advance(std.time.nanos(10_000_000_000u64))
-        io_delete("/w3t-b", Option.None, id_hex.clone())?
-        let db = w3ct_last_wal_obj("/w3t-b", sk)?
+            // A edits earlier; B deletes later (higher updated_at).
+            io_edit("/w3t-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "p2" }, Option.None, Option.None, false)?
+            let da = w3ct_last_wal_obj("/w3t-a", sk)?
+            std.sys.Clock.TestControl.advance(std.time.nanos(10_000_000_000u64))
+            io_delete("/w3t-b", Option.None, id_hex.clone())?
+            let db = w3ct_last_wal_obj("/w3t-b", sk)?
 
-        w3ct_deliver_one("/w3t-ab", sk, da.view_of())?
-        w3ct_deliver_one("/w3t-ab", sk, db.view_of())?
-        w3ct_deliver_one("/w3t-ba", sk, db.view_of())?
-        w3ct_deliver_one("/w3t-ba", sk, da.view_of())?
+            w3ct_deliver_one("/w3t-ab", sk, da.view_of())?
+            w3ct_deliver_one("/w3t-ab", sk, db.view_of())?
+            w3ct_deliver_one("/w3t-ba", sk, db.view_of())?
+            w3ct_deliver_one("/w3t-ba", sk, da.view_of())?
 
-        assert (try { io_get("/w3t-ab", Option.None, id_hex.clone())?; false } catch { e => e == CliError.NotFound })
-        assert (try { io_get("/w3t-ba", Option.None, id_hex)?; false } catch { e => e == CliError.NotFound })
+            assert (try { io_get("/w3t-ab", Option.None, id_hex.clone())?; false } catch { e => e == CliError.NotFound })
+            assert (try { io_get("/w3t-ba", Option.None, id_hex)?; false } catch { e => e == CliError.NotFound })
+        }
     }
 }
 
 test "w3ct_merge_rejects_new_equivocation_without_advancing_head" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = w3ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let (_, _, sk_hex, _) = w2d_setup("/w3eq")?
-        let sk = hx_decode_32(sk_hex)?
-        let _ = w2d_add("/w3eq", "First", "u1", "p1", "", "")?
-        let sh = vo_store_handle("/w3eq")?
-        let u = vo_unlock("/w3eq", hx_str_to_vec("init-pass-1"), sk)?
-        defer vo_wipe_unlocked(mut u)
-        let head_before = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        // Craft a conflicting delta at seq=0 by the same author with different payload.
-        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
-        defer db_crypto.wipe_bytes(mut k_ov)
-        defer db_crypto.wipe_bytes(mut k_dt)
-        let eid2: [u8; 16] = [0x99u8; 16]
-        let ov2 = db_vault.ItemOverview {
-            item_id: eid2, kind: db_vault.ItemKind.Login, title: "Evil", subtitle: "",
-            origins: [], favorite: false, trashed: false, deleted: false,
-            tags: db_vault.orset_new()?, updated_at: 1_700_000_001u64,
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = w3ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let (_, _, sk_hex, _) = w2d_setup("/w3eq")?
+            let sk = hx_decode_32(sk_hex)?
+            let _ = w2d_add("/w3eq", "First", "u1", "p1", "", "")?
+            let sh = vo_store_handle("/w3eq")?
+            let u = vo_unlock("/w3eq", hx_str_to_vec("init-pass-1"), sk)?
+            defer vo_wipe_unlocked(mut u)
+            let head_before = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+            // Craft a conflicting delta at seq=0 by the same author with different payload.
+            let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+            defer db_crypto.wipe_bytes(mut k_ov)
+            defer db_crypto.wipe_bytes(mut k_dt)
+            let eid2: [u8; 16] = [0x99u8; 16]
+            let ov2 = db_vault.ItemOverview {
+                item_id: eid2, kind: db_vault.ItemKind.Login, title: "Evil", subtitle: "",
+                origins: [], favorite: false, trashed: false, deleted: false,
+                tags: db_vault.orset_new()?, updated_at: 1_700_000_001u64,
+            }
+            let dt2 = db_vault.ItemDetail { notes: db_vault.mvr_new()?, fields: [], blobs: [] }
+            let evil_payload = io_seal_put_payload(u, k_ov, k_dt, eid2, [0xc1u8; 24], [0xc2u8; 24], ov2, dt2)?
+            let evil = db_vault.DeltaEntry {
+                version: db_vault.VAULT_VERSION, vault_id: u.bootstrap.vault_id,
+                epoch_id: u.bootstrap.current_epoch_id, seq: 0u64, author: u.bootstrap.device_id,
+                prev: Option.None, parents: [], kind: db_vault.DeltaKind.ItemPut,
+                payload: move evil_payload, sig: [0u8; 64],
+            }
+            db_vault.delta_sign(mut evil, u.ed_seed)?
+            let nonce: [u8; 24] = [0xeeu8; 24]
+            let env = db_vault.delta_seal_envelope(k_ov, nonce, evil)?
+            let obj = std.bytes.Bytes.with_capacity(24u64 + env.len())
+            obj.push_bytes(nonce); obj.push_bytes(env.view_of())
+            let _ = db_store.store_put_object(sh, obj.view_of())?
+            let rejected: bool = try { let _ = nm_merge_deltas(sh, u)?; false } catch { e => e == CliError.Corrupt }
+            assert rejected
+            let head_after = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+            assert head_after.seq == head_before.seq
         }
-        let dt2 = db_vault.ItemDetail { notes: db_vault.mvr_new()?, fields: [], blobs: [] }
-        let evil_payload = io_seal_put_payload(u, k_ov, k_dt, eid2, [0xc1u8; 24], [0xc2u8; 24], ov2, dt2)?
-        let evil = db_vault.DeltaEntry {
-            version: db_vault.VAULT_VERSION, vault_id: u.bootstrap.vault_id,
-            epoch_id: u.bootstrap.current_epoch_id, seq: 0u64, author: u.bootstrap.device_id,
-            prev: Option.None, parents: [], kind: db_vault.DeltaKind.ItemPut,
-            payload: move evil_payload, sig: [0u8; 64],
-        }
-        db_vault.delta_sign(mut evil, u.ed_seed)?
-        let nonce: [u8; 24] = [0xeeu8; 24]
-        let env = db_vault.delta_seal_envelope(k_ov, nonce, evil)?
-        let obj = std.bytes.Bytes.with_capacity(24u64 + env.len())
-        obj.push_bytes(nonce); obj.push_bytes(env.view_of())
-        let _ = db_store.store_put_object(sh, obj.view_of())?
-        let rejected: bool = try { let _ = nm_merge_deltas(sh, u)?; false } catch { e => e == CliError.Corrupt }
-        assert rejected
-        let head_after = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        assert head_after.seq == head_before.seq
     }
 }

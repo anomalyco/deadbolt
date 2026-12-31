@@ -23,7 +23,7 @@ priv fn dui_request_export(mut s: AppState) {
 }
 
 priv fn dui_write_export(sess: deadbolt.LaSession, path: str, csv: bool, password: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { deadbolt.CliError } {
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { deadbolt.CliError } {
     let payload = if csv { deadbolt.hx_str_to_vec(deadbolt.la_export_csv(sess)?) }
         else { deadbolt.la_export_encrypted(sess, password)? }
     let data = std.bytes.Bytes.from_vec(move payload)
@@ -31,7 +31,7 @@ priv fn dui_write_export(sess: deadbolt.LaSession, path: str, csv: bool, passwor
     deadbolt.bt_write_file_atomic(path, data.view_of())?
 }
 
-priv fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_export(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.locked || s.modal != .Export || s.is_demo { return }
     if !s.form.csv && !dui_confirm_password(mut s) { return }
     let .Some(sess) = s.session else { return }
@@ -50,7 +50,7 @@ priv fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sy
     dui_explain(mut s, message)
 }
 
-priv fn dui_exec_export_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+priv fn dui_exec_export_live(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if !(std.os.target() is .Windows) {
         dui_exec_export(mut s)
         return

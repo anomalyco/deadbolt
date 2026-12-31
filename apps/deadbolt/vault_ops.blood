@@ -92,7 +92,7 @@ pub fn vo_find_epoch_id(epoch_ids: [db_vault.EpochId], target: db_vault.EpochId)
 pub fn vo_load_verified_epoch_chain(
     sh: db_store.StoreHandle,
     boot: Bootstrap,
-) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>) needs { std.sys.Fs } fails { CliError } {
+) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let k: u64 = boot.epoch_chain_hashes.len()
     if k == 0u64 || k > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
     if boot.epoch_chain_hashes[0u64] != boot.genesis_manifest_hash
@@ -151,7 +151,7 @@ pub fn vo_load_head_in_epoch(
     sh: db_store.StoreHandle,
     boot: Bootstrap,
     manifest: db_vault.EpochManifest,
-) -> db_store.LocalHead needs { std.sys.Fs } fails { CliError } {
+) -> db_store.LocalHead needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let opt = try { db_store.store_load_latest_head_checked(sh, boot.vault_id, boot.device_ed_pk, 0u64)? }
     catch { err => fail hx_map_store_err(err) }
     let Option.Some { value: head } = opt else { fail .Corrupt }
@@ -347,7 +347,7 @@ pub struct VoInitResult {
 pub fn vo_init_headless(
     vault_dir: str,
     move password: Vec<u8>,
-) -> VoInitResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> VoInitResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -459,7 +459,7 @@ pub fn vo_init_headless(
 pub fn vo_init(
     vault_dir: str,
     move password: Vec<u8>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let res = vo_init_headless(vault_dir, move password)?
     let _ = vo_select_kdf()
     let boot = vo_read_bootstrap(vault_dir)?
@@ -480,7 +480,7 @@ pub fn vo_unlock(
     vault_dir: str,
     move password: Vec<u8>,
     secret_key: [u8; 32],
-) -> UnlockedVault needs { std.sys.Fs } fails { CliError } {
+) -> UnlockedVault needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let (u, k_unlock) = vo_unlock_with_key(vault_dir, move password, secret_key)?
     db_crypto.wipe_bytes(mut k_unlock)
     move u
@@ -490,7 +490,7 @@ pub fn vo_unlock_with_key(
     vault_dir: str,
     move password: Vec<u8>,
     secret_key: [u8; 32],
-) -> (UnlockedVault, [u8; 32]) needs { std.sys.Fs } fails { CliError } {
+) -> (UnlockedVault, [u8; 32]) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sk: [u8; 32] = secret_key
@@ -588,14 +588,14 @@ pub fn vo_read_wal_records(
 /// epoch manifest chain with zero KDF / zero master password.
 pub fn vo_load_bootstrap_public(
     vault_dir: str,
-) -> (db_store.StoreHandle, Bootstrap, Vec<db_vault.EpochManifest>) needs { std.sys.Fs } fails { CliError } {
+) -> (db_store.StoreHandle, Bootstrap, Vec<db_vault.EpochManifest>) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
     let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
     (sh, boot, chain)
 }
 
-pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn vo_status(vault_dir: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let (sh, boot, chain) = vo_load_bootstrap_public(vault_dir)?
     let latest_idx: u64 = chain.len() - 1u64
     let head = vo_load_head_in_epoch(sh, boot, chain[latest_idx])?
@@ -627,7 +627,7 @@ pub fn vo_read_verified_pack_bytes(
     raw
 }
 
-pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn vo_verify(vault_dir: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
     let (chain, ids) = vo_load_verified_epoch_chain(sh, boot)?
@@ -660,7 +660,7 @@ pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
     hx_write_out("ok (head_seq=$hseq wal_records=$n objects=$n)\n")?
 }
 
-pub fn vo_repair(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn vo_repair(vault_dir: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let lock_fd = vo_lock_vault(sh)?
     let repaired: bool = false

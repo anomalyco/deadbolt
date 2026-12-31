@@ -412,7 +412,7 @@ pub fn pr_joiner_new_qr(local_noise_sk: [u8; 32], qr: QrPayload, eph_sk: [u8; 32
 }
 
 /// Emits empty-payload `Noise_XXpsk0` msg 0 (`-> psk, e`) and advances `Init -> AwaitMsg`.
-pub fn pr_joiner_write_m0(mut j: PairingJoiner) -> Vec<u8> fails { SyncError } {
+pub fn pr_joiner_write_m0(mut j: PairingJoiner) -> Vec<u8> needs { crypto.Crypto } fails { SyncError } {
     if j.phase != PairingPhase.Init { fail .InvalidFormat }
     let hs = match j.noise {
         Option.Some { value: v } => v,
@@ -433,7 +433,7 @@ pub fn pr_joiner_write_m0(mut j: PairingJoiner) -> Vec<u8> fails { SyncError } {
 }
 
 /// Reads `m0`, emits empty-payload `m1` (`<- e, ee, s, es`), and advances `Init -> AwaitMsg`.
-pub fn pr_host_step_m0_write_m1(mut h: PairingHost, m0: [u8]) -> Vec<u8> fails { SyncError } {
+pub fn pr_host_step_m0_write_m1(mut h: PairingHost, m0: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { SyncError } {
     if h.phase != PairingPhase.Init { fail .InvalidFormat }
     let hs = match h.noise {
         Option.Some { value: v } => v,
@@ -467,7 +467,7 @@ pub fn pr_host_step_m0_write_m1(mut h: PairingHost, m0: [u8]) -> Vec<u8> fails {
 
 /// Reads `m1`, verifies `blake3_hash(remote_static) == expected_host_pk_hash` before emitting
 /// empty-payload `m2` (`-> s, se`), splits the handshake, and returns `(m2, PairingResult)`.
-pub fn pr_joiner_step_m1_write_m2(mut j: PairingJoiner, m1: [u8]) -> (Vec<u8>, PairingResult) fails { SyncError } {
+pub fn pr_joiner_step_m1_write_m2(mut j: PairingJoiner, m1: [u8]) -> (Vec<u8>, PairingResult) needs { crypto.Crypto } fails { SyncError } {
     if j.phase != PairingPhase.AwaitMsg { fail .InvalidFormat }
     let hs = match j.noise {
         Option.Some { value: v } => v,
@@ -549,7 +549,7 @@ pub fn pr_joiner_step_m1_write_m2(mut j: PairingJoiner, m1: [u8]) -> (Vec<u8>, P
 }
 
 /// Reads `m2`, splits the handshake via `noise_split_datagram`, and returns `PairingResult`.
-pub fn pr_host_finish_m2(mut h: PairingHost, m2: [u8]) -> PairingResult fails { SyncError } {
+pub fn pr_host_finish_m2(mut h: PairingHost, m2: [u8]) -> PairingResult needs { crypto.Crypto } fails { SyncError } {
     if h.phase != PairingPhase.AwaitMsg { fail .InvalidFormat }
     let hs = match h.noise {
         Option.Some { value: v } => v,

@@ -37,7 +37,7 @@ priv fn nm_verify_delta_entry(
     u: UnlockedVault,
     k_ov: [u8; 32],
     entry: db_vault.DeltaEntry,
-) fails { CliError } {
+) needs { crypto.Crypto } fails { CliError } {
     let ei = vo_find_epoch_id(u.epoch_ids.view_of(), entry.epoch_id)
     if ei == u.epoch_ids.len() { fail .Corrupt }
     if !nm_is_active_member(u.manifest, entry.author) { fail .Corrupt }
@@ -59,7 +59,7 @@ priv fn nm_verify_delta_entry(
     }
 }
 
-pub fn nm_try_open_delta(u: UnlockedVault, obj: [u8]) -> Option<db_vault.DeltaEntry> {
+pub fn nm_try_open_delta(u: UnlockedVault, obj: [u8]) -> Option<db_vault.DeltaEntry> needs { crypto.Crypto } {
     if obj.len() <= RP_ENV_NONCE_LEN { return Option.None }
     let nonce = hx_copy_24(obj, 0u64)
     let (entry, k_ov) = match try { rp_open_delta_in_keys(u, nonce, obj[RP_ENV_NONCE_LEN..obj.len()])? } {
@@ -105,7 +105,7 @@ pub fn nm_seal_meta(
 pub fn nm_merge_deltas(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
-) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let lock_fd = vo_lock_vault(sh)?
     let merged: u64 = 0u64
     {

@@ -29,7 +29,7 @@ priv fn dv_wrap_child_manifest(
     parent: db_vault.EpochManifest, parent_eid: db_vault.EpochId, genesis_nonce: [u8; 32],
     move members: Vec<db_vault.DeviceRecord>, k_next: [u8; 32], signer: db_vault.DeviceId,
     signer_seed: [u8; 32], iv: [u8],
-) -> (db_vault.EpochManifest, db_vault.EpochId) fails { db_vault.VaultError } {
+) -> (db_vault.EpochManifest, db_vault.EpochId) needs { crypto.Crypto } fails { db_vault.VaultError } {
     let key_cmt = db_vault.epoch_key_commitment(k_next)?
     let child = db_vault.EpochManifest {
         version: db_vault.VAULT_VERSION, vault_id: parent.vault_id, genesis_nonce: genesis_nonce,
@@ -57,7 +57,7 @@ priv fn dv_build_child_manifest(
     parent: db_vault.EpochManifest, parent_eid: db_vault.EpochId, genesis_nonce: [u8; 32],
     move members: Vec<db_vault.DeviceRecord>, k_next: [u8; 32], signer: db_vault.DeviceId,
     signer_seed: [u8; 32],
-) -> (db_vault.EpochManifest, db_vault.EpochId) needs { std.sys.Random } fails { CliError } {
+) -> (db_vault.EpochManifest, db_vault.EpochId) needs { crypto.Crypto, std.sys.Random } fails { CliError } {
     let n_active: u64 = 0u64
     for m in members { if m.active { n_active += 1u64 } }
     let ikm_buf = std.bytes.Bytes.from_vec(hx_rand_bytes(n_active * 32u64)?)
@@ -69,7 +69,7 @@ priv fn dv_build_child_manifest(
 
 priv fn dv_revoked_child(
     u: UnlockedVault, target_id: db_vault.DeviceId, k_next: [u8; 32],
-) -> (db_vault.EpochManifest, db_vault.EpochId) needs { std.sys.Random } fails { CliError } {
+) -> (db_vault.EpochManifest, db_vault.EpochId) needs { crypto.Crypto, std.sys.Random } fails { CliError } {
     if target_id == u.bootstrap.device_id { fail .Usage }
     let members = u.manifest.members.clone()
     let found = false
@@ -105,7 +105,7 @@ priv fn dv_encode_manifest_hash(child: db_vault.EpochManifest) -> (Vec<u8>, db_v
 
 priv fn dv_bump_head_epoch(
     prev: db_store.LocalHead, new_eid: db_vault.EpochId, signer: db_vault.DeviceId, ed_seed: [u8; 32],
-) -> db_store.LocalHead fails { CliError } {
+) -> db_store.LocalHead needs { crypto.Crypto } fails { CliError } {
     let head = db_store.LocalHead {
         version: db_store.STORE_VERSION, vault_id: prev.vault_id, seq: prev.seq + 1u64,
         epoch_id: new_eid, pack_gen: prev.pack_gen, pack_digest: prev.pack_digest,
@@ -161,7 +161,7 @@ priv fn dv_role_label(role: db_vault.MemberRole) -> str {
 }
 
 // Prints active and revoked devices in the latest verified `EpochManifest` (zero-KDF).
-pub fn dv_list_devices(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+pub fn dv_list_devices(vault_dir: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
     let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
@@ -190,7 +190,7 @@ priv fn dv_pin_to_node(
     child_seq: u64,
     head: db_store.LocalHead,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let bind_str: str = if ((node.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
     let (fd, _) = nc_bind_udp_quiet(bind_str)?
     defer std.sys.Net.close_quiet(move fd)
@@ -269,7 +269,7 @@ pub fn dv_revoke_device(
     node_addr_opt: Option<str>,
     node_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let target_bytes = hx_decode_32(target_id_hex)?
     let target_id = db_vault.DeviceId { bytes: target_bytes }
@@ -427,7 +427,7 @@ pub fn dv_apply_handoff(
     sealed_manifest: [u8],
     pw: [u8],
     sk: [u8; 32],
-) -> UnlockedVault needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> UnlockedVault needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let lock_fd = vo_lock_vault(sh)?
     let refreshed: UnlockedVault = {

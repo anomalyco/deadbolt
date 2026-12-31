@@ -58,7 +58,7 @@ priv fn dui_request_health(mut s: AppState) {
     else { s.pending_ops.push(.Health) }
 }
 
-priv fn dui_exec_health(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_health(mut s: AppState) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.locked || s.section != .Health { return }
     let .Some(sess) = s.session else { return }
     let report = try { deadbolt.la_health(sess)? } catch {

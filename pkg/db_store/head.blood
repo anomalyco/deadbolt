@@ -176,7 +176,7 @@ pub fn head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError } {
 /// and strictly ascending unique `tips` (`.InvalidParam`), then compute
 /// `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head))`,
 /// set `head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)`, and wipe `digest`.
-pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError } {
+pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) needs { crypto.Crypto } fails { StoreError } {
     if head.version != STORE_VERSION {
         fail .BadVersion
     }
@@ -197,7 +197,7 @@ pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreErr
 /// Precondition: the caller MUST have bound `signer_ed_pk` to `head.signer` (`DeviceId`)
 /// in a verified `EpochManifest` (for example via `head_verify_in_epoch`). This function
 /// checks only the Ed25519 signature under the supplied `signer_ed_pk`.
-pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError } {
+pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) needs { crypto.Crypto } fails { StoreError } {
     if head.version != STORE_VERSION {
         fail .BadVersion
     }
@@ -217,7 +217,7 @@ pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }
 /// active member in `manifest.members` (`.BadSignature`), confirms
 /// `device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk, m.noise_pk) == head.signer`
 /// (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
-pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError } {
+pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) needs { crypto.Crypto } fails { StoreError } {
     if head.vault_id != manifest.vault_id {
         fail .Corrupt
     }

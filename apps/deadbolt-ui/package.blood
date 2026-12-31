@@ -11,6 +11,8 @@ Package {
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     } }
     deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_store", caps: [.Fs] }

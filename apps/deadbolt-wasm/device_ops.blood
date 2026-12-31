@@ -31,7 +31,7 @@ priv fn dbw_vault_exists(dev: DbwDevice) -> bool needs { std.sys.Fs } {
 }
 
 pub fn dbw_device_dispatch(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { DbwErr }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { DbwErr }
 {
     let op = dbw_req_str(req, "op")?
     if op == "status" { return dbw_dop_status(dev) }
@@ -94,7 +94,7 @@ priv fn dbw_dop_load(mut dev: DbwDevice, req: std.json.Value) -> str needs { std
 }
 
 priv fn dbw_dop_create(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { DbwErr }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Env } fails { DbwErr }
 {
     let pw = dbw_req_str(req, "password")?
     if dbw_vault_exists(dev) { fail .Duplicate }
@@ -108,7 +108,7 @@ priv fn dbw_dop_create(mut dev: DbwDevice, req: std.json.Value) -> str
     dbw_ok_json(out)
 }
 
-priv fn dbw_dop_unlock(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+priv fn dbw_dop_unlock(mut dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
     let pw = dbw_req_str(req, "password")?
     let sk = dbw_req_str(req, "secret_key")?
     if !dbw_vault_exists(dev) { fail .NoVault }
@@ -156,7 +156,7 @@ pub fn dbw_item_matches(o: deadbolt.LaOverview, query: str) -> bool {
     true
 }
 
-priv fn dbw_dop_items(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+priv fn dbw_dop_items(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
     let q: str = dbw_opt_str_or(req, "query", "")?
     let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
     let out: str = "\"items\":["
@@ -182,7 +182,7 @@ priv fn dbw_push_detail(mut out: str, d: deadbolt.LaDetail) {
     out.push("]")
 }
 
-priv fn dbw_dop_item_get(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+priv fn dbw_dop_item_get(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
     let id = dbw_req_str(req, "id")?
     let d = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
     let out: str = ""
@@ -215,7 +215,7 @@ priv fn dbw_parse_fields(req: std.json.Value) -> Option<Vec<deadbolt.LaField>> f
     }
 }
 
-priv fn dbw_dop_item_add(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+priv fn dbw_dop_item_add(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
     let title = dbw_req_str(req, "title")?
     let tags: Vec<str> = match dbw_opt_str_arr(req, "tags")? { .Some(v) => v, .None => Vec.new() }
     let extra: Vec<deadbolt.LaField> = match dbw_parse_fields(req)? { .Some(v) => v, .None => Vec.new() }
@@ -237,7 +237,7 @@ priv fn dbw_find_overview(items: [deadbolt.LaOverview], id: str) -> Option<u64> 
     Option.None
 }
 
-priv fn dbw_dop_item_edit(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+priv fn dbw_dop_item_edit(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
     let id = dbw_req_str(req, "id")?
     let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
     let .Some(idx) = dbw_find_overview(items.view_of(), id) else { fail .NotFound }
@@ -269,7 +269,7 @@ priv fn dbw_dop_item_edit(dev: DbwDevice, req: std.json.Value) -> str needs { st
     dbw_ok_json("\"id\":${dbw_jstr(cur.id_hex)}")
 }
 
-priv fn dbw_dop_item_delete(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+priv fn dbw_dop_item_delete(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
     let id = dbw_req_str(req, "id")?
     try { deadbolt.la_delete_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
     dbw_ok_json("")
@@ -314,7 +314,7 @@ priv fn dbw_totp_uri_of(d: deadbolt.LaDetail) -> Option<str> {
     Option.None
 }
 
-priv fn dbw_dop_totp(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+priv fn dbw_dop_totp(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
     let id = dbw_req_str(req, "id")?
     let d = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
     let .Some(uri) = dbw_totp_uri_of(d) else { fail .NotFound }
@@ -347,7 +347,7 @@ priv fn dbw_dop_generate(req: std.json.Value) -> str needs { std.sys.Random } fa
     dbw_ok_json("\"value\":${dbw_jstr(pw)}")
 }
 
-priv fn dbw_dop_autofill(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+priv fn dbw_dop_autofill(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
     let url = dbw_req_str(req, "url")?
     let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
     let idx: Vec<u64> = Vec.new()

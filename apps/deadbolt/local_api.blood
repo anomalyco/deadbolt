@@ -186,14 +186,14 @@ pub fn la_use_vault(name: str) needs { std.sys.Env, std.sys.Fs } fails { CliErro
 }
 
 /// Zero-KDF probe of a vault's public bootstrap and verified epoch manifest chain.
-pub fn la_probe_vault(vault_dir: str) -> (Vec<LaDevice>, u64) needs { std.sys.Fs } fails { CliError } {
+pub fn la_probe_vault(vault_dir: str) -> (Vec<LaDevice>, u64) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let (_, boot, chain) = vo_load_bootstrap_public(vault_dir)?
     let latest = chain[chain.len() - 1u64]
     (la_map_devices(latest.members.view_of(), boot.device_id), latest.seq)
 }
 
 /// Unlocks a vault using its stored Argon2id parameters, password, and 64-hex secret key.
-pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSession needs { std.sys.Fs } fails { CliError } {
+pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSession needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     if password.len() == 0u64 { fail .Auth }
     let sh = vo_store_handle(vault_dir)?
     let sk: [u8; 32] = try { hx_decode_32(aks_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
@@ -217,7 +217,7 @@ pub fn la_wipe(mut sess: LaSession) {
 }
 
 /// Lists active item overviews without decrypting secret item details.
-pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fails { CliError } {
+pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
@@ -234,7 +234,7 @@ pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fa
 }
 
 /// Decrypts and merges one item's detail fields, wiping intermediate `ItemDetail` bytes.
-pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs } fails { CliError } {
+pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
@@ -266,7 +266,7 @@ pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs 
 /// Encrypts and appends a new item delta under the exclusive vault lock; returns `id_hex`.
 pub fn la_add_item(
     sess: LaSession, title: str, username: str, password: str, url: str, notes: str, template: str,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
@@ -318,7 +318,7 @@ pub fn la_add_item(
 /// Fails with `CliError.Exists` if the vault head `seq` differs from `expected_seq`.
 pub fn la_edit_item(
     sess: LaSession, id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -378,7 +378,7 @@ pub fn la_edit_item(
 }
 
 /// Appends an encrypted tombstone delta deleting `id_hex` under the exclusive vault lock.
-pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_delete_item(sess: LaSession, id_hex: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -459,7 +459,7 @@ priv fn la_reseal(
 /// Revoke by full member identity under the exclusive vault lock. A session
 /// opened before a rotation or a credential change must be unlocked again.
 pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
-    needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
     // Cover the entire transaction, including a failure releasing the lock
     // after a write. An empty key cannot be reused to seal a later bootstrap.
     errdefer {
@@ -589,7 +589,7 @@ priv fn la_wipe_imported(mut items: Vec<db_vault.ImportedItem>) {
     items.clear()
 }
 
-priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInput> needs { std.sys.Fs } fails { CliError } {
+priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInput> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
@@ -634,7 +634,7 @@ priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInpu
 priv fn la_add_imported_item(
     sh: db_store.StoreHandle, u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32],
     did: db_vault.DeviceId, it: db_vault.ImportedItem,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
     defer rnd.zeroize()
     let rv: [u8] = rnd.view_of()
@@ -680,7 +680,7 @@ priv fn la_add_imported_item(
 
 priv fn la_import_write(
     sess: LaSession, items: [db_vault.ImportedItem],
-) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     if items.len() == 0u64 { return () }
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
@@ -740,7 +740,7 @@ pub fn la_save_settings(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } f
 }
 
 /// Analyzes active items in `sess` for password health issues using a fresh random reuse salt.
-pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let items = la_collect_health_inputs(sess)?
     defer la_wipe_health_inputs(mut items)
     let salt: [u8; 32] = nc_rand_32()?
@@ -751,7 +751,7 @@ pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, s
 /// Imports CSV or 1PUX bytes into `sess` (unless `dry_run`), returning `(imported_or_would_import, skipped)`.
 pub fn la_import_csv(
     sess: LaSession, data: [u8], fmt: db_vault.ImportFormat, dry_run: bool,
-) -> (u64, u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> (u64, u64) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let res = try { db_vault.ic_import_bytes(data, fmt)? } catch { e => fail la_map_import_err(e) }
     defer la_wipe_imported(mut res.items)
     let count: u64 = res.items.len()

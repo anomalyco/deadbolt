@@ -3,7 +3,7 @@
 namespace deadbolt_ui
 
 test "duit_appearance_switch_recolors_mounted_and_locked_windows" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         duit_dst_section(mut t, .Settings)
@@ -26,70 +26,72 @@ test "duit_appearance_switch_recolors_mounted_and_locked_windows" {
 }
 
 test "duit_real_settings_reload_and_enforce_idle_and_clipboard" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let dir = "/settings"
-        let key = duit_init_fast_vault(dir, "test passphrase")?
-        let s = dui_load_state_from_vault(dir)
-        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
-        defer dui_wipe_session(mut s)
-        dui_exec_unlock(mut s, dir, "test passphrase", key)
-        assert !s.locked && s.settings == deadbolt.ss_default()
-        duit_dispatch(mut w, mut s, .SelectSection { section: .Settings })
-        duit_dispatch(mut w, mut s, .SetAppearance { light: true })
-        assert deadbolt.la_load_settings(dir).theme == deadbolt.SS_THEME_LIGHT
-        duit_dispatch(mut w, mut s, .SetAutoLock { mins: 15 })
-        duit_dispatch(mut w, mut s, .ToggleScreenLock)
-        duit_dispatch(mut w, mut s, .ToggleSleep)
-        duit_dispatch(mut w, mut s, .ToggleBlindNode)
-        duit_dispatch(mut w, mut s, .ToggleLanDiscovery)
-        duit_dispatch(mut w, mut s, .RelayChanged { change: duit_commit_change("wss://relay.example.org/sync") })
-        duit_dispatch(mut w, mut s, .SaveRelay)
-        let start: u64 = 1_000_000
-        for secs in [15u32, 30u32, 60u32, 300u32, 0u32] {
-            duit_dispatch(mut w, mut s, .SetClipboard { secs })
-            assert deadbolt.la_load_settings(dir).clear_clipboard_secs == secs
-            assert dui_queue_copy(mut s, "test copy", true)
-            duit_publish(mut s, start)
-            if secs == 0 {
-                assert s.clip_clear_at_ns == 0 && !dui_clip_expired(mut s, start + 9_000_000_000_000)
-            } else {
-                let until = start + secs.to_u64() * 1_000_000_000
-                assert s.clip_clear_at_ns == until && !dui_clip_expired(mut s, until - 1)
-                assert dui_clip_expired(mut s, until)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let dir = "/settings"
+            let key = duit_init_fast_vault(dir, "test passphrase")?
+            let s = dui_load_state_from_vault(dir)
+            let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
+            defer dui_wipe_session(mut s)
+            dui_exec_unlock(mut s, dir, "test passphrase", key)
+            assert !s.locked && s.settings == deadbolt.ss_default()
+            duit_dispatch(mut w, mut s, .SelectSection { section: .Settings })
+            duit_dispatch(mut w, mut s, .SetAppearance { light: true })
+            assert deadbolt.la_load_settings(dir).theme == deadbolt.SS_THEME_LIGHT
+            duit_dispatch(mut w, mut s, .SetAutoLock { mins: 15 })
+            duit_dispatch(mut w, mut s, .ToggleScreenLock)
+            duit_dispatch(mut w, mut s, .ToggleSleep)
+            duit_dispatch(mut w, mut s, .ToggleBlindNode)
+            duit_dispatch(mut w, mut s, .ToggleLanDiscovery)
+            duit_dispatch(mut w, mut s, .RelayChanged { change: duit_commit_change("wss://relay.example.org/sync") })
+            duit_dispatch(mut w, mut s, .SaveRelay)
+            let start: u64 = 1_000_000
+            for secs in [15u32, 30u32, 60u32, 300u32, 0u32] {
+                duit_dispatch(mut w, mut s, .SetClipboard { secs })
+                assert deadbolt.la_load_settings(dir).clear_clipboard_secs == secs
+                assert dui_queue_copy(mut s, "test copy", true)
+                duit_publish(mut s, start)
+                if secs == 0 {
+                    assert s.clip_clear_at_ns == 0 && !dui_clip_expired(mut s, start + 9_000_000_000_000)
+                } else {
+                    let until = start + secs.to_u64() * 1_000_000_000
+                    assert s.clip_clear_at_ns == until && !dui_clip_expired(mut s, until - 1)
+                    assert dui_clip_expired(mut s, until)
+                }
             }
+            let saved = deadbolt.ss_load(dir)?
+            assert saved == s.settings && !saved.lock_on_sleep && !saved.lock_on_screen_lock
+            assert saved.relay_url == "wss://relay.example.org/sync" && saved.blind_node_enabled && !saved.lan_discovery
+            assert saved.auto_lock_mins == 15 && saved.clear_clipboard_secs == 0
+            dui_record_activity(mut s, ui.engine.EV_KEY, start)
+            dui_record_activity(mut s, ui.engine.EV_MOVE, start + 30)
+            dui_record_activity(mut s, ui.engine.EV_TICK, start + 1000)
+            assert s.last_activity_ns == start + 30
+            assert !dui_idle_lock(mut s, start + 900_000_000_029)
+            assert dui_idle_lock(mut s, start + 900_000_000_030)
+            assert s.locked && s.session is .None && s.clear_clip && s.clip_tracked
+            let next = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut next)
+            assert next.is_light && next.locked && next.settings == saved
+            dui_exec_unlock(mut next, dir, "test passphrase", key)
+            assert !next.locked && next.is_light && next.settings == saved
+            duit_dispatch(mut w, mut next, .SetAutoLock { mins: 0 })
+            dui_record_activity(mut next, ui.engine.EV_TEXT, start)
+            assert !dui_idle_lock(mut next, start + 999_000_000_000_000)
+            duit_dispatch(mut w, mut next, .Lock)
+            assert next.locked && next.settings.auto_lock_mins == 0
         }
-        let saved = deadbolt.ss_load(dir)?
-        assert saved == s.settings && !saved.lock_on_sleep && !saved.lock_on_screen_lock
-        assert saved.relay_url == "wss://relay.example.org/sync" && saved.blind_node_enabled && !saved.lan_discovery
-        assert saved.auto_lock_mins == 15 && saved.clear_clipboard_secs == 0
-        dui_record_activity(mut s, ui.engine.EV_KEY, start)
-        dui_record_activity(mut s, ui.engine.EV_MOVE, start + 30)
-        dui_record_activity(mut s, ui.engine.EV_TICK, start + 1000)
-        assert s.last_activity_ns == start + 30
-        assert !dui_idle_lock(mut s, start + 900_000_000_029)
-        assert dui_idle_lock(mut s, start + 900_000_000_030)
-        assert s.locked && s.session is .None && s.clear_clip && s.clip_tracked
-        let next = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut next)
-        assert next.is_light && next.locked && next.settings == saved
-        dui_exec_unlock(mut next, dir, "test passphrase", key)
-        assert !next.locked && next.is_light && next.settings == saved
-        duit_dispatch(mut w, mut next, .SetAutoLock { mins: 0 })
-        dui_record_activity(mut next, ui.engine.EV_TEXT, start)
-        assert !dui_idle_lock(mut next, start + 999_000_000_000_000)
-        duit_dispatch(mut w, mut next, .Lock)
-        assert next.locked && next.settings.auto_lock_mins == 0
     }
 }
 
 test "duit_health_finding_clears_filter_and_selects_item_by_id" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         duit_key(mut t, 'k', true)
@@ -111,7 +113,7 @@ test "duit_health_finding_clears_filter_and_selects_item_by_id" {
 }
 
 test "duit_send_seals_one_field_and_tracks_copy" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         let detail = ui.key("root").child("shell").child("main").child("items_pane").child("detail_col")
@@ -147,69 +149,73 @@ test "duit_send_seals_one_field_and_tracks_copy" {
 }
 
 test "duit_welcome_and_demo_preview_1password_without_writing" {
-    provide {
-        std.sys.Fs = std.sys.MemFs, std.sys.Env.Test,
-        std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
-    } {
-        let export = r#"{"accounts":[{"vaults":[{"items":[{"overview":{"title":"Site"},"details":{"password":"demo-secret"}},{}]}]}]}"#
-        std.sys.Fs.write("/export.data", std.bytes.of_str(export))?
-        for welcome in [false, true] {
-            let s = if welcome { dui_empty_state() } else { duit_screen("empty") }
-            let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
-            duit_dispatch(mut w, mut s, .OpenModal { modal: .Import })
-            assert s.modal == .Import
-            duit_dispatch(mut w, mut s, .ImportPathChanged { change: duit_commit_change("/export.data") })
-            duit_dispatch(mut w, mut s, .PreviewImport)
-            assert s.incoming.preview == "Detected 1Password 1PUX: 1 item (1 skipped)"
-            assert !dui_can_import(s)
-            duit_dispatch(mut w, mut s, .ConfirmImport)
-            assert s.modal == .Import && s.items.is_empty() && s.pending_ops.is_empty()
-            duit_dispatch(mut w, mut s, .Escape)
-            assert s.incoming.path.value == "" && s.modal == .None
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs, std.sys.Env.Test,
+            std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
+        } {
+            let export = r#"{"accounts":[{"vaults":[{"items":[{"overview":{"title":"Site"},"details":{"password":"demo-secret"}},{}]}]}]}"#
+            std.sys.Fs.write("/export.data", std.bytes.of_str(export))?
+            for welcome in [false, true] {
+                let s = if welcome { dui_empty_state() } else { duit_screen("empty") }
+                let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
+                duit_dispatch(mut w, mut s, .OpenModal { modal: .Import })
+                assert s.modal == .Import
+                duit_dispatch(mut w, mut s, .ImportPathChanged { change: duit_commit_change("/export.data") })
+                duit_dispatch(mut w, mut s, .PreviewImport)
+                assert s.incoming.preview == "Detected 1Password 1PUX: 1 item (1 skipped)"
+                assert !dui_can_import(s)
+                duit_dispatch(mut w, mut s, .ConfirmImport)
+                assert s.modal == .Import && s.items.is_empty() && s.pending_ops.is_empty()
+                duit_dispatch(mut w, mut s, .Escape)
+                assert s.incoming.path.value == "" && s.modal == .None
+            }
         }
     }
 }
 
 test "duit_real_csv_rechecks_preview_then_commits_and_refreshes_health" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let dir = "/import"
-        let key = duit_init_fast_vault(dir, "test passphrase")?
-        let app = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut app)
-        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
-        dui_exec_unlock(mut app, dir, "test passphrase", key)
-        std.sys.Fs.write("/data.csv", b"Title,Website,Username,Password,NotesPlain\nSite,https://example.org,sam,test,note\n")?
-        duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
-        duit_dispatch(mut w, mut app, .OpenModal { modal: .Import })
-        duit_dispatch(mut w, mut app, .ImportPathChanged { change: duit_commit_change("/data.csv") })
-        duit_dispatch(mut w, mut app, .ConfirmImport)
-        assert app.items.len() == 0 && app.modal == .Import
-        duit_dispatch(mut w, mut app, .PreviewImport)
-        assert app.incoming.preview == "Detected 1Password CSV: 1 item (0 skipped)"
-        assert app.session is .Some(sess) && deadbolt.la_list_items(sess)?.len() == 0
-        std.sys.Fs.write("/data.csv", b"name,url,username,password\nNew,https://example.org,sam,123456\n")?
-        duit_dispatch(mut w, mut app, .ConfirmImport)
-        assert app.modal_error.contains("changed") && !dui_can_import(app)
-        duit_dispatch(mut w, mut app, .PreviewImport)
-        assert app.incoming.preview == "Detected Chrome CSV: 1 item (0 skipped)"
-        duit_dispatch(mut w, mut app, .ConfirmImport)
-        assert app.modal == .None && app.section == .Items && app.items.len() == 1
-        assert app.detail is .Some(d) && d.title == "New" && d.fields[1].is_secret && !d.fields[1].revealed
-        duit_dispatch(mut w, mut app, .SelectSection { section: .Health })
-        assert app.health is .Some(h) && h.total_items == 1 && h.score < 100 && h.common_count == 1 && h.missing_2fa_count == 1
-        duit_dispatch(mut w, mut app, .SelectFinding { idx: 0 })
-        assert app.section == .Items && app.detail is .Some(found) && found.title == "New"
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let dir = "/import"
+            let key = duit_init_fast_vault(dir, "test passphrase")?
+            let app = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut app)
+            let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
+            dui_exec_unlock(mut app, dir, "test passphrase", key)
+            std.sys.Fs.write("/data.csv", b"Title,Website,Username,Password,NotesPlain\nSite,https://example.org,sam,test,note\n")?
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .Import })
+            duit_dispatch(mut w, mut app, .ImportPathChanged { change: duit_commit_change("/data.csv") })
+            duit_dispatch(mut w, mut app, .ConfirmImport)
+            assert app.items.len() == 0 && app.modal == .Import
+            duit_dispatch(mut w, mut app, .PreviewImport)
+            assert app.incoming.preview == "Detected 1Password CSV: 1 item (0 skipped)"
+            assert app.session is .Some(sess) && deadbolt.la_list_items(sess)?.len() == 0
+            std.sys.Fs.write("/data.csv", b"name,url,username,password\nNew,https://example.org,sam,123456\n")?
+            duit_dispatch(mut w, mut app, .ConfirmImport)
+            assert app.modal_error.contains("changed") && !dui_can_import(app)
+            duit_dispatch(mut w, mut app, .PreviewImport)
+            assert app.incoming.preview == "Detected Chrome CSV: 1 item (0 skipped)"
+            duit_dispatch(mut w, mut app, .ConfirmImport)
+            assert app.modal == .None && app.section == .Items && app.items.len() == 1
+            assert app.detail is .Some(d) && d.title == "New" && d.fields[1].is_secret && !d.fields[1].revealed
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Health })
+            assert app.health is .Some(h) && h.total_items == 1 && h.score < 100 && h.common_count == 1 && h.missing_2fa_count == 1
+            duit_dispatch(mut w, mut app, .SelectFinding { idx: 0 })
+            assert app.section == .Items && app.detail is .Some(found) && found.title == "New"
+        }
     }
 }
 
 test "duit_import_launchers_focus_path_and_leave_preview_on_dismiss" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         for entry in ["welcome", "empty", "settings"] {
             let t = DuitSim {
                 w: ui.Scene.open<Msg>(2048, 820.0, 540.0),
@@ -246,7 +252,7 @@ test "duit_import_launchers_focus_path_and_leave_preview_on_dismiss" {
 }
 
 test "duit_settings_choices_stay_visible_and_idle_deadline_wakes_the_window" {
-    provide { ui.WindowHost, std.sys.Clock.Test } {
+    provide { crypto.Unaudited, ui.WindowHost, std.sys.Clock.Test } {
         let t = duit_dst_start()
         duit_dst_resize(mut t, 1)
         duit_dst_unlock(mut t)

@@ -17,7 +17,7 @@ priv fn str_test_pack(gen: u64) -> PackFile {
     }
 }
 
-priv fn str_signed_head(seq: u64, seed: [u8; 32]) -> LocalHead fails { StoreError } {
+priv fn str_signed_head(seq: u64, seed: [u8; 32]) -> LocalHead needs { crypto.Crypto } fails { StoreError } {
     let head: LocalHead = LocalHead {
         version: STORE_VERSION,
         vault_id: db_vault.VaultId { bytes: [0x01; 32] },
@@ -402,7 +402,7 @@ test "str_wal_append_read_truncate_and_reappend" {
 }
 
 test "str_packs_heads_write_once_and_gen_mismatch" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { crypto.Unaudited, std.sys.Fs = std.sys.MemFs } {
         let sh: StoreHandle = store_init("/p")?
         store_write_pack(sh, str_test_pack(3u64))?
         let read: PackFile = store_read_pack(sh, 3u64)?
@@ -438,7 +438,7 @@ test "str_packs_heads_write_once_and_gen_mismatch" {
 }
 
 test "str_load_latest_head_leading_zero_and_checked" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { crypto.Unaudited, std.sys.Fs = std.sys.MemFs } {
         let sh: StoreHandle = store_init("/h")?
         let seed_a: [u8; 32] = [0x11; 32]
         let seed_b: [u8; 32] = [0x22; 32]
@@ -486,7 +486,7 @@ test "str_load_latest_head_leading_zero_and_checked" {
 }
 
 test "str_eio_head_stale_tmp_interrupted_write_and_symlink" {
-    provide { str_RecProbeLive } {
+    provide { crypto.Unaudited, str_RecProbeLive } {
         provide { std.sys.Fs = std.sys.MemFs } {
             provide { std.sys.Fs = str_RecFs } {
                 let sh: StoreHandle = store_init("/f")?
@@ -548,7 +548,7 @@ test "str_eio_head_stale_tmp_interrupted_write_and_symlink" {
 }
 
 test "str_recorded_sync_ordering" {
-    provide { str_RecProbeLive } {
+    provide { crypto.Unaudited, str_RecProbeLive } {
         provide { std.sys.Fs = std.sys.MemFs } {
             provide { std.sys.Fs = str_RecFs } {
                 let sh: StoreHandle = store_init("/rec")?

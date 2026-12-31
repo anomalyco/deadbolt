@@ -266,7 +266,7 @@ priv fn dms_pop_due(mut fab: DmsFabric, now_ms: u64) -> Option<DmsPacket> {
     Option.Some { value: move picked }
 }
 
-priv fn dms_mesh_pair(seed: u64) -> (MeshSession, MeshSession) fails { MeshError } {
+priv fn dms_mesh_pair(seed: u64) -> (MeshSession, MeshSession) needs { crypto.Crypto } fails { MeshError } {
     let b: u8 = (seed & 0xffu64).to_u8()
     let i_sk = dms_a32(b ^ 0x11u8)
     let i_ek = dms_a32(b ^ 0x12u8)
@@ -357,146 +357,148 @@ priv fn dms_promote_direct(mut ps: PathSelector, peer_ep: Endpoint, tx_tag: u8, 
 }
 
 test "dms_sim_fabric_20_seeds_loss_reorder_failover" {
-    let total_dropped: u64 = 0u64
-    let total_replays_rejected: u64 = 0u64
-    let aad: [u8] = b"deadbolt.v1.dst-aad"
-    let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
-    let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
+    provide { crypto.Unaudited } {
+        let total_dropped: u64 = 0u64
+        let total_replays_rejected: u64 = 0u64
+        let aad: [u8] = b"deadbolt.v1.dst-aad"
+        let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
+        let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
 
-    for seed: u64 in 1..21u64 {
-        let rng = dms_rng((seed * 2654435761u64) ^ 0x9e37_79b9_7f4a_7c15u64)
-        let (sa, sb) = dms_mesh_pair(seed)?
-        defer msess_wipe(mut sa)
-        defer msess_wipe(mut sb)
+        for seed: u64 in 1..21u64 {
+            let rng = dms_rng((seed * 2654435761u64) ^ 0x9e37_79b9_7f4a_7c15u64)
+            let (sa, sb) = dms_mesh_pair(seed)?
+            defer msess_wipe(mut sa)
+            defer msess_wipe(mut sb)
 
-        let drop_pct: u64 = 8u64 + dms_u64(mut rng, 9u64)
-        let dup_pct: u64 = 12u64 + dms_u64(mut rng, 9u64)
-        let jitter_ms: u64 = 20u64 + dms_u64(mut rng, 60u64)
-        let fab = dms_fabric_new(seed * 131u64 + 7u64, drop_pct, dup_pct, jitter_ms)
+            let drop_pct: u64 = 8u64 + dms_u64(mut rng, 9u64)
+            let dup_pct: u64 = 12u64 + dms_u64(mut rng, 9u64)
+            let jitter_ms: u64 = 20u64 + dms_u64(mut rng, 60u64)
+            let fab = dms_fabric_new(seed * 131u64 + 7u64, drop_pct, dup_pct, jitter_ms)
 
-        let blob_len: u64 = 4096u64 + dms_u64(mut rng, 4097u64)
-        let chunk_sz: u64 = 512u64
-        let blob = dms_bytes(mut rng, blob_len)
-        let hash_bytes = try { db_crypto.blake3_hash(blob.view_of())? } catch { _ => fail MeshError.Crypto }
-        let hash = db_vault.BlobHash { bytes: hash_bytes }
-        let sender = cws_new(hash, blob_len, chunk_sz)?
-        let receiver = cwr_new(hash, blob_len, chunk_sz)?
+            let blob_len: u64 = 4096u64 + dms_u64(mut rng, 4097u64)
+            let chunk_sz: u64 = 512u64
+            let blob = dms_bytes(mut rng, blob_len)
+            let hash_bytes = try { db_crypto.blake3_hash(blob.view_of())? } catch { _ => fail MeshError.Crypto }
+            let hash = db_vault.BlobHash { bytes: hash_bytes }
+            let sender = cws_new(hash, blob_len, chunk_sz)?
+            let receiver = cwr_new(hash, blob_len, chunk_sz)?
 
-        let seen_b_d: Vec<u64> = []
-        let seen_b_r: Vec<u64> = []
-        let seen_a_d: Vec<u64> = []
-        let seen_a_r: Vec<u64> = []
-        let saw_direct: u64 = 0u64
-        let saw_relay: u64 = 0u64
-        let phase: u8 = 0u8 // 0=relay, 1=direct, 2=relay-failover, 3=direct-recovery
-        let now_ms: u64 = 0u64
-        let last_replay: Vec<u8> = []
-        let last_replay_path: PathKind = PathKind.Relay
+            let seen_b_d: Vec<u64> = []
+            let seen_b_r: Vec<u64> = []
+            let seen_a_d: Vec<u64> = []
+            let seen_a_r: Vec<u64> = []
+            let saw_direct: u64 = 0u64
+            let saw_relay: u64 = 0u64
+            let phase: u8 = 0u8 // 0=relay, 1=direct, 2=relay-failover, 3=direct-recovery
+            let now_ms: u64 = 0u64
+            let last_replay: Vec<u8> = []
+            let last_replay_path: PathKind = PathKind.Relay
 
-        for tick: u64 in 0..4000u64 {
-            if phase == 0u8 && (sender.acked_count >= 2u64 || tick >= 15u64) {
-                dms_promote_direct(mut sa.selector, ep_b, 0x10u8 + seed.to_u8(), now_ms)
-                dms_promote_direct(mut sb.selector, ep_a, 0x40u8 + seed.to_u8(), now_ms)
-                phase = 1u8
-            } else if phase == 1u8 && (sender.acked_count >= sender.num_chunks / 2u64 || tick >= 60u64) {
-                // Send one late direct packet, then cut direct path and fail over to Relay.
-                let (_, late) = msess_send(mut sa, aad, b"\x00late")?
-                dms_enqueue_raw(mut fab, now_ms + 3200u64, DMS_NODE_B, PathKind.Direct, late.view_of())
-                fab.direct_cut = true
-                now_ms += 4u64 * MESH_PING_INTERVAL_MS
-                assert ps_on_tick(mut sa.selector, now_ms) == PathKind.Relay
-                assert ps_on_tick(mut sb.selector, now_ms) == PathKind.Relay
-                phase = 2u8
-            } else if phase == 2u8 && sender.acked_count >= (sender.num_chunks * 3u64) / 4u64 {
-                fab.direct_cut = false
-                dms_promote_direct(mut sa.selector, ep_b, 0x80u8 + seed.to_u8(), now_ms)
-                dms_promote_direct(mut sb.selector, ep_a, 0xb0u8 + seed.to_u8(), now_ms)
-                phase = 3u8
-            }
+            for tick: u64 in 0..4000u64 {
+                if phase == 0u8 && (sender.acked_count >= 2u64 || tick >= 15u64) {
+                    dms_promote_direct(mut sa.selector, ep_b, 0x10u8 + seed.to_u8(), now_ms)
+                    dms_promote_direct(mut sb.selector, ep_a, 0x40u8 + seed.to_u8(), now_ms)
+                    phase = 1u8
+                } else if phase == 1u8 && (sender.acked_count >= sender.num_chunks / 2u64 || tick >= 60u64) {
+                    // Send one late direct packet, then cut direct path and fail over to Relay.
+                    let (_, late) = msess_send(mut sa, aad, b"\x00late")?
+                    dms_enqueue_raw(mut fab, now_ms + 3200u64, DMS_NODE_B, PathKind.Direct, late.view_of())
+                    fab.direct_cut = true
+                    now_ms += 4u64 * MESH_PING_INTERVAL_MS
+                    assert ps_on_tick(mut sa.selector, now_ms) == PathKind.Relay
+                    assert ps_on_tick(mut sb.selector, now_ms) == PathKind.Relay
+                    phase = 2u8
+                } else if phase == 2u8 && sender.acked_count >= (sender.num_chunks * 3u64) / 4u64 {
+                    fab.direct_cut = false
+                    dms_promote_direct(mut sa.selector, ep_b, 0x80u8 + seed.to_u8(), now_ms)
+                    dms_promote_direct(mut sb.selector, ep_a, 0xb0u8 + seed.to_u8(), now_ms)
+                    phase = 3u8
+                }
 
-            let to_send = cws_next_to_send(mut sender, now_ms)
-            for i: u64 in 0..to_send.len() {
-                let plain = dms_pack_data(to_send[i], blob.view_of(), chunk_sz)
-                let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
-                if path == PathKind.Direct { saw_direct += 1u64 } else { saw_relay += 1u64 }
-                dms_send(mut fab, now_ms, DMS_NODE_B, path, pkt.view_of())
-            }
+                let to_send = cws_next_to_send(mut sender, now_ms)
+                for i: u64 in 0..to_send.len() {
+                    let plain = dms_pack_data(to_send[i], blob.view_of(), chunk_sz)
+                    let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
+                    if path == PathKind.Direct { saw_direct += 1u64 } else { saw_relay += 1u64 }
+                    dms_send(mut fab, now_ms, DMS_NODE_B, path, pkt.view_of())
+                }
 
-            // Periodically inject an explicit replay + bit-flipped packet and a high-nonce probe.
-            if tick % 25u64 == 10u64 && last_replay.len() >= 9u64 {
-                let rep_ok: bool = (try { let _ = msess_recv(mut sb, last_replay_path, aad, last_replay.view_of())?; true }) is Result.Ok
-                assert !rep_ok
-                total_replays_rejected += 1u64
-                let bad = dms_copy(last_replay.view_of())
-                bad[bad.len() - 1u64] = bad[bad.len() - 1u64] ^ 0x01u8
-                let bad_ok: bool = (try { let _ = msess_recv(mut sb, last_replay_path, aad, bad.view_of())?; true }) is Result.Ok
-                assert !bad_ok
-            }
-            if tick == 20u64 {
-                let probe: [u8; 25] = [0u8; 25]
-                probe[0u64] = db_crypto.NOISE_PATH_RELAY
-                std.bytes.store_u64_le_slice(mut probe, 1u64, 0xffff_ffff_ffff_ffffu64)
-                let _ = try { let _ = msess_recv(mut sb, PathKind.Relay, aad, probe)?; true }
-            }
+                // Periodically inject an explicit replay + bit-flipped packet and a high-nonce probe.
+                if tick % 25u64 == 10u64 && last_replay.len() >= 9u64 {
+                    let rep_ok: bool = (try { let _ = msess_recv(mut sb, last_replay_path, aad, last_replay.view_of())?; true }) is Result.Ok
+                    assert !rep_ok
+                    total_replays_rejected += 1u64
+                    let bad = dms_copy(last_replay.view_of())
+                    bad[bad.len() - 1u64] = bad[bad.len() - 1u64] ^ 0x01u8
+                    let bad_ok: bool = (try { let _ = msess_recv(mut sb, last_replay_path, aad, bad.view_of())?; true }) is Result.Ok
+                    assert !bad_ok
+                }
+                if tick == 20u64 {
+                    let probe: [u8; 25] = [0u8; 25]
+                    probe[0u64] = db_crypto.NOISE_PATH_RELAY
+                    std.bytes.store_u64_le_slice(mut probe, 1u64, 0xffff_ffff_ffff_ffffu64)
+                    let _ = try { let _ = msess_recv(mut sb, PathKind.Relay, aad, probe)?; true }
+                }
 
-            loop {
-                let Option.Some { value: pkt } = dms_pop_due(mut fab, now_ms) else { break }
-                if pkt.to_node == DMS_NODE_B {
-                    let dec: Option<Vec<u8>> = try {
-                        Option.Some { value: msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())? }
-                    } catch {
-                        err => if err == MeshError.Crypto { Option.None } else { fail err }
-                    }
-                    let Option.Some { value: pt } = dec else {
-                        total_replays_rejected += 1u64
-                        continue
-                    }
-                    dms_record_unique_nonce(pkt.payload.view_of(), mut seen_b_d, mut seen_b_r)
-                    last_replay = dms_copy(pkt.payload.view_of())
-                    last_replay_path = pkt.path
-                    if pt.len() >= 5u64 && pt[0u64] == 1u8 {
-                        let idx: u64 = dms_read_idx(pt.view_of())
-                        let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
-                        let ack_plain = dms_pack_ack(idx)
-                        let (apath, apkt) = msess_send(mut sb, aad, ack_plain)?
-                        dms_send(mut fab, now_ms, DMS_NODE_A, apath, apkt.view_of())
-                    }
-                } else {
-                    let dec: Option<Vec<u8>> = try {
-                        Option.Some { value: msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())? }
-                    } catch {
-                        err => if err == MeshError.Crypto { Option.None } else { fail err }
-                    }
-                    let Option.Some { value: pt } = dec else {
-                        total_replays_rejected += 1u64
-                        continue
-                    }
-                    dms_record_unique_nonce(pkt.payload.view_of(), mut seen_a_d, mut seen_a_r)
-                    if pt.len() == 5u64 && pt[0u64] == 2u8 {
-                        let idx: u64 = dms_read_idx(pt.view_of())
-                        cws_on_ack(mut sender, idx)
+                loop {
+                    let Option.Some { value: pkt } = dms_pop_due(mut fab, now_ms) else { break }
+                    if pkt.to_node == DMS_NODE_B {
+                        let dec: Option<Vec<u8>> = try {
+                            Option.Some { value: msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())? }
+                        } catch {
+                            err => if err == MeshError.Crypto { Option.None } else { fail err }
+                        }
+                        let Option.Some { value: pt } = dec else {
+                            total_replays_rejected += 1u64
+                            continue
+                        }
+                        dms_record_unique_nonce(pkt.payload.view_of(), mut seen_b_d, mut seen_b_r)
+                        last_replay = dms_copy(pkt.payload.view_of())
+                        last_replay_path = pkt.path
+                        if pt.len() >= 5u64 && pt[0u64] == 1u8 {
+                            let idx: u64 = dms_read_idx(pt.view_of())
+                            let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
+                            let ack_plain = dms_pack_ack(idx)
+                            let (apath, apkt) = msess_send(mut sb, aad, ack_plain)?
+                            dms_send(mut fab, now_ms, DMS_NODE_A, apath, apkt.view_of())
+                        }
+                    } else {
+                        let dec: Option<Vec<u8>> = try {
+                            Option.Some { value: msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())? }
+                        } catch {
+                            err => if err == MeshError.Crypto { Option.None } else { fail err }
+                        }
+                        let Option.Some { value: pt } = dec else {
+                            total_replays_rejected += 1u64
+                            continue
+                        }
+                        dms_record_unique_nonce(pkt.payload.view_of(), mut seen_a_d, mut seen_a_r)
+                        if pt.len() == 5u64 && pt[0u64] == 2u8 {
+                            let idx: u64 = dms_read_idx(pt.view_of())
+                            cws_on_ack(mut sender, idx)
+                        }
                     }
                 }
+
+                if cws_is_done(sender) && phase >= 2u8 {
+                    break
+                }
+                // Refresh keepalive periodically when on Direct (not cut) so jitter doesn't cause idle drop.
+                if (phase == 1u8 || phase == 3u8) && tick % 40u64 == 0u64 && !fab.direct_cut {
+                    dms_promote_direct(mut sa.selector, ep_b, ((tick / 40u64) & 0xffu64).to_u8(), now_ms)
+                    dms_promote_direct(mut sb.selector, ep_a, ((tick / 40u64 + 128u64) & 0xffu64).to_u8(), now_ms)
+                }
+                now_ms += 20u64
             }
 
-            if cws_is_done(sender) && phase >= 2u8 {
-                break
-            }
-            // Refresh keepalive periodically when on Direct (not cut) so jitter doesn't cause idle drop.
-            if (phase == 1u8 || phase == 3u8) && tick % 40u64 == 0u64 && !fab.direct_cut {
-                dms_promote_direct(mut sa.selector, ep_b, ((tick / 40u64) & 0xffu64).to_u8(), now_ms)
-                dms_promote_direct(mut sb.selector, ep_a, ((tick / 40u64 + 128u64) & 0xffu64).to_u8(), now_ms)
-            }
-            now_ms += 20u64
+            assert cws_is_done(sender)
+            assert saw_direct > 0u64 && saw_relay > 0u64
+            let assembled = cwr_finish(move receiver)?
+            assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
+            total_dropped += fab.dropped
         }
-
-        assert cws_is_done(sender)
-        assert saw_direct > 0u64 && saw_relay > 0u64
-        let assembled = cwr_finish(move receiver)?
-        assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
-        total_dropped += fab.dropped
+        assert total_dropped > 0u64 && total_replays_rejected > 0u64
     }
-    assert total_dropped > 0u64 && total_replays_rejected > 0u64
 }
 
 test "dms_unsent_ack_does_not_inflate_cwnd" {

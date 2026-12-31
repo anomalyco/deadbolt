@@ -396,7 +396,7 @@ priv fn rp_replay_internal(
     u: UnlockedVault,
     head: db_store.LocalHead,
     include_full: bool,
-) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+) -> rp_Replay needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let boot = u.bootstrap
     let epoch_chain: [db_vault.EpochManifest] = u.epoch_chain.view_of()
     let epoch_ids: [db_vault.EpochId] = u.epoch_ids.view_of()
@@ -534,7 +534,7 @@ pub fn rp_replay_overviews(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     head: db_store.LocalHead,
-) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+) -> rp_Replay needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     rp_replay_internal(sh, u, head, false)?
 }
 
@@ -543,7 +543,7 @@ pub fn rp_replay_full(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     head: db_store.LocalHead,
-) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+) -> rp_Replay needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     rp_replay_internal(sh, u, head, true)?
 }
 
@@ -663,7 +663,7 @@ pub fn rp_append_delta(
     prev_hash: Option<db_vault.BlobHash>,
     kind: db_vault.DeltaKind,
     move payload: Vec<u8>,
-) needs { std.sys.Fs } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     la_check_current_bootstrap(sh, boot)?
     if head.seq == std.u64.MAX { fail .Corrupt }
     let parents: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }

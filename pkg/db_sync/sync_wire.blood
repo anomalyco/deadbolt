@@ -115,7 +115,7 @@ pub fn sync_derive_route_id(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> [u
 /// `ed25519_public`. Using a route-derived key instead of `DeviceRecord.ed_pk` preserves
 /// roster privacy (P8). Revoking one device's write access rotates `e -> e+1`, minting a
 /// new `write_pk(e+1)` and abandoning `route_id(e)`. Callers must wipe `sk_seed`.
-pub fn sync_derive_write_keypair(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> ([u8; 32], [u8; 32]) fails { SyncError } {
+pub fn sync_derive_write_keypair(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> ([u8; 32], [u8; 32]) needs { crypto.Crypto } fails { SyncError } {
     let sk_seed = sw_derive64(SYNC_WRITE_DOMAIN, k_epoch, vault_id.bytes)?
     let pk = db_crypto.ed25519_public(sk_seed)
     (sk_seed, pk)
@@ -154,7 +154,7 @@ pub fn sync_derive_handoff_psk(k_prev_epoch: [u8; 32]) -> [u8; 32] fails { SyncE
 /// `blake3_derive_key("deadbolt.v1.sync-admin-pin-ed25519", K_admin || epoch_id)` and
 /// `ed25519_public`. Guards `Manifest` and `Recovery` pin slots against non-admin writers.
 /// Callers must wipe `sk_seed`.
-pub fn sync_derive_admin_pin_keypair(k_admin: [u8; 32], epoch_id: db_vault.EpochId) -> ([u8; 32], [u8; 32]) fails { SyncError } {
+pub fn sync_derive_admin_pin_keypair(k_admin: [u8; 32], epoch_id: db_vault.EpochId) -> ([u8; 32], [u8; 32]) needs { crypto.Crypto } fails { SyncError } {
     let sk_seed = sw_derive64(SYNC_ADMIN_PIN_DOMAIN, k_admin, epoch_id.bytes)?
     let pk = db_crypto.ed25519_public(sk_seed)
     (sk_seed, pk)
@@ -211,7 +211,7 @@ pub fn sync_sign_write(
     extra_u64: u64,
     total_len: u64,
     data_hash: [u8; 32],
-) -> [u8; 64] {
+) -> [u8; 64] needs { crypto.Crypto } {
     let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64, total_len, data_hash)
     db_crypto.ed25519_sign(sk_seed, msg.view_of())
 }
@@ -228,7 +228,7 @@ pub fn sync_verify_write(
     total_len: u64,
     data_hash: [u8; 32],
     sig: [u8; 64],
-) -> bool {
+) -> bool needs { crypto.Crypto } {
     let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64, total_len, data_hash)
     db_crypto.ed25519_verify(pk, msg.view_of(), sig)
 }

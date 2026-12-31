@@ -3,6 +3,8 @@ namespace deadbolt_cli
 
 pub fn main() -> u8 {
     provide {
+        crypto.awslc.Sys,
+        crypto.awslc.Live,
         std.sys.SystemStdio,
         std.sys.SystemEnv,
         std.sys.SystemFs,

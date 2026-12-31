@@ -246,104 +246,106 @@ test "dvf_template_item_envelope_decoders_fuzz_500" {
 }
 
 test "dvf_epoch_manifest_verify_and_unwrap_fuzz_500" {
-    // `EpochManifest` has no standalone binary decoder; fuzz `epoch_verify`,
-    // `epoch_verify_genesis`, `epoch_unwrap_key_x25519`, and `epoch_unwrap_key_verified`.
-    let rng = dvf_rng(0xd0f2_0002u64)
-    let rec_seed = dvf_arr32(0x11u8)
-    let rec_pk = db_crypto.ed25519_public(rec_seed)
-    let g_nonce = dvf_arr32(0x22u8)
-    let vid = vault_id_from_recovery(rec_pk, g_nonce)?
-    let kem_kp = try { db_crypto.hpke_derive_keypair(dvf_arr32(0x33u8))? } catch { err => fail VaultError.Crypto { err: err } }
-    defer db_crypto.wipe_bytes(mut kem_kp.sk)
-    let noise_pk = dvf_arr32(0x44u8)
-    let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec_pk, kem_kp.pk, noise_pk)?
-    let k_epoch = dvf_arr32(0x55u8)
-    let k_cmt = epoch_key_commitment(k_epoch)?
-    let member = DeviceRecord {
-        device_id: did,
-        role: MemberRole.RecoveryRoot,
-        ed_pk: rec_pk,
-        kem_lr_pk: kem_kp.pk,
-        noise_pk: noise_pk,
-        active: true,
-    }
-    let m0 = EpochManifest {
-        version: VAULT_VERSION,
-        vault_id: vid,
-        genesis_nonce: g_nonce,
-        seq: 0u64,
-        parents: [],
-        members: [member.clone()],
-        key_cmt: k_cmt,
-        wrapped_keys: [],
-        signer: did,
-        sig: [0u8; 64],
-    }
-    let eid = epoch_id(m0)?
-    let wrapped = epoch_wrap_key_x25519(vid, eid, did, 0u64, kem_kp.pk, k_epoch, dvf_arr32(0x66u8))?
-    m0.wrapped_keys = [wrapped]
-    epoch_sign(mut m0, rec_seed)?
-    epoch_verify_genesis(m0, rec_pk)?
-    let got_k = epoch_unwrap_key_verified(m0, m0.wrapped_keys[0u64], kem_kp.sk)?
-    assert db_crypto.ct_eq(got_k, k_epoch)
-
-    let bad_ok: u64 = 0u64
-    let base_enc = dvf_copy(m0.wrapped_keys[0u64].enc.view_of())
-    let base_ct = dvf_copy(m0.wrapped_keys[0u64].ct.view_of())
-    for i: u64 in 0..500u64 {
-        let mut_m = EpochManifest {
-            version: m0.version,
-            vault_id: m0.vault_id,
-            genesis_nonce: m0.genesis_nonce,
-            seq: m0.seq,
+    provide { crypto.Unaudited } {
+        // `EpochManifest` has no standalone binary decoder; fuzz `epoch_verify`,
+        // `epoch_verify_genesis`, `epoch_unwrap_key_x25519`, and `epoch_unwrap_key_verified`.
+        let rng = dvf_rng(0xd0f2_0002u64)
+        let rec_seed = dvf_arr32(0x11u8)
+        let rec_pk = db_crypto.ed25519_public(rec_seed)
+        let g_nonce = dvf_arr32(0x22u8)
+        let vid = vault_id_from_recovery(rec_pk, g_nonce)?
+        let kem_kp = try { db_crypto.hpke_derive_keypair(dvf_arr32(0x33u8))? } catch { err => fail VaultError.Crypto { err: err } }
+        defer db_crypto.wipe_bytes(mut kem_kp.sk)
+        let noise_pk = dvf_arr32(0x44u8)
+        let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec_pk, kem_kp.pk, noise_pk)?
+        let k_epoch = dvf_arr32(0x55u8)
+        let k_cmt = epoch_key_commitment(k_epoch)?
+        let member = DeviceRecord {
+            device_id: did,
+            role: MemberRole.RecoveryRoot,
+            ed_pk: rec_pk,
+            kem_lr_pk: kem_kp.pk,
+            noise_pk: noise_pk,
+            active: true,
+        }
+        let m0 = EpochManifest {
+            version: VAULT_VERSION,
+            vault_id: vid,
+            genesis_nonce: g_nonce,
+            seq: 0u64,
             parents: [],
             members: [member.clone()],
-            key_cmt: m0.key_cmt,
-            wrapped_keys: [WrappedEpochKey {
-                device_id: did,
-                prekey_id: 0u64,
-                kem_id: KEM_ID_X25519,
-                enc: dvf_copy(base_enc.view_of()),
-                ct: dvf_copy(base_ct.view_of()),
-            }],
-            signer: m0.signer,
-            sig: m0.sig,
+            key_cmt: k_cmt,
+            wrapped_keys: [],
+            signer: did,
+            sig: [0u8; 64],
         }
-        let kind: u64 = i % 6u64
-        if kind == 0u64 {
-            let p: u64 = dvf_u64(mut rng, 64u64)
-            mut_m.sig[p] = mut_m.sig[p] ^ 0x01u8
-        } else if kind == 1u64 {
-            mut_m.version = (1u64 + dvf_u64(mut rng, 255u64)).to_u8()
-            if mut_m.version == VAULT_VERSION { mut_m.version = 2u8 }
-        } else if kind == 2u64 {
-            mut_m.seq = 1u64 + dvf_u64(mut rng, 1000u64)
-        } else if kind == 3u64 {
-            let p: u64 = dvf_u64(mut rng, 32u64)
-            mut_m.key_cmt[p] = mut_m.key_cmt[p] ^ 0x80u8
-        } else if kind == 4u64 {
-            let p: u64 = dvf_u64(mut rng, 32u64)
-            mut_m.vault_id.bytes[p] = mut_m.vault_id.bytes[p] ^ 0x40u8
-        } else {
-            mut_m.parents.push(eid)
-        }
-        let vg: bool = (try { epoch_verify_genesis(mut_m, rec_pk)?; true }) is Result.Ok
-        if vg { bad_ok += 1u64 }
-        let vv: bool = (try { epoch_verify(mut_m)?; true }) is Result.Ok
-        if vv { bad_ok += 1u64 }
+        let eid = epoch_id(m0)?
+        let wrapped = epoch_wrap_key_x25519(vid, eid, did, 0u64, kem_kp.pk, k_epoch, dvf_arr32(0x66u8))?
+        m0.wrapped_keys = [wrapped]
+        epoch_sign(mut m0, rec_seed)?
+        epoch_verify_genesis(m0, rec_pk)?
+        let got_k = epoch_unwrap_key_verified(m0, m0.wrapped_keys[0u64], kem_kp.sk)?
+        assert db_crypto.ct_eq(got_k, k_epoch)
 
-        let bad_w = WrappedEpochKey {
-            device_id: did,
-            prekey_id: if i % 7u64 == 0u64 { 1u64 + dvf_u64(mut rng, 100u64) } else { 0u64 },
-            kem_id: if i % 9u64 == 0u64 { 2u8 } else { KEM_ID_X25519 },
-            enc: if i % 3u64 == 0u64 { dvf_flip_one(mut rng, base_enc.view_of()) } else { dvf_fuzz_buf(mut rng, base_enc.view_of(), i) },
-            ct: if i % 3u64 == 1u64 { dvf_flip_one(mut rng, base_ct.view_of()) } else { dvf_fuzz_buf(mut rng, base_ct.view_of(), i) },
+        let bad_ok: u64 = 0u64
+        let base_enc = dvf_copy(m0.wrapped_keys[0u64].enc.view_of())
+        let base_ct = dvf_copy(m0.wrapped_keys[0u64].ct.view_of())
+        for i: u64 in 0..500u64 {
+            let mut_m = EpochManifest {
+                version: m0.version,
+                vault_id: m0.vault_id,
+                genesis_nonce: m0.genesis_nonce,
+                seq: m0.seq,
+                parents: [],
+                members: [member.clone()],
+                key_cmt: m0.key_cmt,
+                wrapped_keys: [WrappedEpochKey {
+                    device_id: did,
+                    prekey_id: 0u64,
+                    kem_id: KEM_ID_X25519,
+                    enc: dvf_copy(base_enc.view_of()),
+                    ct: dvf_copy(base_ct.view_of()),
+                }],
+                signer: m0.signer,
+                sig: m0.sig,
+            }
+            let kind: u64 = i % 6u64
+            if kind == 0u64 {
+                let p: u64 = dvf_u64(mut rng, 64u64)
+                mut_m.sig[p] = mut_m.sig[p] ^ 0x01u8
+            } else if kind == 1u64 {
+                mut_m.version = (1u64 + dvf_u64(mut rng, 255u64)).to_u8()
+                if mut_m.version == VAULT_VERSION { mut_m.version = 2u8 }
+            } else if kind == 2u64 {
+                mut_m.seq = 1u64 + dvf_u64(mut rng, 1000u64)
+            } else if kind == 3u64 {
+                let p: u64 = dvf_u64(mut rng, 32u64)
+                mut_m.key_cmt[p] = mut_m.key_cmt[p] ^ 0x80u8
+            } else if kind == 4u64 {
+                let p: u64 = dvf_u64(mut rng, 32u64)
+                mut_m.vault_id.bytes[p] = mut_m.vault_id.bytes[p] ^ 0x40u8
+            } else {
+                mut_m.parents.push(eid)
+            }
+            let vg: bool = (try { epoch_verify_genesis(mut_m, rec_pk)?; true }) is Result.Ok
+            if vg { bad_ok += 1u64 }
+            let vv: bool = (try { epoch_verify(mut_m)?; true }) is Result.Ok
+            if vv { bad_ok += 1u64 }
+
+            let bad_w = WrappedEpochKey {
+                device_id: did,
+                prekey_id: if i % 7u64 == 0u64 { 1u64 + dvf_u64(mut rng, 100u64) } else { 0u64 },
+                kem_id: if i % 9u64 == 0u64 { 2u8 } else { KEM_ID_X25519 },
+                enc: if i % 3u64 == 0u64 { dvf_flip_one(mut rng, base_enc.view_of()) } else { dvf_fuzz_buf(mut rng, base_enc.view_of(), i) },
+                ct: if i % 3u64 == 1u64 { dvf_flip_one(mut rng, base_ct.view_of()) } else { dvf_fuzz_buf(mut rng, base_ct.view_of(), i) },
+            }
+            let uw1: bool = (try { let _ = epoch_unwrap_key_x25519(vid, eid, bad_w, kem_kp.sk)?; true }) is Result.Ok
+            let uw2: bool = (try { let _ = epoch_unwrap_key_verified(m0, bad_w, kem_kp.sk)?; true }) is Result.Ok
+            if (i % 3u64 == 0u64 || i % 3u64 == 1u64) && (uw1 || uw2) { bad_ok += 1u64 }
         }
-        let uw1: bool = (try { let _ = epoch_unwrap_key_x25519(vid, eid, bad_w, kem_kp.sk)?; true }) is Result.Ok
-        let uw2: bool = (try { let _ = epoch_unwrap_key_verified(m0, bad_w, kem_kp.sk)?; true }) is Result.Ok
-        if (i % 3u64 == 0u64 || i % 3u64 == 1u64) && (uw1 || uw2) { bad_ok += 1u64 }
+        assert bad_ok == 0u64
     }
-    assert bad_ok == 0u64
 }
 
 test "dvf_recovery_rs_fuzz_and_erasure_bounds" {

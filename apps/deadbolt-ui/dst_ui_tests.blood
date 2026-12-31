@@ -11,7 +11,7 @@ priv fn duit_dst_rng(mut state: u64) -> u64 {
     x * 0x2545F4914F6CDD1Du64
 }
 
-priv fn duit_dst_resize(mut t: DuitSim, pick: u64) needs { ui.WindowHost } {
+priv fn duit_dst_resize(mut t: DuitSim, pick: u64) needs { crypto.Crypto, ui.WindowHost } {
     let sizes: [(i32, i32); 3] = [(820, 540), (1080, 720), (1440, 900)]
     let current: u64 = if t.w.slab.v.vw == 820.0 { 0 } else if t.w.slab.v.vw == 1080.0 { 1 } else { 2 }
     let (width, height) = sizes[(current + 1 + pick % 2) % 3]
@@ -24,21 +24,21 @@ priv fn duit_dst_master() -> ui.Id {
     dui_master_id()
 }
 
-priv fn duit_dst_unlock(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_dst_unlock(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     duit_hit(mut t, duit_dst_master())
     duit_type(mut t, 'x')
     duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
     assert !t.app.locked && t.app.pw_field.value.len() == 0 && t.app.items.len() > 0
 }
 
-priv fn duit_dst_dismiss(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_dst_dismiss(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     if t.app.modal != .None || t.app.vault_menu_open {
         duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
         assert t.app.modal == .None && !t.app.vault_menu_open && t.app.new_pass.value.len() == 0
     }
 }
 
-priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost } {
+priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { crypto.Crypto, ui.WindowHost } {
     duit_dst_dismiss(mut t)
     if t.app.section == section { return }
     let nav = match section {
@@ -53,7 +53,7 @@ priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost
     assert t.app.section == section
 }
 
-priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { ui.WindowHost } {
+priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { crypto.Crypto, ui.WindowHost } {
     duit_dst_section(mut t, .Items)
     if op == 5 && t.w.eph.focus == dui_search_key() {
         duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
@@ -76,7 +76,7 @@ priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { ui.WindowHos
     }
 }
 
-priv fn duit_dst_item(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_dst_item(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     duit_dst_section(mut t, .Items)
     if t.app.detail is .None { duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false) }
     assert t.app.detail is .Some(_)
@@ -86,7 +86,7 @@ priv fn duit_dst_password_row() -> ui.Id {
     dui_form_id().child("pass_group").child("password_row")
 }
 
-priv fn duit_dst_reveal(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_dst_reveal(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     if dui_editing(t.app) {
         let before = t.app.draft_revealed
         duit_hit(mut t, duit_dst_password_row().child("reveal").child("hit"))
@@ -106,7 +106,7 @@ priv fn duit_dst_reveal(mut t: DuitSim) needs { ui.WindowHost } {
     assert false
 }
 
-priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
+priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { crypto.Crypto, ui.WindowHost } {
     if t.app.modal == target { duit_dst_dismiss(mut t); return }
     let main = ui.key("root").child("shell").child("main")
     match target {
@@ -131,7 +131,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
     assert t.app.modal == target && !t.app.vault_menu_open
 }
 
-priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { ui.WindowHost } {
+priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { crypto.Crypto, ui.WindowHost } {
     duit_dst_section(mut t, .Settings)
     let pane = ui.key("root").child("shell").child("main").child("settings_pane")
     let sync = pane.child("sections").child("scroll").child("sync").child("card")
@@ -146,7 +146,7 @@ priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { ui.WindowHost } {
     }
 }
 
-priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
+priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { crypto.Crypto, ui.WindowHost } {
     let op = roll % 22
     let pick = roll >> 32u64
     if t.app.locked && op != 0 { duit_dst_unlock(mut t); return }
@@ -191,7 +191,7 @@ priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
     }
 }
 
-priv fn duit_dst_start() -> DuitSim {
+priv fn duit_dst_start() -> DuitSim needs { crypto.Crypto } {
     let t = DuitSim {
         w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
         app: dui_demo_state(), sh: ui.Window.headless(.Dark),
@@ -201,7 +201,7 @@ priv fn duit_dst_start() -> DuitSim {
     t
 }
 
-priv fn duit_dst_walk(seed: u64) -> u64 needs { ui.WindowHost, std.sys.Stdio } {
+priv fn duit_dst_walk(seed: u64) -> u64 needs { crypto.Crypto, ui.WindowHost, std.sys.Stdio } {
     let t = duit_dst_start()
     let state = seed
     let audits: u64 = 0
@@ -219,7 +219,7 @@ priv fn duit_dst_walk(seed: u64) -> u64 needs { ui.WindowHost, std.sys.Stdio } {
 }
 
 test "duit_dst_three_seeded_120_step_walks" {
-    provide { ui.WindowHost, std.sys.SystemStdio } {
+    provide { crypto.Unaudited, ui.WindowHost, std.sys.SystemStdio } {
         for seed in [0x57A7EFA1C0000001u64, 0xD34DB0175EEDBEEFu64, 0x9E3779B97F4A7C15u64] {
             assert duit_dst_walk(seed) == 120
         }
@@ -227,7 +227,7 @@ test "duit_dst_three_seeded_120_step_walks" {
 }
 
 test "duit_dst_long_fields_preserve_mask_label_and_edit_route" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         let master = duit_dst_master()
         duit_hit(mut t, master)

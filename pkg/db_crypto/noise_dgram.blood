@@ -122,7 +122,7 @@ priv fn ndg_record_seen(mut dg: NoiseDatagram, counter: u64) {
 /// Finalizes a completed Noise handshake into independent `(direct, relay)` datagram states
 /// with four domain-separated BLAKE3-derived subkeys oriented for the local role.
 /// Wipes `hs` and all intermediate split keys before returning.
-pub fn noise_split_datagram(mut hs: NoiseHandshake) -> NoiseDatagramPair fails { CryptoError } {
+pub fn noise_split_datagram(mut hs: NoiseHandshake) -> NoiseDatagramPair needs { crypto.Crypto } fails { CryptoError } {
     let (is_init, k_i2r, k_r2i, hh, rs_opt) = ns_split_keys(mut hs)?
     defer wipe_bytes(mut k_i2r)
     defer wipe_bytes(mut k_r2i)
@@ -267,7 +267,7 @@ pub fn noise_accept_ikpsk2(
     psk: [u8; 32],
     prologue: [u8],
     msg0: [u8],
-) -> NoiseAcceptResult fails { CryptoError } {
+) -> NoiseAcceptResult needs { crypto.Crypto } fails { CryptoError } {
     if msg0.len() < 96u64 || msg0.len() > NOISE_MAX_MSG_LEN {
         fail .BadParam
     }

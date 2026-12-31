@@ -4,6 +4,7 @@ Package {
     // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     deps: [
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }

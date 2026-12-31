@@ -81,7 +81,7 @@ priv fn ct_split_lines(output: str) -> Vec<str> {
 
 priv fn ct_setup_vault(
     dir: str,
-) -> (str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+) -> (str, str, str) needs { crypto.Crypto, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
     std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
     std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "correct horse battery staple")
     std.sys.Stdio.CaptureControl.clear_stdout()
@@ -136,319 +136,333 @@ priv fn ct_corrupt_byte(path: str, offset: u64) needs { std.sys.Fs } fails { std
 }
 
 test "ct_init_status_verify_and_selftest" {
-    assert mn_selftest()
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let _ = ct_setup_vault("/v1")?
-        assert std.sys.Fs.exists("/v1/bootstrap.dbv")?
+    provide { crypto.Unaudited } {
+        assert mn_selftest()
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let _ = ct_setup_vault("/v1")?
+            assert std.sys.Fs.exists("/v1/bootstrap.dbv")?
 
-        // status and verify must work with NO password or secret key in env.
-        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
-        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["status", "--vault", "/v1"]) == 0u8
-        let st_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert ct_field_value(st_out, "head_seq") == "0"
-        assert ct_field_value(st_out, "wal_offset") == "0"
-        assert ct_field_value(st_out, "kdf") == "argon2id m=8192 t=1 p=1"
+            // status and verify must work with NO password or secret key in env.
+            std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+            std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["status", "--vault", "/v1"]) == 0u8
+            let st_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert ct_field_value(st_out, "head_seq") == "0"
+            assert ct_field_value(st_out, "wal_offset") == "0"
+            assert ct_field_value(st_out, "kdf") == "argon2id m=8192 t=1 p=1"
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["verify", "--vault", "/v1"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=0 wal_records=0 objects=0)\n"
-        assert mn_dispatch(["status", "--vault", "/v1", "--password", "x"]) == 2u8
-        assert mn_dispatch(["bogus"]) == 2u8
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["verify", "--vault", "/v1"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=0 wal_records=0 objects=0)\n"
+            assert mn_dispatch(["status", "--vault", "/v1", "--password", "x"]) == 2u8
+            assert mn_dispatch(["bogus"]) == 2u8
+        }
     }
 }
 
 test "ct_init_twice_fails_exists" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        let _ = ct_setup_vault("/v2")?
-        let exists: bool = try {
-            vo_init("/v2", hx_str_to_vec("another"))?
-            false
-        } catch {
-            err => err == CliError.Exists
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            let _ = ct_setup_vault("/v2")?
+            let exists: bool = try {
+                vo_init("/v2", hx_str_to_vec("another"))?
+                false
+            } catch {
+                err => err == CliError.Exists
+            }
+            assert exists
         }
-        assert exists
     }
 }
 
 test "ct_add_list_get_and_delete" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        let _ = ct_setup_vault("/v3")?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            let _ = ct_setup_vault("/v3")?
 
-        assert mn_dispatch(["add", "--vault", "/v3", "--title", "GitHub", "--username", "alice", "--password", "s3cr3t!", "--url", "https://github.com", "--notes", "work account"]) == 0u8
-        let id1: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert id1.len() == 32u64
-        std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["add", "--vault", "/v3", "--title", "GitHub", "--username", "alice", "--password", "s3cr3t!", "--url", "https://github.com", "--notes", "work account"]) == 0u8
+            let id1: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert id1.len() == 32u64
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        assert mn_dispatch(["add", "--vault", "/v3", "--title", "Email", "--username", "bob@example.com", "--password", "hunter2", "--url", "https://mail.example.com", "--notes", "personal"]) == 0u8
-        let id2: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert id2.len() == 32u64 && id1 != id2
-        std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["add", "--vault", "/v3", "--title", "Email", "--username", "bob@example.com", "--password", "hunter2", "--url", "https://mail.example.com", "--notes", "personal"]) == 0u8
+            let id2: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert id2.len() == 32u64 && id1 != id2
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
-        let lines: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert lines.len() == 2u64
-        let line1: str = "$id1\tGitHub\talice\thttps://github.com"
-        let line2: str = "$id2\tEmail\tbob@example.com\thttps://mail.example.com"
-        if hx_cmp_bytes16(hx_decode_16(id1)?, hx_decode_16(id2)?) < 0 {
-            assert lines[0] == line1 && lines[1] == line2
-        } else {
-            assert lines[0] == line2 && lines[1] == line1
+            assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
+            let lines: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert lines.len() == 2u64
+            let line1: str = "$id1\tGitHub\talice\thttps://github.com"
+            let line2: str = "$id2\tEmail\tbob@example.com\thttps://mail.example.com"
+            if hx_cmp_bytes16(hx_decode_16(id1)?, hx_decode_16(id2)?) < 0 {
+                assert lines[0] == line1 && lines[1] == line2
+            } else {
+                assert lines[0] == line2 && lines[1] == line1
+            }
+            std.sys.Stdio.CaptureControl.clear_stdout()
+
+            assert mn_dispatch(["get", "--vault", "/v3", id1.clone()]) == 0u8
+            let g1: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert ct_field_value(g1, "id") == id1
+            assert ct_field_value(g1, "title") == "GitHub"
+            assert ct_field_value(g1, "username") == "alice"
+            assert ct_field_value(g1, "password") == "s3cr3t!"
+            assert ct_field_value(g1, "url") == "https://github.com"
+            assert ct_field_value(g1, "notes") == "work account"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+
+            assert mn_dispatch(["delete", "--vault", "/v3", id1.clone()]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "deleted $id1\n"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+
+            assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
+            let after: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert after.len() == 1u64 && after[0] == line2
+
+            let gone: bool = try {
+                io_get("/v3", Option.None, id1)?
+                false
+            } catch {
+                err => err == CliError.NotFound
+            }
+            assert gone
+
+            let del_again: bool = try {
+                io_delete("/v3", Option.None, id1)?
+                false
+            } catch {
+                err => err == CliError.NotFound
+            }
+            assert del_again
         }
-        std.sys.Stdio.CaptureControl.clear_stdout()
-
-        assert mn_dispatch(["get", "--vault", "/v3", id1.clone()]) == 0u8
-        let g1: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert ct_field_value(g1, "id") == id1
-        assert ct_field_value(g1, "title") == "GitHub"
-        assert ct_field_value(g1, "username") == "alice"
-        assert ct_field_value(g1, "password") == "s3cr3t!"
-        assert ct_field_value(g1, "url") == "https://github.com"
-        assert ct_field_value(g1, "notes") == "work account"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-
-        assert mn_dispatch(["delete", "--vault", "/v3", id1.clone()]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "deleted $id1\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-
-        assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
-        let after: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert after.len() == 1u64 && after[0] == line2
-
-        let gone: bool = try {
-            io_get("/v3", Option.None, id1)?
-            false
-        } catch {
-            err => err == CliError.NotFound
-        }
-        assert gone
-
-        let del_again: bool = try {
-            io_delete("/v3", Option.None, id1)?
-            false
-        } catch {
-            err => err == CliError.NotFound
-        }
-        assert del_again
     }
 }
 
 test "ct_wrong_password_or_secret_key_fails_auth" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        let (sk_hex, _, _) = ct_setup_vault("/v4")?
-        let sk: [u8; 32] = hx_decode_32(sk_hex)?
-        let bad_pw: bool = try {
-            let u = vo_unlock("/v4", hx_str_to_vec("wrong password"), sk)?
-            vo_wipe_unlocked(mut u)
-            false
-        } catch {
-            err => err == CliError.Auth
-        }
-        assert bad_pw
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            let (sk_hex, _, _) = ct_setup_vault("/v4")?
+            let sk: [u8; 32] = hx_decode_32(sk_hex)?
+            let bad_pw: bool = try {
+                let u = vo_unlock("/v4", hx_str_to_vec("wrong password"), sk)?
+                vo_wipe_unlocked(mut u)
+                false
+            } catch {
+                err => err == CliError.Auth
+            }
+            assert bad_pw
 
-        let bad_sk: [u8; 32] = sk
-        bad_sk[0] = bad_sk[0] ^ 0xffu8
-        let wrong_sk: bool = try {
-            let u = vo_unlock("/v4", hx_str_to_vec("correct horse battery staple"), bad_sk)?
-            vo_wipe_unlocked(mut u)
-            false
-        } catch {
-            err => err == CliError.Auth
+            let bad_sk: [u8; 32] = sk
+            bad_sk[0] = bad_sk[0] ^ 0xffu8
+            let wrong_sk: bool = try {
+                let u = vo_unlock("/v4", hx_str_to_vec("correct horse battery staple"), bad_sk)?
+                vo_wipe_unlocked(mut u)
+                false
+            } catch {
+                err => err == CliError.Auth
+            }
+            assert wrong_sk
         }
-        assert wrong_sk
     }
 }
 
 test "ct_tampered_wal_and_cas_fail_corrupt" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        let _ = ct_setup_vault("/v5w")?
-        io_add("/v5w", Option.None, "T", "u", "p", "", "")?
-        ct_corrupt_byte("/v5w/wal/seg-0.log", 20u64)?
-        let wal_bad: bool = try {
-            vo_verify("/v5w")?
-            false
-        } catch {
-            err => err == CliError.Corrupt
-        }
-        assert wal_bad
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            let _ = ct_setup_vault("/v5w")?
+            io_add("/v5w", Option.None, "T", "u", "p", "", "")?
+            ct_corrupt_byte("/v5w/wal/seg-0.log", 20u64)?
+            let wal_bad: bool = try {
+                vo_verify("/v5w")?
+                false
+            } catch {
+                err => err == CliError.Corrupt
+            }
+            assert wal_bad
 
-        let _ = ct_setup_vault("/v5c")?
-        io_add("/v5c", Option.None, "T", "u", "p", "", "")?
-        let sh = vo_store_handle("/v5c")?
-        let boot = vo_read_bootstrap("/v5c")?
-        let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
-        let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
-        let recs = vo_read_wal_records(sh, head)?
-        assert recs.len() == 1u64
-        let obj_hash = db_vault.BlobHash { bytes: hx_copy_32(recs[0].view_of(), 0u64) }
-        ct_corrupt_byte(db_store.object_path("/v5c", obj_hash), 10u64)?
-        let cas_bad: bool = try {
-            vo_verify("/v5c")?
-            false
-        } catch {
-            err => err == CliError.Corrupt
+            let _ = ct_setup_vault("/v5c")?
+            io_add("/v5c", Option.None, "T", "u", "p", "", "")?
+            let sh = vo_store_handle("/v5c")?
+            let boot = vo_read_bootstrap("/v5c")?
+            let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+            let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
+            let recs = vo_read_wal_records(sh, head)?
+            assert recs.len() == 1u64
+            let obj_hash = db_vault.BlobHash { bytes: hx_copy_32(recs[0].view_of(), 0u64) }
+            ct_corrupt_byte(db_store.object_path("/v5c", obj_hash), 10u64)?
+            let cas_bad: bool = try {
+                vo_verify("/v5c")?
+                false
+            } catch {
+                err => err == CliError.Corrupt
+            }
+            assert cas_bad
         }
-        assert cas_bad
     }
 }
 
 test "ct_recover_verify_and_hex_helpers" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        assert hx_encode([0x0au8, 0xffu8, 0x00u8]) == "0aff00"
-        let odd: bool = try { let _ = hx_decode("abc")?; false } catch { err => err == CliError.Usage }
-        let bad: bool = try { let _ = hx_decode("zz")?; false } catch { err => err == CliError.Usage }
-        assert odd && bad
-        assert hx_parse_u64("42")? == 42u64
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            assert hx_encode([0x0au8, 0xffu8, 0x00u8]) == "0aff00"
+            let odd: bool = try { let _ = hx_decode("abc")?; false } catch { err => err == CliError.Usage }
+            let bad: bool = try { let _ = hx_decode("zz")?; false } catch { err => err == CliError.Usage }
+            assert odd && bad
+            assert hx_parse_u64("42")? == 42u64
 
-        std.sys.Stdio.CaptureControl.feed_text("stdin-pw\r\n")
-        let spw: Vec<u8> = hx_read_password(Option.None, "UNSET_PW")?
-        assert hx_vec_to_str(spw)? == "stdin-pw"
-        hx_wipe_vec(move spw)
+            std.sys.Stdio.CaptureControl.feed_text("stdin-pw\r\n")
+            let spw: Vec<u8> = hx_read_password(Option.None, "UNSET_PW")?
+            assert hx_vec_to_str(spw)? == "stdin-pw"
+            hx_wipe_vec(move spw)
 
-        let (_, rkid, words) = ct_setup_vault("/v6")?
-        io_recover_verify(words, rkid)?
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=0)\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
+            let (_, rkid, words) = ct_setup_vault("/v6")?
+            io_recover_verify(words, rkid)?
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=0)\n"
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        let toks: Vec<str> = hx_split_ws(words)
-        let erased: str = ""
-        let i: u64 = 0u64
-        while i < 24u64 {
-            if i > 0u64 { erased.push(" ") }
-            if i == 3u64 || i == 19u64 { erased.push("?") } else { erased.push(toks[i]) }
-            i += 1u64
+            let toks: Vec<str> = hx_split_ws(words)
+            let erased: str = ""
+            let i: u64 = 0u64
+            while i < 24u64 {
+                if i > 0u64 { erased.push(" ") }
+                if i == 3u64 || i == 19u64 { erased.push("?") } else { erased.push(toks[i]) }
+                i += 1u64
+            }
+            io_recover_verify(erased, rkid)?
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=2)\n"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+
+            let flipped_word: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[7u64])? ^ 0x15u16)?
+            let corrupted: str = ""
+            let j: u64 = 0u64
+            while j < 24u64 {
+                if j > 0u64 { corrupted.push(" ") }
+                if j == 7u64 { corrupted.push(flipped_word) } else { corrupted.push(toks[j]) }
+                j += 1u64
+            }
+            io_recover_verify(corrupted, rkid)?
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=1)\n"
+
+            let bad_kid: str = "00000000000000000000000000000000"
+            let rej: bool = try {
+                io_recover_verify(words, bad_kid)?
+                false
+            } catch {
+                err => err == CliError.Auth
+            }
+            assert rej
         }
-        io_recover_verify(erased, rkid)?
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=2)\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-
-        let flipped_word: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[7u64])? ^ 0x15u16)?
-        let corrupted: str = ""
-        let j: u64 = 0u64
-        while j < 24u64 {
-            if j > 0u64 { corrupted.push(" ") }
-            if j == 7u64 { corrupted.push(flipped_word) } else { corrupted.push(toks[j]) }
-            j += 1u64
-        }
-        io_recover_verify(corrupted, rkid)?
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=1)\n"
-
-        let bad_kid: str = "00000000000000000000000000000000"
-        let rej: bool = try {
-            io_recover_verify(words, bad_kid)?
-            false
-        } catch {
-            err => err == CliError.Auth
-        }
-        assert rej
     }
 }
 
 test "ct_gen_and_totp" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = ct_DetRandom,
-    } {
-        assert mn_dispatch(["gen", "--len", "24", "--no-ambiguous"]) == 0u8
-        let pw: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert pw.len() == 24u64
-        std.sys.Stdio.CaptureControl.clear_stdout()
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = ct_DetRandom,
+        } {
+            assert mn_dispatch(["gen", "--len", "24", "--no-ambiguous"]) == 0u8
+            let pw: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert pw.len() == 24u64
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        assert mn_dispatch(["gen", "--words", "5", "--sep", "-"]) == 0u8
-        let pp: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
-        assert std.text.split(pp, "-").len() == 5u64
-        std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["gen", "--words", "5", "--sep", "-"]) == 0u8
+            let pp: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+            assert std.text.split(pp, "-").len() == 5u64
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        assert mn_dispatch(["gen", "--len", "20", "--words", "5"]) == 2u8
-        assert mn_dispatch(["gen", "--sep", "-"]) == 2u8
-        assert mn_dispatch(["gen", "--len", "4"]) == 2u8
-        assert mn_dispatch(["gen", "--no-lower", "--no-upper", "--no-digits", "--no-symbols"]) == 2u8
-        assert mn_dispatch(["gen", "--bogus"]) == 2u8
-        assert mn_dispatch(["--vault", "/v1", "gen"]) == 2u8
+            assert mn_dispatch(["gen", "--len", "20", "--words", "5"]) == 2u8
+            assert mn_dispatch(["gen", "--sep", "-"]) == 2u8
+            assert mn_dispatch(["gen", "--len", "4"]) == 2u8
+            assert mn_dispatch(["gen", "--no-lower", "--no-upper", "--no-digits", "--no-symbols"]) == 2u8
+            assert mn_dispatch(["gen", "--bogus"]) == 2u8
+            assert mn_dispatch(["--vault", "/v1", "gen"]) == 2u8
 
-        std.sys.Clock.TestControl.advance(std.time.nanos(59_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
-        let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
-        assert mn_dispatch(["totp", "--uri", uri.clone()]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
+            std.sys.Clock.TestControl.advance(std.time.nanos(59_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
+            let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
+            assert mn_dispatch(["totp", "--uri", uri.clone()]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "8", "--algo", "sha1", "--period", "30"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "8", "--algo", "sha1", "--period", "30"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
 
-        assert mn_dispatch(["totp"]) == 2u8
-        assert mn_dispatch(["totp", "--uri", "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
-        assert mn_dispatch(["totp", "--uri", "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
-        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "7"]) == 2u8
-        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--algo", "md5"]) == 2u8
-        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--period", "0"]) == 2u8
-        assert mn_dispatch(["--vault", "/v1", "totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+            assert mn_dispatch(["totp"]) == 2u8
+            assert mn_dispatch(["totp", "--uri", "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+            assert mn_dispatch(["totp", "--uri", "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+            assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "7"]) == 2u8
+            assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--algo", "md5"]) == 2u8
+            assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--period", "0"]) == 2u8
+            assert mn_dispatch(["--vault", "/v1", "totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
 
-        // Env var support (DEADBOLT_TOTP_URI / DEADBOLT_TOTP_SECRET) and mutual exclusion.
-        std.sys.Env.TestControl.set("DEADBOLT_TOTP_URI", uri.clone())
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["totp"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.sys.Env.TestControl.set("DEADBOLT_TOTP_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
-        assert mn_dispatch(["totp"]) == 2u8
-        std.sys.Env.TestControl.unset("DEADBOLT_TOTP_URI")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["totp", "--digits", "8"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.sys.Env.TestControl.unset("DEADBOLT_TOTP_SECRET")
+            // Env var support (DEADBOLT_TOTP_URI / DEADBOLT_TOTP_SECRET) and mutual exclusion.
+            std.sys.Env.TestControl.set("DEADBOLT_TOTP_URI", uri.clone())
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["totp"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            std.sys.Env.TestControl.set("DEADBOLT_TOTP_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+            assert mn_dispatch(["totp"]) == 2u8
+            std.sys.Env.TestControl.unset("DEADBOLT_TOTP_URI")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["totp", "--digits", "8"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            std.sys.Env.TestControl.unset("DEADBOLT_TOTP_SECRET")
 
-        // Stdin support (--uri - / --secret -) reads one trimmed line; empty or both fail.
-        assert mn_dispatch(["totp", "--uri", "-", "--secret", "-"]) == 2u8
-        assert mn_dispatch(["totp", "--uri", "-"]) == 2u8
-        assert mn_dispatch(["totp", "--secret", "-"]) == 2u8
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        std.sys.Stdio.CaptureControl.feed_text("  $uri  \r\n")
-        assert mn_dispatch(["totp", "--uri", "-"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        std.sys.Stdio.CaptureControl.feed_text("  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ  \nignored-second-line\n")
-        assert mn_dispatch(["totp", "--secret", "-", "--digits", "8"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            // Stdin support (--uri - / --secret -) reads one trimmed line; empty or both fail.
+            assert mn_dispatch(["totp", "--uri", "-", "--secret", "-"]) == 2u8
+            assert mn_dispatch(["totp", "--uri", "-"]) == 2u8
+            assert mn_dispatch(["totp", "--secret", "-"]) == 2u8
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            std.sys.Stdio.CaptureControl.feed_text("  $uri  \r\n")
+            assert mn_dispatch(["totp", "--uri", "-"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            std.sys.Stdio.CaptureControl.feed_text("  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ  \nignored-second-line\n")
+            assert mn_dispatch(["totp", "--secret", "-", "--digits", "8"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+        }
     }
 }

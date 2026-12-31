@@ -225,7 +225,7 @@ priv fn bo_push_overview_fields(mut out: str, slot: rp_ItemSlot) fails { db_vaul
     bo_jpush_arr(mut out, tags.view_of())
 }
 
-priv fn bo_tool_list_items(srv: bo_Server, u: UnlockedVault) -> str needs { std.sys.Fs } {
+priv fn bo_tool_list_items(srv: bo_Server, u: UnlockedVault) -> str needs { crypto.Crypto, std.sys.Fs } {
     let head = vo_load_head_in_epoch(srv.sh, u.bootstrap, u.manifest) ?? return bo_tool_err("store_error")
     let replay = rp_replay_overviews(srv.sh, u, head) ?? return bo_tool_err("store_error")
     let order: Vec<u64> = []
@@ -244,7 +244,7 @@ priv fn bo_tool_list_items(srv: bo_Server, u: UnlockedVault) -> str needs { std.
     bo_tool_ok(out)
 }
 
-priv fn bo_tool_get_item_meta(srv: bo_Server, u: UnlockedVault, args: std.json.Value) -> str needs { std.sys.Fs } {
+priv fn bo_tool_get_item_meta(srv: bo_Server, u: UnlockedVault, args: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } {
     let id_hex: str = bo_req_str(args, "item_id") ?? return bo_tool_err("invalid_param")
     let item_id: [u8; 16] = hx_decode_16(id_hex) ?? return bo_tool_err("invalid_param")
     let head = vo_load_head_in_epoch(srv.sh, u.bootstrap, u.manifest) ?? return bo_tool_err("store_error")
@@ -268,7 +268,7 @@ priv fn bo_open_detail(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     item_id: [u8; 16],
-) -> Result<db_vault.ItemDetail, str> needs { std.sys.Fs } {
+) -> Result<db_vault.ItemDetail, str> needs { crypto.Crypto, std.sys.Fs } {
     let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest) ?? return Result.Err { error: "store_error" }
     let replay = rp_replay_full(sh, u, head) ?? return Result.Err { error: "store_error" }
     let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
@@ -282,7 +282,7 @@ priv fn bo_tool_issue_handle(
     u: UnlockedVault,
     id_raw: str,
     args: std.json.Value,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let id_hex: str = bo_req_str(args, "item_id") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
     let item_id: [u8; 16] = hx_decode_16(id_hex) ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
     let scope_s: str = bo_req_str(args, "scope") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
@@ -337,7 +337,7 @@ priv fn bo_sign_item(
     item_id: [u8; 16],
     scope: db_broker.CapScope,
     ctx_bytes: [u8; 32],
-) -> str needs { std.sys.Fs } {
+) -> str needs { crypto.Crypto, std.sys.Fs } {
     let detail = match bo_open_detail(sh, u, item_id) {
         .Ok(d) => d,
         .Err(msg) => return bo_tool_err(msg),
@@ -379,7 +379,7 @@ priv fn bo_tool_use_handle(
     mut srv: bo_Server,
     u: UnlockedVault,
     args: std.json.Value,
-) -> str needs { std.sys.Fs, std.sys.Clock } {
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Clock } {
     let h_hex: str = bo_req_str(args, "handle") ?? return bo_tool_err("invalid_param")
     let hid: [u8; 16] = hx_decode_16(h_hex) ?? return bo_tool_err("invalid_param")
     let scope_s: str = bo_req_str(args, "scope") ?? return bo_tool_err("invalid_param")
@@ -438,7 +438,7 @@ priv fn bo_handle_tools_call(
     u: UnlockedVault,
     id_raw: str,
     req: std.json.Value,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let Option.Some { value: params } = bo_get_opt(req, "params") else {
         return bo_rpc_err(id_raw, "-32602", "invalid params")
     }
@@ -465,7 +465,7 @@ pub fn bo_handle_line(
     mut srv: bo_Server,
     u: UnlockedVault,
     line: str,
-) -> Option<str> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+) -> Option<str> needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if line.len() > BO_MAX_LINE_BYTES {
         return Option.Some { value: bo_rpc_err("null", "-32700", "line too large") }
     }
@@ -509,7 +509,7 @@ priv fn bo_emit_line(
     mut srv: bo_Server,
     u: UnlockedVault,
     raw: [u8],
-) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let end: u64 = raw.len()
     if end > 0u64 && raw[end - 1u64] == 13u8 { end -= 1u64 }
     if end > BO_MAX_LINE_BYTES {
@@ -538,7 +538,7 @@ priv fn bo_emit_line(
 pub fn bo_mcp_loop(
     mut srv: bo_Server,
     u: UnlockedVault,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let buf = std.bytes.Bytes.with_capacity(4096u64)
     defer buf.zeroize()
     let dropping: bool = false
@@ -578,7 +578,7 @@ pub fn bo_mcp_cli(
     vault_dir: str,
     peer_id_opt: Option<[u8; 32]>,
     allow_auto_approve: bool,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let Option.Some { value: pw_str } = std.sys.Env.var("DEADBOLT_PASSWORD") else { fail .Usage }
     let pw: Vec<u8> = hx_str_to_vec(pw_str)
     let sk: [u8; 32] = try { hx_read_secret_key()? } catch {

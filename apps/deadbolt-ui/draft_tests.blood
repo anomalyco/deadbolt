@@ -3,54 +3,56 @@
 namespace deadbolt_ui
 
 test "duit_inline_real_title_change_preserves_notes_password_and_authenticator" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let dir = "/edit"
-        let key = duit_init_fast_vault(dir, "test passphrase")?
-        let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
-        defer deadbolt.la_wipe(mut owner)
-        let uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
-        let notes = "first line\r\nsecond line\n\tlast line"
-        let password = "a\tb"
-        let id = deadbolt.la_add_item(owner, "Original", "s", password, uri, notes, "login")?
-        let s = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut s)
-        let w = ui.Scene.open<Msg>(2048, 820.0, 540.0)
-        w.prefer(.Instant)
-        dui_exec_unlock(mut s, dir, "test passphrase", key)
-        assert !s.locked && s.items.len() == 1 && s.items[0].url == ""
-        let seq = s.items[0].seq
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        assert s.draft.keep_notes && s.draft.notes.value == ""
-        assert s.draft.has_otp && s.draft.otp.value == "" && dui_masked(s, dui_url_id())
-        assert s.edit_item_id == id && s.edit_expected_seq == seq
-        duit_dispatch(mut w, mut s, .SelectSection { section: .Devices })
-        assert s.section == .Items && s.modal == .EditItem && s.edit_item_id == id
-        duit_dispatch(mut w, mut s, .NewTitleChanged { change: duit_replace_change(8, "Renamed") })
-        ui.dispatch(mut w, mut s, .SaveEditItem)
-        ui.dispatch(mut w, mut s, .SaveEditItem)
-        assert s.pending_ops.len() == 1
-        assert dui_drain_pending(mut s) && s.modal == .None
-        let saved = deadbolt.la_get_item(owner, id)?
-        assert saved.title == "Renamed" && saved.notes == notes
-        assert saved.fields[1].value == password && saved.fields[2].value == uri
-        assert s.items[0].seq == seq + 1 && s.items[0].url == ""
-        assert dui_update_totp(mut s, 59_000_000_000)
-        assert s.detail is .Some(d) && d.fields[2].code.raw == "287082"
-        duit_dispatch(mut w, mut s, .OpenEditItem)
-        duit_dispatch(mut w, mut s, .NewNotesChanged { change: duit_commit_change("updated") })
-        duit_dispatch(mut w, mut s, .SaveEditItem)
-        assert deadbolt.la_get_item(owner, id)?.notes == "updated"
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let dir = "/edit"
+            let key = duit_init_fast_vault(dir, "test passphrase")?
+            let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
+            defer deadbolt.la_wipe(mut owner)
+            let uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+            let notes = "first line\r\nsecond line\n\tlast line"
+            let password = "a\tb"
+            let id = deadbolt.la_add_item(owner, "Original", "s", password, uri, notes, "login")?
+            let s = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut s)
+            let w = ui.Scene.open<Msg>(2048, 820.0, 540.0)
+            w.prefer(.Instant)
+            dui_exec_unlock(mut s, dir, "test passphrase", key)
+            assert !s.locked && s.items.len() == 1 && s.items[0].url == ""
+            let seq = s.items[0].seq
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            assert s.draft.keep_notes && s.draft.notes.value == ""
+            assert s.draft.has_otp && s.draft.otp.value == "" && dui_masked(s, dui_url_id())
+            assert s.edit_item_id == id && s.edit_expected_seq == seq
+            duit_dispatch(mut w, mut s, .SelectSection { section: .Devices })
+            assert s.section == .Items && s.modal == .EditItem && s.edit_item_id == id
+            duit_dispatch(mut w, mut s, .NewTitleChanged { change: duit_replace_change(8, "Renamed") })
+            ui.dispatch(mut w, mut s, .SaveEditItem)
+            ui.dispatch(mut w, mut s, .SaveEditItem)
+            assert s.pending_ops.len() == 1
+            assert dui_drain_pending(mut s) && s.modal == .None
+            let saved = deadbolt.la_get_item(owner, id)?
+            assert saved.title == "Renamed" && saved.notes == notes
+            assert saved.fields[1].value == password && saved.fields[2].value == uri
+            assert s.items[0].seq == seq + 1 && s.items[0].url == ""
+            assert dui_update_totp(mut s, 59_000_000_000)
+            assert s.detail is .Some(d) && d.fields[2].code.raw == "287082"
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            duit_dispatch(mut w, mut s, .NewNotesChanged { change: duit_commit_change("updated") })
+            duit_dispatch(mut w, mut s, .SaveEditItem)
+            assert deadbolt.la_get_item(owner, id)?.notes == "updated"
+        }
     }
 }
 
 test "duit_inline_tags_filter_removal_and_existing_otp" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         let first = dui_fields_id().child("heading").child("titles").child("tags").index(0).index(0).child("tag")
@@ -79,7 +81,7 @@ test "duit_inline_tags_filter_removal_and_existing_otp" {
 }
 
 test "duit_inline_note_masks_on_blur_and_cannot_generate_passwords" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         duit_key(mut t, 'n', true)
@@ -121,7 +123,7 @@ test "duit_inline_note_masks_on_blur_and_cannot_generate_passwords" {
 }
 
 test "duit_inline_delete_requires_current_confirmation_and_can_restore_demo_item" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
         let pane = ui.key("root").child("shell").child("main").child("items_pane")
@@ -152,7 +154,7 @@ test "duit_inline_delete_requires_current_confirmation_and_can_restore_demo_item
 }
 
 test "duit_inline_pasted_authenticator_cannot_be_exposed_as_a_password" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(true)
         let id = dui_password_id()
         let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"

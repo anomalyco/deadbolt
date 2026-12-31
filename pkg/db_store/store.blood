@@ -640,7 +640,7 @@ priv fn str_try_load_head(
     root: str,
     fseq: u64,
     pk: [u8; 32],
-) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+) -> Option<LocalHead> needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let raw: Option<Vec<u8>> = try {
         Option.Some { value: str_read_bounded(head_path(root, fseq), HEAD_MAX_BYTES)? }
     } catch {
@@ -696,7 +696,7 @@ priv fn str_try_load_head(
 pub fn store_load_latest_head(
     store: StoreHandle,
     signer_ed_pk: [u8; 32],
-) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+) -> Option<LocalHead> needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let heads_dir: str = sp_join_rel(store.root, "heads")
     let entries: Vec<std.sys.DirEntry> = try {
         std.sys.Fs.list(heads_dir)?
@@ -730,7 +730,7 @@ pub fn store_load_latest_head_checked(
     expected_vault_id: db_vault.VaultId,
     signer_ed_pk: [u8; 32],
     min_seq: u64,
-) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+) -> Option<LocalHead> needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let found: Option<LocalHead> = store_load_latest_head(store, signer_ed_pk)?
     let Option.Some { value: h } = found else {
         return Option.None

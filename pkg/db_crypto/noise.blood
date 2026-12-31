@@ -77,7 +77,7 @@ pub struct NoiseTransport {
 }
 
 /// Noise HKDF with two SHA-256 outputs: `(out1, out2)`.
-priv fn ns_hkdf2(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32]) {
+priv fn ns_hkdf2(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32]) needs { crypto.Crypto } {
     let temp = hmac_sha256(ck, ikm)
     let one: [u8; 1] = [1u8]
     let o1 = hmac_sha256(temp, one)
@@ -91,7 +91,7 @@ priv fn ns_hkdf2(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32]) {
 }
 
 /// Noise HKDF with three SHA-256 outputs: `(out1, out2, out3)`.
-priv fn ns_hkdf3(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+priv fn ns_hkdf3(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32], [u8; 32]) needs { crypto.Crypto } {
     let temp = hmac_sha256(ck, ikm)
     let one: [u8; 1] = [1u8]
     let o1 = hmac_sha256(temp, one)
@@ -120,7 +120,7 @@ priv fn ns_mix_hash(mut hs: NoiseHandshake, data: [u8]) {
 }
 
 /// `MixKey(ikm)`: HKDF-2 into chaining key and cipher key with nonce reset.
-priv fn ns_mix_key(mut hs: NoiseHandshake, ikm: [u8]) {
+priv fn ns_mix_key(mut hs: NoiseHandshake, ikm: [u8]) needs { crypto.Crypto } {
     let (new_ck, new_k) = ns_hkdf2(hs.ck, ikm)
     hs.ck = new_ck
     hs.cs.k = new_k
@@ -131,7 +131,7 @@ priv fn ns_mix_key(mut hs: NoiseHandshake, ikm: [u8]) {
 }
 
 /// `MixKeyAndHash(psk)`: HKDF-3 into chaining key, temp hash, and cipher key.
-priv fn ns_mix_key_and_hash(mut hs: NoiseHandshake, ikm: [u8]) {
+priv fn ns_mix_key_and_hash(mut hs: NoiseHandshake, ikm: [u8]) needs { crypto.Crypto } {
     let (new_ck, temp_h, temp_k) = ns_hkdf3(hs.ck, ikm)
     hs.ck = new_ck
     ns_mix_hash(mut hs, temp_h)
@@ -206,14 +206,14 @@ priv fn ns_decrypt_and_hash(mut hs: NoiseHandshake, ct: [u8]) -> Vec<u8> fails {
 }
 
 /// Mixes one X25519 DH output into the handshake state, rejecting all-zero shares.
-priv fn ns_mix_dh(mut hs: NoiseHandshake, sk: [u8; 32], pk: [u8; 32]) fails { CryptoError } {
+priv fn ns_mix_dh(mut hs: NoiseHandshake, sk: [u8; 32], pk: [u8; 32]) needs { crypto.Crypto } fails { CryptoError } {
     let shared = x25519_shared(sk, pk)?
     ns_mix_key(mut hs, shared)
     wipe_bytes(mut shared)
 }
 
 /// `ee` token: `MixKey(DH(e, re))`.
-priv fn ns_dh_ee(mut hs: NoiseHandshake) fails { CryptoError } {
+priv fn ns_dh_ee(mut hs: NoiseHandshake) needs { crypto.Crypto } fails { CryptoError } {
     if !hs.has_re {
         fail .InvalidState
     }
@@ -224,7 +224,7 @@ priv fn ns_dh_ee(mut hs: NoiseHandshake) fails { CryptoError } {
 }
 
 /// `es` token: initiator `DH(e, rs)`, responder `DH(s, re)`.
-priv fn ns_dh_es(mut hs: NoiseHandshake) fails { CryptoError } {
+priv fn ns_dh_es(mut hs: NoiseHandshake) needs { crypto.Crypto } fails { CryptoError } {
     if hs.role == NoiseRole.Initiator {
         if !hs.has_rs {
             fail .InvalidState
@@ -245,7 +245,7 @@ priv fn ns_dh_es(mut hs: NoiseHandshake) fails { CryptoError } {
 }
 
 /// `se` token: initiator `DH(s, re)`, responder `DH(e, rs)`.
-priv fn ns_dh_se(mut hs: NoiseHandshake) fails { CryptoError } {
+priv fn ns_dh_se(mut hs: NoiseHandshake) needs { crypto.Crypto } fails { CryptoError } {
     if hs.role == NoiseRole.Initiator {
         if !hs.has_re {
             fail .InvalidState
@@ -266,7 +266,7 @@ priv fn ns_dh_se(mut hs: NoiseHandshake) fails { CryptoError } {
 }
 
 /// `ss` token: `MixKey(DH(s, rs))`.
-priv fn ns_dh_ss(mut hs: NoiseHandshake) fails { CryptoError } {
+priv fn ns_dh_ss(mut hs: NoiseHandshake) needs { crypto.Crypto } fails { CryptoError } {
     if !hs.has_rs {
         fail .InvalidState
     }
@@ -278,7 +278,7 @@ priv fn ns_dh_ss(mut hs: NoiseHandshake) fails { CryptoError } {
 
 /// Writes the local `e` token: emits ephemeral public key, hashes it, and applies
 /// the PSK modifier's mandatory `MixKey(e.public_key)` (§9.2).
-priv fn ns_write_e(mut hs: NoiseHandshake, mut out: Vec<u8>) {
+priv fn ns_write_e(mut hs: NoiseHandshake, mut out: Vec<u8>) needs { crypto.Crypto } {
     let pk = hs.e_pk
     out.push_bytes(pk)
     hs.has_e = true
@@ -287,7 +287,7 @@ priv fn ns_write_e(mut hs: NoiseHandshake, mut out: Vec<u8>) {
 }
 
 /// Reads a remote `e` token, hashes it, and applies the PSK modifier's `MixKey(re)`.
-priv fn ns_read_e(mut hs: NoiseHandshake, message: [u8], pos: u64) -> u64 fails { CryptoError } {
+priv fn ns_read_e(mut hs: NoiseHandshake, message: [u8], pos: u64) -> u64 needs { crypto.Crypto } fails { CryptoError } {
     if hs.has_re {
         fail .InvalidState
     }
@@ -407,7 +407,7 @@ pub fn noise_init_handshake(
 
 /// Processes the next outbound handshake message per Noise rev 34 §5.3 and §9.2.
 /// Operates in place; any processing failure wipes `hs` and sets `hs.failed = true`.
-pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fails { CryptoError } {
+pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError } {
     if hs.split_done || hs.failed {
         fail .InvalidState
     }
@@ -478,7 +478,7 @@ pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fai
 
 /// Processes the next inbound handshake message per Noise rev 34 §5.3 and §9.2.
 /// Operates in place; any processing failure wipes `hs` and sets `hs.failed = true`.
-pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fails { CryptoError } {
+pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError } {
     if hs.split_done || hs.failed {
         fail .InvalidState
     }
@@ -553,7 +553,7 @@ pub fn noise_remote_static(hs: NoiseHandshake) -> Option<[u8; 32]> {
 /// and wipes `hs`.
 priv fn ns_split_keys(
     mut hs: NoiseHandshake,
-) -> (bool, [u8; 32], [u8; 32], [u8; 32], Option<[u8; 32]>) fails { CryptoError } {
+) -> (bool, [u8; 32], [u8; 32], [u8; 32], Option<[u8; 32]>) needs { crypto.Crypto } fails { CryptoError } {
     let total: u8 = if hs.pattern == NoisePattern.IKpsk2 { 2u8 } else { 3u8 }
     if hs.split_done || hs.failed || hs.msg_index != total {
         fail .InvalidState
@@ -572,7 +572,7 @@ priv fn ns_split_keys(
 }
 
 /// Finalizes a completed handshake into an oriented transport session.
-pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError } {
+pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport needs { crypto.Crypto } fails { CryptoError } {
     let (is_init, k1, k2, hash, rs_opt) = ns_split_keys(mut hs)?
     let send_k: [u8; 32] = if is_init { k1 } else { k2 }
     let recv_k: [u8; 32] = if is_init { k2 } else { k1 }

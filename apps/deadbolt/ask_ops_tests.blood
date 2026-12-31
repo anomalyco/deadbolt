@@ -136,48 +136,52 @@ test "ao_select_approver_skips_recovery_root" {
 }
 
 test "ao_ask_input_and_vault_error_paths" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Clock.Test,
-        std.sys.Random = ao_test_DetRandom,
-        std.sys.Net.Live,
-    } {
-        assert try {
-            ao_ask("/ao_missing", "bad-addr", Option.None, "Google", Option.None, "login", 10u64)?
-            false
-        } catch { e => e == CliError.Usage }
-        assert try {
-            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.Some { value: "xy" }, "login", 10u64)?
-            false
-        } catch { e => e == CliError.Usage }
-        let long_q: str = ""
-        while long_q.len() <= db_sync.AP_MAX_QUERY { long_q.push_byte(97u8) }
-        assert try {
-            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, long_q, Option.None, "login", 10u64)?
-            false
-        } catch { e => e == CliError.Usage }
-        assert try {
-            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.None, "login", 10u64)?
-            false
-        } catch { e => e == CliError.NotFound }
-        assert !std.sys.Fs.exists(hx_join_path("/ao_missing", AO_ASK_KEY_FILE))?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Clock.Test,
+            std.sys.Random = ao_test_DetRandom,
+            std.sys.Net.Live,
+        } {
+            assert try {
+                ao_ask("/ao_missing", "bad-addr", Option.None, "Google", Option.None, "login", 10u64)?
+                false
+            } catch { e => e == CliError.Usage }
+            assert try {
+                ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.Some { value: "xy" }, "login", 10u64)?
+                false
+            } catch { e => e == CliError.Usage }
+            let long_q: str = ""
+            while long_q.len() <= db_sync.AP_MAX_QUERY { long_q.push_byte(97u8) }
+            assert try {
+                ao_ask("/ao_missing", "127.0.0.1:1", Option.None, long_q, Option.None, "login", 10u64)?
+                false
+            } catch { e => e == CliError.Usage }
+            assert try {
+                ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.None, "login", 10u64)?
+                false
+            } catch { e => e == CliError.NotFound }
+            assert !std.sys.Fs.exists(hx_join_path("/ao_missing", AO_ASK_KEY_FILE))?
+        }
     }
 }
 
 test "ao_approve_listen_and_usage_errors" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = ao_test_DetRandom,
-        std.sys.Net.Live,
-    } {
-        assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, Option.None, 10u64)?; false }
-            catch { e => e == CliError.Usage }
-        assert try { ao_approve("/ao_missing", "not-an-addr", Option.None, Option.None, Option.None, 10u64)?; false }
-            catch { e => e == CliError.Usage }
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = ao_test_DetRandom,
+            std.sys.Net.Live,
+        } {
+            assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, Option.None, 10u64)?; false }
+                catch { e => e == CliError.Usage }
+            assert try { ao_approve("/ao_missing", "not-an-addr", Option.None, Option.None, Option.None, 10u64)?; false }
+                catch { e => e == CliError.Usage }
+        }
     }
 }
 

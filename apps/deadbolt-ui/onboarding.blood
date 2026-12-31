@@ -152,7 +152,7 @@ priv fn dui_show_recovery(mut s: AppState, move words: Vec<str>, move key: str) 
     s.modal_error = ""
 }
 
-priv fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_create(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .CreateVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
     if dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), dir) { s.modal_error = "Choose an absolute path for the new vault."; return }
@@ -170,7 +170,7 @@ priv fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sy
     dui_show_recovery(mut s, move result.recovery_words, move result.secret_key_hex)
 }
 
-priv fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_recover(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .RecoverVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
     if dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), dir) { s.modal_error = "Choose the existing vault folder."; return }
@@ -225,7 +225,7 @@ priv fn dui_open_preview(mut s: AppState, message: str) {
     dui_explain(mut s, message)
 }
 
-priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.Env, std.sys.Fs } {
+priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { crypto.Crypto, std.sys.Env, std.sys.Fs } {
     let selected = try { deadbolt.la_use_vault(name)? }
     dui_lock_state(mut s)
     let fresh = dui_load_state_from_vault(path)
@@ -238,7 +238,7 @@ priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.En
     s = move fresh
 }
 
-priv fn dui_open_created(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_open_created(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .Recovery || !s.form.saved || s.form.hidden || s.is_demo { return }
     let created = move s.form.created
     s.form.created = .None

@@ -338,7 +338,7 @@ priv fn sft_a12(v: u8) -> [u8; 12] {
     out
 }
 
-priv fn sft_dgram_pair() -> (db_crypto.NoiseDatagramPair, db_crypto.NoiseDatagramPair) fails { db_crypto.CryptoError } {
+priv fn sft_dgram_pair() -> (db_crypto.NoiseDatagramPair, db_crypto.NoiseDatagramPair) needs { crypto.Crypto } fails { db_crypto.CryptoError } {
     let i_sk = sft_a32(0x11u8)
     let i_ek = sft_a32(0x12u8)
     let r_sk = sft_a32(0x21u8)
@@ -363,7 +363,7 @@ priv fn sft_dgram_pair() -> (db_crypto.NoiseDatagramPair, db_crypto.NoiseDatagra
     (move pi, move pr)
 }
 
-priv fn sft_mesh_pair() -> (MeshSession, MeshSession) fails { MeshError } {
+priv fn sft_mesh_pair() -> (MeshSession, MeshSession) needs { crypto.Crypto } fails { MeshError } {
     let (pi, pr) = try { sft_dgram_pair()? } catch { _ => fail .Crypto }
     let sa = msess_new(move pi)?
     let sb = try { msess_new(move pr)? } catch {
@@ -763,314 +763,320 @@ test "sft_lan_preference_and_hysteresis" {
 }
 
 test "sft_path_selector_verified_pong_ticks_and_session" {
-    let ep = Endpoint { ip: ms_ipv4(198u8, 51u8, 100u8, 10u8), port: 4100u16 }
-    let rogue = Endpoint { ip: ms_ipv4(198u8, 51u8, 100u8, 99u8), port: 4100u16 }
-    let ps = ps_new()
+    provide { crypto.Unaudited } {
+        let ep = Endpoint { ip: ms_ipv4(198u8, 51u8, 100u8, 10u8), port: 4100u16 }
+        let rogue = Endpoint { ip: ms_ipv4(198u8, 51u8, 100u8, 99u8), port: 4100u16 }
+        let ps = ps_new()
 
-    // Invalid and unregistered candidates/pongs rejected.
-    ps_add_candidate(mut ps, Endpoint { ip: ep.ip, port: 0u16 })
-    ps_add_candidate(mut ps, Endpoint { ip: 0u32, port: 4100u16 })
-    ps_add_candidate(mut ps, Endpoint { ip: 0xffff_ffffu32, port: 4100u16 })
-    assert ps.candidates.len() == 0u64
-    ps_on_pong(mut ps, rogue, 5u64, 100u64)
-    ps_record_ping(mut ps, sft_a12(1u8), rogue, 100u64)
-    assert ps.active == PathKind.Relay && ps.pending_pings.len() == 0u64
+        // Invalid and unregistered candidates/pongs rejected.
+        ps_add_candidate(mut ps, Endpoint { ip: ep.ip, port: 0u16 })
+        ps_add_candidate(mut ps, Endpoint { ip: 0u32, port: 4100u16 })
+        ps_add_candidate(mut ps, Endpoint { ip: 0xffff_ffffu32, port: 4100u16 })
+        assert ps.candidates.len() == 0u64
+        ps_on_pong(mut ps, rogue, 5u64, 100u64)
+        ps_record_ping(mut ps, sft_a12(1u8), rogue, 100u64)
+        assert ps.active == PathKind.Relay && ps.pending_pings.len() == 0u64
 
-    ps_add_candidate(mut ps, ep)
-    ps_on_pong(mut ps, ep, MESH_MAX_RTT_MS + 1u64, 100u64)
-    assert ps.active == PathKind.Relay
+        ps_add_candidate(mut ps, ep)
+        ps_on_pong(mut ps, ep, MESH_MAX_RTT_MS + 1u64, 100u64)
+        assert ps.active == PathKind.Relay
 
-    // Pending ping table bounded at MESH_MAX_PENDING_PINGS (32), dropping oldest.
-    for i: u64 in 0..35u64 {
-        ps_record_ping(mut ps, sft_a12(i.to_u8()), ep, 1000u64 + i)
+        // Pending ping table bounded at MESH_MAX_PENDING_PINGS (32), dropping oldest.
+        for i: u64 in 0..35u64 {
+            ps_record_ping(mut ps, sft_a12(i.to_u8()), ep, 1000u64 + i)
+        }
+        assert ps.pending_pings.len() == MESH_MAX_PENDING_PINGS
+        assert !ps_on_verified_pong(mut ps, ep, sft_a12(0u8), 1050u64)
+        assert !ps_on_verified_pong(mut ps, rogue, sft_a12(34u8), 1050u64)
+        assert !ps_on_verified_pong(mut ps, ep, sft_a12(3u8), 1000u64) // now_ms < sent_ms (1003)
+        assert !ps_on_verified_pong(mut ps, ep, sft_a12(3u8), 1050u64) // consumed on match
+
+        // Valid verified pong promotes Direct, clears punch_started_ms, and cannot replay.
+        ps.punch_started_ms = Option.Some { value: 900u64 }
+        assert ps_on_verified_pong(mut ps, ep, sft_a12(34u8), 1054u64)
+        assert ps.active == PathKind.Direct && ps.active_rtt_ms == 20u64
+        assert ps.last_pong_ms == 1054u64 && ps.punch_started_ms is Option.None
+        assert !ps_on_verified_pong(mut ps, ep, sft_a12(34u8), 1060u64)
+
+        // Oversize RTT (> MESH_MAX_RTT_MS) rejected in verified pong; rewind does not rewind last_pong_ms.
+        ps_record_ping(mut ps, sft_a12(90u8), ep, 1060u64)
+        assert !ps_on_verified_pong(mut ps, ep, sft_a12(90u8), 1060u64 + MESH_MAX_RTT_MS + 1u64)
+        ps_on_pong(mut ps, ep, 1u64, 999u64)
+        assert ps.last_pong_ms == 1054u64 && ps.active_rtt_ms == 20u64
+
+        // Repeated ticks at the same timestamp do not accumulate misses.
+        for _ in 0..5u64 {
+            assert ps_on_tick(mut ps, 1054u64 + 1500u64) == PathKind.Direct
+            assert ps.missed_pings == 1u32
+        }
+        assert ps_on_tick(mut ps, 500u64) == PathKind.Direct && ps.missed_pings == 0u32
+        // Sparse jump of >= 3 intervals fails over immediately and clears punch_started_ms.
+        ps.punch_started_ms = Option.Some { value: 2000u64 }
+        assert ps_on_tick(mut ps, 1054u64 + 5u64 * MESH_PING_INTERVAL_MS) == PathKind.Relay
+        assert ps.active_direct is Option.None && ps.punch_started_ms is Option.None
+
+        // MeshSession checks: swapped path_id rejected, getters match, missing active_direct fails,
+        // MessageLimit mapped, wipe clears candidates/pending_pings.
+        let (bad_pi, bad_pr) = try { sft_dgram_pair()? } catch { _ => fail MeshError.Crypto }
+        bad_pi.direct.path_id = db_crypto.NOISE_PATH_RELAY
+        assert (try { let _ = msess_new(move bad_pi)?; false } catch { e => e == MeshError.InvalidParam })
+        db_crypto.noise_wipe_datagram_pair(mut bad_pr)
+
+        let (sa, sb) = sft_mesh_pair()?
+        defer msess_wipe(mut sb)
+        assert db_crypto.ct_eq(msess_handshake_hash(sa), msess_handshake_hash(sb))
+        assert msess_remote_static(sa) is Option.Some
+        sa.selector.active = PathKind.Direct
+        sa.selector.active_direct = Option.None
+        assert (try { let _ = msess_send(mut sa, b"", b"x")?; false } catch { e => e == MeshError.Failed })
+        sa.selector.active = PathKind.Relay
+        let lim_pkt: [u8; 25] = [0u8; 25]
+        lim_pkt[0u64] = db_crypto.NOISE_PATH_RELAY
+        std.bytes.store_u64_le_slice(mut lim_pkt, 1u64, 0xffff_ffff_ffff_ffffu64)
+        assert (try { let _ = msess_recv(mut sb, PathKind.Relay, b"", lim_pkt)?; false } catch { e => e == MeshError.MessageLimit })
+        ps_add_candidate(mut sa.selector, ep)
+        ps_record_ping(mut sa.selector, sft_a12(5u8), ep, 10u64)
+        msess_wipe(mut sa)
+        assert sa.selector.candidates.len() == 0u64 && sa.selector.pending_pings.len() == 0u64
     }
-    assert ps.pending_pings.len() == MESH_MAX_PENDING_PINGS
-    assert !ps_on_verified_pong(mut ps, ep, sft_a12(0u8), 1050u64)
-    assert !ps_on_verified_pong(mut ps, rogue, sft_a12(34u8), 1050u64)
-    assert !ps_on_verified_pong(mut ps, ep, sft_a12(3u8), 1000u64) // now_ms < sent_ms (1003)
-    assert !ps_on_verified_pong(mut ps, ep, sft_a12(3u8), 1050u64) // consumed on match
-
-    // Valid verified pong promotes Direct, clears punch_started_ms, and cannot replay.
-    ps.punch_started_ms = Option.Some { value: 900u64 }
-    assert ps_on_verified_pong(mut ps, ep, sft_a12(34u8), 1054u64)
-    assert ps.active == PathKind.Direct && ps.active_rtt_ms == 20u64
-    assert ps.last_pong_ms == 1054u64 && ps.punch_started_ms is Option.None
-    assert !ps_on_verified_pong(mut ps, ep, sft_a12(34u8), 1060u64)
-
-    // Oversize RTT (> MESH_MAX_RTT_MS) rejected in verified pong; rewind does not rewind last_pong_ms.
-    ps_record_ping(mut ps, sft_a12(90u8), ep, 1060u64)
-    assert !ps_on_verified_pong(mut ps, ep, sft_a12(90u8), 1060u64 + MESH_MAX_RTT_MS + 1u64)
-    ps_on_pong(mut ps, ep, 1u64, 999u64)
-    assert ps.last_pong_ms == 1054u64 && ps.active_rtt_ms == 20u64
-
-    // Repeated ticks at the same timestamp do not accumulate misses.
-    for _ in 0..5u64 {
-        assert ps_on_tick(mut ps, 1054u64 + 1500u64) == PathKind.Direct
-        assert ps.missed_pings == 1u32
-    }
-    assert ps_on_tick(mut ps, 500u64) == PathKind.Direct && ps.missed_pings == 0u32
-    // Sparse jump of >= 3 intervals fails over immediately and clears punch_started_ms.
-    ps.punch_started_ms = Option.Some { value: 2000u64 }
-    assert ps_on_tick(mut ps, 1054u64 + 5u64 * MESH_PING_INTERVAL_MS) == PathKind.Relay
-    assert ps.active_direct is Option.None && ps.punch_started_ms is Option.None
-
-    // MeshSession checks: swapped path_id rejected, getters match, missing active_direct fails,
-    // MessageLimit mapped, wipe clears candidates/pending_pings.
-    let (bad_pi, bad_pr) = try { sft_dgram_pair()? } catch { _ => fail MeshError.Crypto }
-    bad_pi.direct.path_id = db_crypto.NOISE_PATH_RELAY
-    assert (try { let _ = msess_new(move bad_pi)?; false } catch { e => e == MeshError.InvalidParam })
-    db_crypto.noise_wipe_datagram_pair(mut bad_pr)
-
-    let (sa, sb) = sft_mesh_pair()?
-    defer msess_wipe(mut sb)
-    assert db_crypto.ct_eq(msess_handshake_hash(sa), msess_handshake_hash(sb))
-    assert msess_remote_static(sa) is Option.Some
-    sa.selector.active = PathKind.Direct
-    sa.selector.active_direct = Option.None
-    assert (try { let _ = msess_send(mut sa, b"", b"x")?; false } catch { e => e == MeshError.Failed })
-    sa.selector.active = PathKind.Relay
-    let lim_pkt: [u8; 25] = [0u8; 25]
-    lim_pkt[0u64] = db_crypto.NOISE_PATH_RELAY
-    std.bytes.store_u64_le_slice(mut lim_pkt, 1u64, 0xffff_ffff_ffff_ffffu64)
-    assert (try { let _ = msess_recv(mut sb, PathKind.Relay, b"", lim_pkt)?; false } catch { e => e == MeshError.MessageLimit })
-    ps_add_candidate(mut sa.selector, ep)
-    ps_record_ping(mut sa.selector, sft_a12(5u8), ep, 10u64)
-    msess_wipe(mut sa)
-    assert sa.selector.candidates.len() == 0u64 && sa.selector.pending_pings.len() == 0u64
 }
 
 test "sft_mid_transfer_failover_and_late_packets_64k" {
-    let (sa, sb) = sft_mesh_pair()?
-    defer msess_wipe(mut sa)
-    defer msess_wipe(mut sb)
-    let aad: [u8] = b"mesh-failover"
-    let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
-    let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
-    let chunk_sz: u64 = 1152u64
-    let blob = sft_make_blob(65536u64)
-    let hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(blob.view_of())? }
-    let sender = cws_new(hash, blob.len(), chunk_sz)?
-    let receiver = cwr_new(hash, blob.len(), chunk_sz)?
-    let seen_d: Vec<u64> = []
-    let seen_r: Vec<u64> = []
+    provide { crypto.Unaudited } {
+        let (sa, sb) = sft_mesh_pair()?
+        defer msess_wipe(mut sa)
+        defer msess_wipe(mut sb)
+        let aad: [u8] = b"mesh-failover"
+        let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
+        let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
+        let chunk_sz: u64 = 1152u64
+        let blob = sft_make_blob(65536u64)
+        let hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(blob.view_of())? }
+        let sender = cws_new(hash, blob.len(), chunk_sz)?
+        let receiver = cwr_new(hash, blob.len(), chunk_sz)?
+        let seen_d: Vec<u64> = []
+        let seen_r: Vec<u64> = []
 
-    let fab = sft_fabric_new(SftNatKind.None, SftNatKind.None, 20u64, 0u64, 0u64, 0u64, 6u64)
-    let now_ms: u64 = 0u64
-    let phase: u8 = 0u8 // 0=relay, 1=direct, 2=post-cut-relay
-    let late_direct_delivered: u64 = 0u64
-    let sent_direct: u64 = 0u64
-    let sent_relay: u64 = 0u64
-    let late_buf: Vec<Vec<u8>> = []
+        let fab = sft_fabric_new(SftNatKind.None, SftNatKind.None, 20u64, 0u64, 0u64, 0u64, 6u64)
+        let now_ms: u64 = 0u64
+        let phase: u8 = 0u8 // 0=relay, 1=direct, 2=post-cut-relay
+        let late_direct_delivered: u64 = 0u64
+        let sent_direct: u64 = 0u64
+        let sent_relay: u64 = 0u64
+        let late_buf: Vec<Vec<u8>> = []
 
-    for _ in 0..800u64 {
-        if phase == 0u8 && sender.acked_count >= 4u64 {
-            ps_add_candidate(mut sa.selector, ep_b)
-            ps_add_candidate(mut sb.selector, ep_a)
-            let t_sent: u64 = if now_ms >= 20u64 { now_ms - 20u64 } else { 0u64 }
-            ps_record_ping(mut sa.selector, sft_a12(0x81u8), ep_b, t_sent)
-            ps_record_ping(mut sb.selector, sft_a12(0x82u8), ep_a, t_sent)
-            assert ps_on_verified_pong(mut sa.selector, ep_b, sft_a12(0x81u8), now_ms)
-            assert ps_on_verified_pong(mut sb.selector, ep_a, sft_a12(0x82u8), now_ms)
-            assert sa.selector.active == PathKind.Direct
-            phase = 1u8
-        }
-        if phase == 1u8 && sender.acked_count >= sender.num_chunks / 2u64 {
-            // Capture 2 in-flight direct packets and refresh keepalive before cutting direct link.
-            ps_record_ping(mut sa.selector, sft_a12(0x83u8), ep_b, now_ms)
-            assert ps_on_verified_pong(mut sa.selector, ep_b, sft_a12(0x83u8), now_ms)
-            let (_, lp1) = msess_send(mut sa, aad, b"\x00late-1")?
-            sft_check_unique_nonce(lp1.view_of(), mut seen_d, mut seen_r)
-            let (_, lp2) = msess_send(mut sa, aad, b"\x00late-2")?
-            sft_check_unique_nonce(lp2.view_of(), mut seen_d, mut seen_r)
-            late_buf.push(lp1)
-            late_buf.push(lp2)
-            fab.direct_cut = true
-            // Miss 3 pings -> fails back to Relay.
-            let t_ping: u64 = now_ms + MESH_PING_INTERVAL_MS
-            assert ps_on_tick(mut sa.selector, t_ping) == PathKind.Direct
-            assert ps_on_tick(mut sa.selector, t_ping + MESH_PING_INTERVAL_MS) == PathKind.Direct
-            assert ps_on_tick(mut sa.selector, t_ping + 2u64 * MESH_PING_INTERVAL_MS) == PathKind.Relay
-            now_ms = t_ping + 2u64 * MESH_PING_INTERVAL_MS
-            // Deliver the 2 late in-flight Direct packets cleanly after failover.
-            for li: u64 in 0..late_buf.len() {
-                let pt = msess_recv(mut sb, PathKind.Direct, aad, late_buf[li].view_of())?
-                assert pt.len() == 7u64
-                late_direct_delivered += 1u64
+        for _ in 0..800u64 {
+            if phase == 0u8 && sender.acked_count >= 4u64 {
+                ps_add_candidate(mut sa.selector, ep_b)
+                ps_add_candidate(mut sb.selector, ep_a)
+                let t_sent: u64 = if now_ms >= 20u64 { now_ms - 20u64 } else { 0u64 }
+                ps_record_ping(mut sa.selector, sft_a12(0x81u8), ep_b, t_sent)
+                ps_record_ping(mut sb.selector, sft_a12(0x82u8), ep_a, t_sent)
+                assert ps_on_verified_pong(mut sa.selector, ep_b, sft_a12(0x81u8), now_ms)
+                assert ps_on_verified_pong(mut sb.selector, ep_a, sft_a12(0x82u8), now_ms)
+                assert sa.selector.active == PathKind.Direct
+                phase = 1u8
             }
-            phase = 2u8
-        }
+            if phase == 1u8 && sender.acked_count >= sender.num_chunks / 2u64 {
+                // Capture 2 in-flight direct packets and refresh keepalive before cutting direct link.
+                ps_record_ping(mut sa.selector, sft_a12(0x83u8), ep_b, now_ms)
+                assert ps_on_verified_pong(mut sa.selector, ep_b, sft_a12(0x83u8), now_ms)
+                let (_, lp1) = msess_send(mut sa, aad, b"\x00late-1")?
+                sft_check_unique_nonce(lp1.view_of(), mut seen_d, mut seen_r)
+                let (_, lp2) = msess_send(mut sa, aad, b"\x00late-2")?
+                sft_check_unique_nonce(lp2.view_of(), mut seen_d, mut seen_r)
+                late_buf.push(lp1)
+                late_buf.push(lp2)
+                fab.direct_cut = true
+                // Miss 3 pings -> fails back to Relay.
+                let t_ping: u64 = now_ms + MESH_PING_INTERVAL_MS
+                assert ps_on_tick(mut sa.selector, t_ping) == PathKind.Direct
+                assert ps_on_tick(mut sa.selector, t_ping + MESH_PING_INTERVAL_MS) == PathKind.Direct
+                assert ps_on_tick(mut sa.selector, t_ping + 2u64 * MESH_PING_INTERVAL_MS) == PathKind.Relay
+                now_ms = t_ping + 2u64 * MESH_PING_INTERVAL_MS
+                // Deliver the 2 late in-flight Direct packets cleanly after failover.
+                for li: u64 in 0..late_buf.len() {
+                    let pt = msess_recv(mut sb, PathKind.Direct, aad, late_buf[li].view_of())?
+                    assert pt.len() == 7u64
+                    late_direct_delivered += 1u64
+                }
+                phase = 2u8
+            }
 
-        let to_send = cws_next_to_send(mut sender, now_ms)
-        for i: u64 in 0..to_send.len() {
-            let plain = sft_pack_data(to_send[i], blob.view_of(), chunk_sz)
-            let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
-            assert pkt.len() <= MESH_MAX_UDP_PAYLOAD
-            sft_check_unique_nonce(pkt.view_of(), mut seen_d, mut seen_r)
-            if path == PathKind.Direct {
-                sent_direct += 1u64
-                if !fab.direct_cut {
+            let to_send = cws_next_to_send(mut sender, now_ms)
+            for i: u64 in 0..to_send.len() {
+                let plain = sft_pack_data(to_send[i], blob.view_of(), chunk_sz)
+                let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
+                assert pkt.len() <= MESH_MAX_UDP_PAYLOAD
+                sft_check_unique_nonce(pkt.view_of(), mut seen_d, mut seen_r)
+                if path == PathKind.Direct {
+                    sent_direct += 1u64
+                    if !fab.direct_cut {
+                        sft_enqueue_wire(mut fab, now_ms, SFT_NODE_B, path, ep_a, pkt)
+                    }
+                } else {
+                    sent_relay += 1u64
                     sft_enqueue_wire(mut fab, now_ms, SFT_NODE_B, path, ep_a, pkt)
                 }
-            } else {
-                sent_relay += 1u64
-                sft_enqueue_wire(mut fab, now_ms, SFT_NODE_B, path, ep_a, pkt)
             }
-        }
 
-        loop {
-            let Option.Some { value: pkt } = sft_pop_due(mut fab, now_ms) else { break }
-            if pkt.to_node == SFT_NODE_B {
-                if pkt.path == PathKind.Direct && fab.direct_cut {
-                    continue
-                }
-                let pt = msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())?
-                if pt.len() >= 5u64 && pt[0u64] == 1u8 {
-                    let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
-                    let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
-                    let ack_plain = sft_pack_ack(idx)
-                    let (apath, apkt) = msess_send(mut sb, aad, ack_plain.view_of())?
-                    let send_path: PathKind = if apath == PathKind.Direct && fab.direct_cut { PathKind.Relay } else { apath }
-                    if send_path == PathKind.Relay && apath == PathKind.Direct {
-                        ps_reset_for_network_change(mut sb.selector)
-                        let (rp, rpkt) = msess_send(mut sb, aad, ack_plain.view_of())?
-                        sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, rp, ep_b, rpkt)
-                    } else {
-                        sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, apath, ep_b, apkt)
+            loop {
+                let Option.Some { value: pkt } = sft_pop_due(mut fab, now_ms) else { break }
+                if pkt.to_node == SFT_NODE_B {
+                    if pkt.path == PathKind.Direct && fab.direct_cut {
+                        continue
+                    }
+                    let pt = msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())?
+                    if pt.len() >= 5u64 && pt[0u64] == 1u8 {
+                        let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
+                        let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
+                        let ack_plain = sft_pack_ack(idx)
+                        let (apath, apkt) = msess_send(mut sb, aad, ack_plain.view_of())?
+                        let send_path: PathKind = if apath == PathKind.Direct && fab.direct_cut { PathKind.Relay } else { apath }
+                        if send_path == PathKind.Relay && apath == PathKind.Direct {
+                            ps_reset_for_network_change(mut sb.selector)
+                            let (rp, rpkt) = msess_send(mut sb, aad, ack_plain.view_of())?
+                            sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, rp, ep_b, rpkt)
+                        } else {
+                            sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, apath, ep_b, apkt)
+                        }
+                    }
+                } else if pkt.to_node == SFT_NODE_A {
+                    let pt = msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())?
+                    if pt.len() == 5u64 && pt[0u64] == 2u8 {
+                        let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
+                        cws_on_ack(mut sender, idx)
                     }
                 }
-            } else if pkt.to_node == SFT_NODE_A {
-                let pt = msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())?
-                if pt.len() == 5u64 && pt[0u64] == 2u8 {
-                    let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
-                    cws_on_ack(mut sender, idx)
-                }
             }
+            if cws_is_done(sender) && phase == 2u8 {
+                break
+            }
+            now_ms += 20u64
         }
-        if cws_is_done(sender) && phase == 2u8 {
-            break
-        }
-        now_ms += 20u64
-    }
 
-    assert cws_is_done(sender)
-    assert late_direct_delivered == 2u64
-    assert sent_direct > 0u64 && sent_relay > 0u64
-    let assembled = cwr_finish(move receiver)?
-    assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
+        assert cws_is_done(sender)
+        assert late_direct_delivered == 2u64
+        assert sent_direct > 0u64 && sent_relay > 0u64
+        let assembled = cwr_finish(move receiver)?
+        assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
+    }
 }
 
 test "sft_lossy_aimd_transfer_128k" {
-    let (sa, sb) = sft_mesh_pair()?
-    defer msess_wipe(mut sa)
-    defer msess_wipe(mut sb)
-    let aad: [u8] = b"mesh-aimd"
-    let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
-    let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
-    let chunk_sz: u64 = 1152u64
-    let blob = sft_make_blob(128000u64) // 112 chunks x 1,152 B (last chunk 128 B)
-    let hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(blob.view_of())? }
-    let sender = cws_new(hash, blob.len(), chunk_sz)?
-    let receiver = cwr_new(hash, blob.len(), chunk_sz)?
-    assert sender.num_chunks == 112u64
+    provide { crypto.Unaudited } {
+        let (sa, sb) = sft_mesh_pair()?
+        defer msess_wipe(mut sa)
+        defer msess_wipe(mut sb)
+        let aad: [u8] = b"mesh-aimd"
+        let ep_a = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 1u8), port: 40000u16 }
+        let ep_b = Endpoint { ip: ms_ipv4(203u8, 0u8, 113u8, 2u8), port: 50000u16 }
+        let chunk_sz: u64 = 1152u64
+        let blob = sft_make_blob(128000u64) // 112 chunks x 1,152 B (last chunk 128 B)
+        let hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(blob.view_of())? }
+        let sender = cws_new(hash, blob.len(), chunk_sz)?
+        let receiver = cwr_new(hash, blob.len(), chunk_sz)?
+        assert sender.num_chunks == 112u64
 
-    // 100 ms RTT (50 ms one-way), 20 ms jitter (reordering), 5% drop, 5% dup.
-    let fab = sft_fabric_new(SftNatKind.None, SftNatKind.None, 50u64, 20u64, 5u64, 5u64, 777u64)
-    let now_ms: u64 = 0u64
-    let total_sent: u64 = 0u64
-    let replay_rejected: u64 = 0u64
-    let max_cwnd: u64 = sender.cwnd
+        // 100 ms RTT (50 ms one-way), 20 ms jitter (reordering), 5% drop, 5% dup.
+        let fab = sft_fabric_new(SftNatKind.None, SftNatKind.None, 50u64, 20u64, 5u64, 5u64, 777u64)
+        let now_ms: u64 = 0u64
+        let total_sent: u64 = 0u64
+        let replay_rejected: u64 = 0u64
+        let max_cwnd: u64 = sender.cwnd
 
-    for _ in 0..12000u64 {
-        let to_send = cws_next_to_send(mut sender, now_ms)
-        for i: u64 in 0..to_send.len() {
-            let plain = sft_pack_data(to_send[i], blob.view_of(), chunk_sz)
-            let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
-            assert pkt.len() <= MESH_MAX_UDP_PAYLOAD
-            total_sent += 1u64
-            sft_enqueue_wire(mut fab, now_ms, SFT_NODE_B, path, ep_a, pkt)
-        }
-        loop {
-            let Option.Some { value: pkt } = sft_pop_due(mut fab, now_ms) else { break }
-            if pkt.to_node == SFT_NODE_B {
-                let dec: Option<Vec<u8>> = try {
-                    Option.Some { value: msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())? }
-                } catch {
-                    err => if err == MeshError.Crypto { Option.None } else { fail err }
-                }
-                let Option.Some { value: pt } = dec else {
-                    replay_rejected += 1u64
-                    continue
-                }
-                if pt.len() >= 5u64 && pt[0u64] == 1u8 {
-                    let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
-                    let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
-                    let ack_plain = sft_pack_ack(idx)
-                    let (apath, apkt) = msess_send(mut sb, aad, ack_plain.view_of())?
-                    sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, apath, ep_b, apkt)
-                }
-            } else if pkt.to_node == SFT_NODE_A {
-                let dec: Option<Vec<u8>> = try {
-                    Option.Some { value: msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())? }
-                } catch {
-                    err => if err == MeshError.Crypto { Option.None } else { fail err }
-                }
-                let Option.Some { value: pt } = dec else {
-                    replay_rejected += 1u64
-                    continue
-                }
-                if pt.len() == 5u64 && pt[0u64] == 2u8 {
-                    let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
-                    cws_on_ack(mut sender, idx)
-                    if sender.cwnd > max_cwnd {
-                        max_cwnd = sender.cwnd
+        for _ in 0..12000u64 {
+            let to_send = cws_next_to_send(mut sender, now_ms)
+            for i: u64 in 0..to_send.len() {
+                let plain = sft_pack_data(to_send[i], blob.view_of(), chunk_sz)
+                let (path, pkt) = msess_send(mut sa, aad, plain.view_of())?
+                assert pkt.len() <= MESH_MAX_UDP_PAYLOAD
+                total_sent += 1u64
+                sft_enqueue_wire(mut fab, now_ms, SFT_NODE_B, path, ep_a, pkt)
+            }
+            loop {
+                let Option.Some { value: pkt } = sft_pop_due(mut fab, now_ms) else { break }
+                if pkt.to_node == SFT_NODE_B {
+                    let dec: Option<Vec<u8>> = try {
+                        Option.Some { value: msess_recv(mut sb, pkt.path, aad, pkt.payload.view_of())? }
+                    } catch {
+                        err => if err == MeshError.Crypto { Option.None } else { fail err }
+                    }
+                    let Option.Some { value: pt } = dec else {
+                        replay_rejected += 1u64
+                        continue
+                    }
+                    if pt.len() >= 5u64 && pt[0u64] == 1u8 {
+                        let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
+                        let _ = cwr_on_chunk(mut receiver, idx, pt.view_of()[5u64..pt.len()])?
+                        let ack_plain = sft_pack_ack(idx)
+                        let (apath, apkt) = msess_send(mut sb, aad, ack_plain.view_of())?
+                        sft_enqueue_wire(mut fab, now_ms, SFT_NODE_A, apath, ep_b, apkt)
+                    }
+                } else if pkt.to_node == SFT_NODE_A {
+                    let dec: Option<Vec<u8>> = try {
+                        Option.Some { value: msess_recv(mut sa, pkt.path, aad, pkt.payload.view_of())? }
+                    } catch {
+                        err => if err == MeshError.Crypto { Option.None } else { fail err }
+                    }
+                    let Option.Some { value: pt } = dec else {
+                        replay_rejected += 1u64
+                        continue
+                    }
+                    if pt.len() == 5u64 && pt[0u64] == 2u8 {
+                        let idx: u64 = ms_read_u32_be(pt.view_of(), 1u64).to_u64()
+                        cws_on_ack(mut sender, idx)
+                        if sender.cwnd > max_cwnd {
+                            max_cwnd = sender.cwnd
+                        }
                     }
                 }
             }
+            if cws_is_done(sender) {
+                break
+            }
+            now_ms += 10u64
         }
-        if cws_is_done(sender) {
-            break
-        }
-        now_ms += 10u64
+
+        assert cws_is_done(sender)
+        assert fab.dropped > 0u64
+        assert fab.duped > 0u64 && replay_rejected > 0u64
+        assert total_sent > sender.num_chunks
+        assert max_cwnd > CW_INIT_CWND
+        let assembled = cwr_finish(move receiver)?
+        assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
+
+        // Minimum chunk size (< 64) rejected on sender and receiver.
+        assert (try { let _ = cws_new(hash, 128u64, 63u64)?; false } catch { e => e == MeshError.InvalidParam })
+        assert (try { let _ = cwr_new(hash, 128u64, 1u64)?; false } catch { e => e == MeshError.InvalidParam })
+
+        // Exponential RTO backoff capped at CW_MAX_RTO_MS, once-per-epoch cwnd halving, reset on ACK.
+        let bs = cws_new(hash, 640u64, MESH_MIN_CHUNK_SIZE)?
+        bs.cwnd = 8u64
+        let _ = cws_next_to_send(mut bs, 0u64)
+        let _ = cws_next_to_send(mut bs, 250u64) // first timeout: cwnd 8->4, rto 250->500
+        assert bs.cwnd == 4u64 && bs.rto_ms == 500u64 && bs.last_loss_ms == Option.Some { value: 250u64 }
+        let _ = cws_next_to_send(mut bs, 750u64) // second timeout: cwnd 4->2, rto 500->1000
+        assert bs.cwnd == 2u64 && bs.rto_ms == 1000u64
+        let _ = cws_next_to_send(mut bs, 1750u64) // 2000
+        let _ = cws_next_to_send(mut bs, 3750u64) // 4000
+        let _ = cws_next_to_send(mut bs, 7750u64) // 8000
+        let _ = cws_next_to_send(mut bs, 15750u64) // capped at 8000
+        assert bs.rto_ms == CW_MAX_RTO_MS
+        // Additional timeout inside recovery epoch does not halve cwnd again.
+        bs.cwnd = 8u64
+        bs.inflight.push(InflightChunk { idx: 9u64, sent_ms: 0u64 })
+        let _ = cws_next_to_send(mut bs, 16000u64) // 16000 - 15750 = 250 < 8000
+        assert bs.cwnd == 8u64
+        // Fresh ACK resets RTO back to CW_DEFAULT_RTO_MS.
+        cws_on_ack(mut bs, 0u64)
+        assert bs.rto_ms == CW_DEFAULT_RTO_MS
+
+        // Explicit receiver duplicate-chunk idempotency & hash mismatch check.
+        let bad_hash = db_vault.BlobHash { bytes: sft_a32(0xffu8) }
+        let r2 = cwr_new(bad_hash, 4u64, MESH_MIN_CHUNK_SIZE)?
+        assert cwr_on_chunk(mut r2, 0u64, b"abcd")?
+        assert cwr_on_chunk(mut r2, 0u64, b"abcd")?
+        assert (try { let _ = cwr_finish(move r2)?; false } catch { e => e == MeshError.HashMismatch })
     }
-
-    assert cws_is_done(sender)
-    assert fab.dropped > 0u64
-    assert fab.duped > 0u64 && replay_rejected > 0u64
-    assert total_sent > sender.num_chunks
-    assert max_cwnd > CW_INIT_CWND
-    let assembled = cwr_finish(move receiver)?
-    assert assembled.len() == blob.len() && db_crypto.ct_eq(assembled.view_of(), blob.view_of())
-
-    // Minimum chunk size (< 64) rejected on sender and receiver.
-    assert (try { let _ = cws_new(hash, 128u64, 63u64)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = cwr_new(hash, 128u64, 1u64)?; false } catch { e => e == MeshError.InvalidParam })
-
-    // Exponential RTO backoff capped at CW_MAX_RTO_MS, once-per-epoch cwnd halving, reset on ACK.
-    let bs = cws_new(hash, 640u64, MESH_MIN_CHUNK_SIZE)?
-    bs.cwnd = 8u64
-    let _ = cws_next_to_send(mut bs, 0u64)
-    let _ = cws_next_to_send(mut bs, 250u64) // first timeout: cwnd 8->4, rto 250->500
-    assert bs.cwnd == 4u64 && bs.rto_ms == 500u64 && bs.last_loss_ms == Option.Some { value: 250u64 }
-    let _ = cws_next_to_send(mut bs, 750u64) // second timeout: cwnd 4->2, rto 500->1000
-    assert bs.cwnd == 2u64 && bs.rto_ms == 1000u64
-    let _ = cws_next_to_send(mut bs, 1750u64) // 2000
-    let _ = cws_next_to_send(mut bs, 3750u64) // 4000
-    let _ = cws_next_to_send(mut bs, 7750u64) // 8000
-    let _ = cws_next_to_send(mut bs, 15750u64) // capped at 8000
-    assert bs.rto_ms == CW_MAX_RTO_MS
-    // Additional timeout inside recovery epoch does not halve cwnd again.
-    bs.cwnd = 8u64
-    bs.inflight.push(InflightChunk { idx: 9u64, sent_ms: 0u64 })
-    let _ = cws_next_to_send(mut bs, 16000u64) // 16000 - 15750 = 250 < 8000
-    assert bs.cwnd == 8u64
-    // Fresh ACK resets RTO back to CW_DEFAULT_RTO_MS.
-    cws_on_ack(mut bs, 0u64)
-    assert bs.rto_ms == CW_DEFAULT_RTO_MS
-
-    // Explicit receiver duplicate-chunk idempotency & hash mismatch check.
-    let bad_hash = db_vault.BlobHash { bytes: sft_a32(0xffu8) }
-    let r2 = cwr_new(bad_hash, 4u64, MESH_MIN_CHUNK_SIZE)?
-    assert cwr_on_chunk(mut r2, 0u64, b"abcd")?
-    assert cwr_on_chunk(mut r2, 0u64, b"abcd")?
-    assert (try { let _ = cwr_finish(move r2)?; false } catch { e => e == MeshError.HashMismatch })
 }

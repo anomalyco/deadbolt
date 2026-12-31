@@ -73,7 +73,7 @@ priv fn rc_try_unwrap_rec_key_into(
     rec_dev_id: db_vault.DeviceId,
     rec_kem_sk: [u8; 32],
     mut out: [u8; 32],
-) -> bool fails { CliError } {
+) -> bool needs { crypto.Crypto } fails { CliError } {
     for i in 0..manifest.wrapped_keys.len() {
         if manifest.wrapped_keys[i].device_id == rec_dev_id {
             let k_e: [u8; 32] = try {
@@ -93,7 +93,7 @@ priv fn rc_unwrap_rec_key(
     latest: db_vault.EpochManifest,
     rec_dev_id: db_vault.DeviceId,
     rec_kem_sk: [u8; 32],
-) -> [u8; 32] fails { CliError } {
+) -> [u8; 32] needs { crypto.Crypto } fails { CliError } {
     let k_e: [u8; 32] = [0u8; 32]
     if !rc_try_unwrap_rec_key_into(latest, rec_dev_id, rec_kem_sk, mut k_e)? {
         db_crypto.wipe_bytes(mut k_e)
@@ -108,7 +108,7 @@ priv fn rc_is_valid_genesis(
     rec_dev_id: db_vault.DeviceId,
     rec_kem_pk: [u8; 32],
     rec_noise_pk: [u8; 32],
-) -> bool fails { CliError } {
+) -> bool needs { crypto.Crypto } fails { CliError } {
     if m.version != db_vault.VAULT_VERSION || m.seq != 0u64 || m.signer != rec_dev_id { return false }
     let ok: bool = try {
         db_vault.epoch_verify_genesis(m, rec_pk)?
@@ -141,7 +141,7 @@ priv fn rc_scan_genesis(
     rec_dev_id: db_vault.DeviceId,
     rec_kem_pk: [u8; 32],
     rec_noise_pk: [u8; 32],
-) -> RcCandidate needs { std.sys.Fs } fails { CliError } {
+) -> RcCandidate needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let objects_dir = hx_join_path(sh.root, "objects")
     let shards = rc_list_dir(objects_dir)?
     let found: Vec<RcCandidate> = []
@@ -179,7 +179,7 @@ priv fn rc_scan_child(
     locked_gn: [u8; 32],
     rec_dev_id: db_vault.DeviceId,
     rec_kem_sk: [u8; 32],
-) -> Option<RcCandidate> needs { std.sys.Fs } fails { CliError } {
+) -> Option<RcCandidate> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let target_seq: u64 = current.seq + 1u64
     let objects_dir = hx_join_path(sh.root, "objects")
     let shards = rc_list_dir(objects_dir)?
@@ -254,7 +254,7 @@ priv fn rc_discover_chain(
     rec_kem_pk: [u8; 32],
     rec_noise_pk: [u8; 32],
     rec_kem_sk: [u8; 32],
-) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>, Vec<db_vault.BlobHash>) needs { std.sys.Fs } fails { CliError } {
+) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>, Vec<db_vault.BlobHash>) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let gen = rc_scan_genesis(sh, rec_pk, rec_dev_id, rec_kem_pk, rec_noise_pk)?
     let RcCandidate { manifest: gm, hash: gh, eid: ge } = move gen
     let locked_vid = gm.vault_id
@@ -316,7 +316,7 @@ priv fn rc_load_latest_head(
     vault_id: db_vault.VaultId,
     chain: [db_vault.EpochManifest],
     chain_ids: [db_vault.EpochId],
-) -> db_store.LocalHead needs { std.sys.Fs } fails { CliError } {
+) -> db_store.LocalHead needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let heads_dir = hx_join_path(sh.root, "heads")
     let entries = try { std.sys.Fs.list(heads_dir)? } catch { err => fail bt_map_io(err) }
     let seqs: Vec<u64> = []
@@ -385,7 +385,7 @@ pub fn rc_recover_headless(
     vault_dir: str,
     words_str: str,
     move password: Vec<u8>,
-) -> RcRecoverResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> RcRecoverResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -535,7 +535,7 @@ pub fn rc_recover(
     vault_dir: str,
     words_str: str,
     move password: Vec<u8>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let _ = vo_select_kdf()
     let res = rc_recover_headless(vault_dir, words_str, move password)?
     let vid_hex = res.vault_id_hex

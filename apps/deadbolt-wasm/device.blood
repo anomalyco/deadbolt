@@ -123,7 +123,7 @@ priv fn dbw_write_out(res: [u8], mut out: [u8], mut written: u64) -> bool {
 /// Runs one JSON request against device `h`. Returns `0`, `DBW_BUFFER_TOO_SMALL` (the
 /// response stays pending: call again with an empty `req` and a buffer of `written` bytes),
 /// or `DBW_BAD_HANDLE`.
-pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 {
+pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 needs { crypto.Crypto } {
     let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
     let rc: i32 = if req.len() == 0u64 {
         dbw_take_pending(mut dev, mut out, mut written)
@@ -148,7 +148,7 @@ pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) 
 
 /// Native variant of `dbw_device_call_impl` (`db_ffi`): runs on the caller's system layers.
 pub fn dbw_device_call_sys(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
 {
     let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
     let rc: i32 = if req.len() == 0u64 {
@@ -212,7 +212,7 @@ priv fn dbw_device_prep(mut dev: DbwDevice, req: [u8]) -> Result<(std.json.Value
 }
 
 priv fn dbw_device_dispatch_safe(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
 {
     match try { dbw_device_dispatch(mut dev, req)? } {
         .Ok(res) => res,

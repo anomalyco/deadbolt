@@ -221,89 +221,91 @@ test "eb_t_peers_persistence_roundtrip" {
 }
 
 test "eb_t_vault_export_and_apply_roundtrip" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        let sk_a: str = fo_t_setup("/eb_va")?
-        let sess_a = la_unlock("/eb_va", "master-pass-10b", sk_a)?
-        defer la_wipe(mut sess_a)
-        let id_hex: str = la_add_item(
-            sess_a, "Mail", "kit@example.test", "SuperSecret!1", "https://mail.example.test", "inbox", "login",
-        )?
-        let exp: Vec<EbRecord> = eb_export_vault(sess_a)?
-        assert exp.len() == 1u64
-        assert hx_encode(exp[0u64].id) == id_hex
-        assert exp[0u64].template == "login"
-        assert exp[0u64].title == "Mail"
-        assert exp[0u64].username == "kit@example.test"
-        assert exp[0u64].password == "SuperSecret!1"
-        assert exp[0u64].url == "https://mail.example.test"
-        assert exp[0u64].notes == "inbox"
-        assert exp[0u64].updated_at >= 1_700_000_000_000u64
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            let sk_a: str = fo_t_setup("/eb_va")?
+            let sess_a = la_unlock("/eb_va", "master-pass-10b", sk_a)?
+            defer la_wipe(mut sess_a)
+            let id_hex: str = la_add_item(
+                sess_a, "Mail", "kit@example.test", "SuperSecret!1", "https://mail.example.test", "inbox", "login",
+            )?
+            let exp: Vec<EbRecord> = eb_export_vault(sess_a)?
+            assert exp.len() == 1u64
+            assert hx_encode(exp[0u64].id) == id_hex
+            assert exp[0u64].template == "login"
+            assert exp[0u64].title == "Mail"
+            assert exp[0u64].username == "kit@example.test"
+            assert exp[0u64].password == "SuperSecret!1"
+            assert exp[0u64].url == "https://mail.example.test"
+            assert exp[0u64].notes == "inbox"
+            assert exp[0u64].updated_at >= 1_700_000_000_000u64
 
-        // Apply exported record into a second vault and verify round-trip + idempotency.
-        let sk_b: str = fo_t_setup("/eb_vb")?
-        let sess_b = la_unlock("/eb_vb", "master-pass-10b", sk_b)?
-        defer la_wipe(mut sess_b)
-        let (up1, del1) = eb_apply_remote(sess_b, exp.view_of())?
-        assert up1 == 1u64 && del1 == 0u64
-        let (up2, del2) = eb_apply_remote(sess_b, exp.view_of())?
-        assert up2 == 0u64 && del2 == 0u64
-        let exp_b: Vec<EbRecord> = eb_export_vault(sess_b)?
-        assert exp_b.len() == 1u64 && exp_b[0u64] == exp[0u64]
+            // Apply exported record into a second vault and verify round-trip + idempotency.
+            let sk_b: str = fo_t_setup("/eb_vb")?
+            let sess_b = la_unlock("/eb_vb", "master-pass-10b", sk_b)?
+            defer la_wipe(mut sess_b)
+            let (up1, del1) = eb_apply_remote(sess_b, exp.view_of())?
+            assert up1 == 1u64 && del1 == 0u64
+            let (up2, del2) = eb_apply_remote(sess_b, exp.view_of())?
+            assert up2 == 0u64 && del2 == 0u64
+            let exp_b: Vec<EbRecord> = eb_export_vault(sess_b)?
+            assert exp_b.len() == 1u64 && exp_b[0u64] == exp[0u64]
 
-        // Apply newer remote edit (with tags) and verify it updates in place.
-        let edit_ts: u64 = exp[0u64].updated_at + 10_000u64
-        let edited = eb_t_rec(0u8, edit_ts, "Mail2", "NewPass!2", ["work", "alpha"])
-        edited.id = exp[0u64].id
-        let (up3, del3) = eb_apply_remote(sess_b, [edited])?
-        assert up3 == 1u64 && del3 == 0u64
-        let exp_b2: Vec<EbRecord> = eb_export_vault(sess_b)?
-        assert exp_b2[0u64].title == "Mail2" && exp_b2[0u64].password == "NewPass!2"
-        assert exp_b2[0u64].tags.len() == 2u64 && exp_b2[0u64].tags[0u64] == "alpha" && exp_b2[0u64].tags[1u64] == "work"
+            // Apply newer remote edit (with tags) and verify it updates in place.
+            let edit_ts: u64 = exp[0u64].updated_at + 10_000u64
+            let edited = eb_t_rec(0u8, edit_ts, "Mail2", "NewPass!2", ["work", "alpha"])
+            edited.id = exp[0u64].id
+            let (up3, del3) = eb_apply_remote(sess_b, [edited])?
+            assert up3 == 1u64 && del3 == 0u64
+            let exp_b2: Vec<EbRecord> = eb_export_vault(sess_b)?
+            assert exp_b2[0u64].title == "Mail2" && exp_b2[0u64].password == "NewPass!2"
+            assert exp_b2[0u64].tags.len() == 2u64 && exp_b2[0u64].tags[0u64] == "alpha" && exp_b2[0u64].tags[1u64] == "work"
 
-        // Apply newer remote tombstone: moves to Trash (not permanent delete) and preserves restore.
-        let tomb_ts: u64 = edit_ts + 10_500u64
-        let tomb = eb_t_tomb(0u8, tomb_ts)
-        tomb.id = exp[0u64].id
-        let (up4, del4) = eb_apply_remote(sess_b, [tomb])?
-        assert up4 == 0u64 && del4 == 1u64
-        assert eb_export_vault(sess_b)?.len() == 0u64
-        assert la_list_trash(sess_b)?.len() == 1u64
+            // Apply newer remote tombstone: moves to Trash (not permanent delete) and preserves restore.
+            let tomb_ts: u64 = edit_ts + 10_500u64
+            let tomb = eb_t_tomb(0u8, tomb_ts)
+            tomb.id = exp[0u64].id
+            let (up4, del4) = eb_apply_remote(sess_b, [tomb])?
+            assert up4 == 0u64 && del4 == 1u64
+            assert eb_export_vault(sess_b)?.len() == 0u64
+            assert la_list_trash(sess_b)?.len() == 1u64
 
-        // Same-second trash -> export -> restore -> re-apply tombstone keeps the restored item.
-        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
-        la_trash_item(sess_a, id_hex)?
-        let trashed_exp: Vec<EbRecord> = eb_export_all(sess_a)?
-        assert trashed_exp.len() == 1u64 && trashed_exp[0u64].deleted
-        la_restore_item(sess_a, id_hex)?
-        let (up5, del5) = eb_apply_remote(sess_a, trashed_exp.view_of())?
-        assert up5 == 0u64 && del5 == 0u64
-        assert eb_export_vault(sess_a)?.len() == 1u64
-        assert la_list_trash(sess_a)?.len() == 0u64
-        // Sub-second ceiling prevents an older same-second remote edit from resurrecting the trashed item.
-        let older_edit = eb_t_rec(0u8, tomb_ts - 300u64, "StaleEdit", "Old!", [])
-        older_edit.id = exp[0u64].id
-        let (up_old, del_old) = eb_apply_remote(sess_b, [older_edit])?
-        assert up_old == 0u64 && del_old == 0u64
-        assert eb_export_vault(sess_b)?.len() == 0u64
-        // A newer remote tombstone advances an already-trashed item's timestamp so a later restore beats it.
-        let newer_tomb_ts: u64 = tomb_ts + 50_000u64
-        let newer_tomb = eb_t_tomb(0u8, newer_tomb_ts)
-        newer_tomb.id = exp[0u64].id
-        let (up_nt, del_nt) = eb_apply_remote(sess_b, [newer_tomb])?
-        assert up_nt == 0u64 && del_nt == 0u64
-        // Restoring an item trashed by a skewed-clock remote tombstone also beats the newer tombstone.
-        la_restore_item(sess_b, id_hex)?
-        let tomb_again = eb_t_tomb(0u8, newer_tomb_ts)
-        tomb_again.id = exp[0u64].id
-        let (up6, del6) = eb_apply_remote(sess_b, [tomb_again])?
-        assert up6 == 0u64 && del6 == 0u64
-        assert eb_export_vault(sess_b)?.len() == 1u64
+            // Same-second trash -> export -> restore -> re-apply tombstone keeps the restored item.
+            std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
+            la_trash_item(sess_a, id_hex)?
+            let trashed_exp: Vec<EbRecord> = eb_export_all(sess_a)?
+            assert trashed_exp.len() == 1u64 && trashed_exp[0u64].deleted
+            la_restore_item(sess_a, id_hex)?
+            let (up5, del5) = eb_apply_remote(sess_a, trashed_exp.view_of())?
+            assert up5 == 0u64 && del5 == 0u64
+            assert eb_export_vault(sess_a)?.len() == 1u64
+            assert la_list_trash(sess_a)?.len() == 0u64
+            // Sub-second ceiling prevents an older same-second remote edit from resurrecting the trashed item.
+            let older_edit = eb_t_rec(0u8, tomb_ts - 300u64, "StaleEdit", "Old!", [])
+            older_edit.id = exp[0u64].id
+            let (up_old, del_old) = eb_apply_remote(sess_b, [older_edit])?
+            assert up_old == 0u64 && del_old == 0u64
+            assert eb_export_vault(sess_b)?.len() == 0u64
+            // A newer remote tombstone advances an already-trashed item's timestamp so a later restore beats it.
+            let newer_tomb_ts: u64 = tomb_ts + 50_000u64
+            let newer_tomb = eb_t_tomb(0u8, newer_tomb_ts)
+            newer_tomb.id = exp[0u64].id
+            let (up_nt, del_nt) = eb_apply_remote(sess_b, [newer_tomb])?
+            assert up_nt == 0u64 && del_nt == 0u64
+            // Restoring an item trashed by a skewed-clock remote tombstone also beats the newer tombstone.
+            la_restore_item(sess_b, id_hex)?
+            let tomb_again = eb_t_tomb(0u8, newer_tomb_ts)
+            tomb_again.id = exp[0u64].id
+            let (up6, del6) = eb_apply_remote(sess_b, [tomb_again])?
+            assert up6 == 0u64 && del6 == 0u64
+            assert eb_export_vault(sess_b)?.len() == 1u64
+        }
     }
 }
 test "eb_t_peers_corrupt_and_mode" {
@@ -356,28 +358,30 @@ test "eb_t_relay_target_and_peers_msg" {
 }
 
 test "eb_t_cli_pair_and_list_no_key_leak" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-        std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Empty,
-    } {
-        std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
-        let route_hex: str = hx_encode([0x1au8; 32])
-        let secret_key_hex: str = hx_encode([0xefu8; 32])
-        std.sys.Env.TestControl.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        let pair_args: Vec<str> = ["ext", "pair", "--route", route_hex.clone(), "--key-env", "EB_TEST_ROUTE_KEY", "--peer", "00000002", "--label", "Brave"]
-        eb_cli("/eb_cli", pair_args.view_of(), 1u64)?
-        let out1: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(out1, "Brave") && !std.text.contains(out1, secret_key_hex)
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        let list_args: Vec<str> = ["ext", "list"]
-        eb_cli("/eb_cli", list_args.view_of(), 1u64)?
-        let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(out2, "Brave") && std.text.contains(out2, "00000002") && !std.text.contains(out2, secret_key_hex)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+            std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Empty,
+        } {
+            std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
+            let route_hex: str = hx_encode([0x1au8; 32])
+            let secret_key_hex: str = hx_encode([0xefu8; 32])
+            std.sys.Env.TestControl.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            let pair_args: Vec<str> = ["ext", "pair", "--route", route_hex.clone(), "--key-env", "EB_TEST_ROUTE_KEY", "--peer", "00000002", "--label", "Brave"]
+            eb_cli("/eb_cli", pair_args.view_of(), 1u64)?
+            let out1: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(out1, "Brave") && !std.text.contains(out1, secret_key_hex)
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            let list_args: Vec<str> = ["ext", "list"]
+            eb_cli("/eb_cli", list_args.view_of(), 1u64)?
+            let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(out2, "Brave") && std.text.contains(out2, "00000002") && !std.text.contains(out2, secret_key_hex)
+        }
     }
 }
 
@@ -463,7 +467,7 @@ priv fn eb_t_mock_relay(
 }
 
 priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32]) -> bool
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     provide {
         std.sys.Fs = std.sys.MemFs,
         std.sys.Stdio.Capture,
@@ -497,22 +501,24 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
 }
 
 test "eb_t_sync_with_peer_loopback" {
-    provide {
-        std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Net.Live,
-        std.sys.Random.Live, std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.PoolTasks,
-    } {
-        let route_id: [u8; 32] = [0x44u8; 32]
-        let route_key: [u8; 32] = [0x55u8; 32]
-        let rem_ts: u64 = 1_800_000_000_000u64
-        let (listener, port) = nws_t_listen()?
-        let (cli_ok, srv_ok): (bool, bool) = scope {
-            let task = fork { eb_t_loopback_client(port, route_id, route_key) }
-            let serr: Option<CliError> = try { eb_t_mock_relay(move listener, route_id, route_key, rem_ts)?; Option.None } catch { err => Option.Some { value: err } }
-            let cok: bool = match std.tasks.Task.join(move task) { .Ok(v) => v, .Err(_) => false }
-            (cok, serr is Option.None)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Net.Live,
+            std.sys.Random.Live, std.sys.TlsRoots.Empty,
+            std.tasks.Tasks = std.tasks.PoolTasks,
+        } {
+            let route_id: [u8; 32] = [0x44u8; 32]
+            let route_key: [u8; 32] = [0x55u8; 32]
+            let rem_ts: u64 = 1_800_000_000_000u64
+            let (listener, port) = nws_t_listen()?
+            let (cli_ok, srv_ok): (bool, bool) = scope {
+                let task = fork { eb_t_loopback_client(port, route_id, route_key) }
+                let serr: Option<CliError> = try { eb_t_mock_relay(move listener, route_id, route_key, rem_ts)?; Option.None } catch { err => Option.Some { value: err } }
+                let cok: bool = match std.tasks.Task.join(move task) { .Ok(v) => v, .Err(_) => false }
+                (cok, serr is Option.None)
+            }
+            assert srv_ok
+            assert cli_ok
         }
-        assert srv_ok
-        assert cli_ok
     }
 }

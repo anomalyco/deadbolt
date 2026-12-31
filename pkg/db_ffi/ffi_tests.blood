@@ -10,7 +10,7 @@ priv fn dbft_zeros(n: u64) -> Vec<u8> {
     out
 }
 
-priv fn dbft_call(req: str) -> std.json.Value {
+priv fn dbft_call(req: str) -> std.json.Value needs { crypto.Crypto } {
     let req_bytes = std.bytes.of_str(req)
     let out: Vec<u8> = dbft_zeros(64u64)
     let written: u64 = 0u64
@@ -56,40 +56,42 @@ test "dbf_version is 1" {
 }
 
 test "create vault, add item with fields, read it back" {
-    let rand = dbft_hex("a5", 288u64)
-    let item_id = dbft_hex("11", 16u64)
-    let nonce = dbft_hex("22", 24u64)
-    let init = dbft_call("{\"op\":\"vault_init\",\"password\":\"correct horse\",\"fast_kdf\":true,\"rand_hex\":\"$rand\"}")
-    assert dbft_ok(init)
-    let blob = dbft_str(init, "state_blob")
-    let key = dbft_str(init, "unlock_key_hex")
-    let secret = dbft_str(init, "secret_key")
-    assert dbft_str(init, "recovery_words").len() > 0u64
+    provide { crypto.Unaudited } {
+        let rand = dbft_hex("a5", 288u64)
+        let item_id = dbft_hex("11", 16u64)
+        let nonce = dbft_hex("22", 24u64)
+        let init = dbft_call("{\"op\":\"vault_init\",\"password\":\"correct horse\",\"fast_kdf\":true,\"rand_hex\":\"$rand\"}")
+        assert dbft_ok(init)
+        let blob = dbft_str(init, "state_blob")
+        let key = dbft_str(init, "unlock_key_hex")
+        let secret = dbft_str(init, "secret_key")
+        assert dbft_str(init, "recovery_words").len() > 0u64
 
-    let fields = "[{\"name\":\"otp\",\"value\":\"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP\"}]"
-    let add = dbft_call("{\"op\":\"vault_add\",\"state_blob\":\"$blob\",\"unlock_key_hex\":\"$key\",\"item_id_hex\":\"$item_id\",\"nonce_hex\":\"$nonce\",\"title\":\"GitHub\",\"username\":\"dax\",\"password_val\":\"hunter2\",\"url\":\"https://github.com\",\"favorite\":true,\"fields\":$fields,\"now_ms\":1000}")
-    assert dbft_ok(add)
-    let blob2 = dbft_str(add, "state_blob")
+        let fields = "[{\"name\":\"otp\",\"value\":\"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP\"}]"
+        let add = dbft_call("{\"op\":\"vault_add\",\"state_blob\":\"$blob\",\"unlock_key_hex\":\"$key\",\"item_id_hex\":\"$item_id\",\"nonce_hex\":\"$nonce\",\"title\":\"GitHub\",\"username\":\"dax\",\"password_val\":\"hunter2\",\"url\":\"https://github.com\",\"favorite\":true,\"fields\":$fields,\"now_ms\":1000}")
+        assert dbft_ok(add)
+        let blob2 = dbft_str(add, "state_blob")
 
-    // Reopen from the password and secret key, not the cached unlock key.
-    let list = dbft_call("{\"op\":\"vault_unlock_list\",\"state_blob\":\"$blob2\",\"password\":\"correct horse\",\"secret_key\":\"$secret\"}")
-    assert dbft_ok(list)
-    let get = dbft_call("{\"op\":\"vault_get\",\"state_blob\":\"$blob2\",\"unlock_key_hex\":\"$key\",\"id\":\"$item_id\"}")
-    assert dbft_ok(get)
-    assert dbft_str(get, "title") == "GitHub"
-    assert dbft_str(get, "password") == "hunter2"
-    match try { get.get("favorite")? } {
-        .Ok(.Bool { value }) => assert value,
-        _ => assert false,
-    }
-    match try { get.get("fields")? } {
-        .Ok(.List { items }) => {
-            assert items.len() == 1u64
-            assert dbft_str(items.get(0u64), "name") == "otp"
+        // Reopen from the password and secret key, not the cached unlock key.
+        let list = dbft_call("{\"op\":\"vault_unlock_list\",\"state_blob\":\"$blob2\",\"password\":\"correct horse\",\"secret_key\":\"$secret\"}")
+        assert dbft_ok(list)
+        let get = dbft_call("{\"op\":\"vault_get\",\"state_blob\":\"$blob2\",\"unlock_key_hex\":\"$key\",\"id\":\"$item_id\"}")
+        assert dbft_ok(get)
+        assert dbft_str(get, "title") == "GitHub"
+        assert dbft_str(get, "password") == "hunter2"
+        match try { get.get("favorite")? } {
+            .Ok(.Bool { value }) => assert value,
+            _ => assert false,
         }
-        _ => assert false,
-    }
+        match try { get.get("fields")? } {
+            .Ok(.List { items }) => {
+                assert items.len() == 1u64
+                assert dbft_str(items.get(0u64), "name") == "otp"
+            }
+            _ => assert false,
+        }
 
-    let wrong = dbft_call("{\"op\":\"vault_unlock_list\",\"state_blob\":\"$blob2\",\"password\":\"nope\",\"secret_key\":\"$secret\"}")
-    assert !dbft_ok(wrong)
+        let wrong = dbft_call("{\"op\":\"vault_unlock_list\",\"state_blob\":\"$blob2\",\"password\":\"nope\",\"secret_key\":\"$secret\"}")
+        assert !dbft_ok(wrong)
+    }
 }

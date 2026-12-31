@@ -212,7 +212,7 @@ priv fn nrw_hs_init(
     mut ws: NwsConn, route_id: [u8; 32], remote_pk: [u8; 32],
     local_sk: [u8; 32], psk: [u8; 32], prologue: [u8], deadline: u64,
 ) -> (db_crypto.NoiseDatagramPair, [u8; 16])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let eph_sk = nc_rand_32()?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let hs0 = nrw_init_hs(prologue, local_sk, eph_sk, remote_pk, psk)?
@@ -536,7 +536,7 @@ priv fn nrw_fetch_obj(
 priv fn nrw_push_obj(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], mut sess: db_mesh.MeshSession,
     deadline: u64, conn_nonce: [u8; 16], write_sk: [u8; 32], mut msg_seq: u64, hash: db_vault.BlobHash, data: [u8],
-) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let total = data.len()
     let offset: u64 = 0u64
     let max_evgen: u64 = 0u64
@@ -571,7 +571,7 @@ priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
 pub fn nrw_sync_via_relay_unlocked(
     sh: db_store.StoreHandle, u: UnlockedVault, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) -> (u64, u64, u64) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+) -> (u64, u64, u64) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     la_check_current_epoch(sh, u)?
     let stun_ep_opt: Option<db_mesh.Endpoint> = if udp_relay_opt is Option.Some { value: s } {
@@ -649,7 +649,7 @@ pub fn nrw_sync_via_relay_unlocked(
 pub fn nrw_sync_via_relay(
     vault_dir: str, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u = io_unlock_env(sh, Option.None)?

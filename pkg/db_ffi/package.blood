@@ -8,6 +8,8 @@ Package {
     test_caps: []
     ffi: .Some { value: Ffi { symbols: ["dbf_*"] } }
     deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "deadbolt_wasm", allow_ffi: true, caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
 }

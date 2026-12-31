@@ -265,7 +265,7 @@ priv fn fo_map_pk_err(err: db_vault.PasskeyErr) -> CliError {
 
 priv fn fo_pk_create(
     args: Vec<str>, vault_in: Option<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault_opt: Option<str> = vault_in.clone()
     let rp_id_opt: Option<str> = Option.None
     let rp_name_opt: Option<str> = Option.None
@@ -342,7 +342,7 @@ priv fn fo_pk_create(
 
 priv fn fo_pk_sign(
     args: Vec<str>, vault_in: Option<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault_opt: Option<str> = vault_in.clone()
     let id_opt: Option<str> = Option.None
     let orig_opt: Option<str> = Option.None
@@ -422,7 +422,7 @@ priv fn fo_pk_sign(
 /// Runs `deadbolt passkey create|list|sign ...`.
 pub fn fo_passkey_cli(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault_opt: Option<str> = Option.None
     let idx: u64 = 0u64
     while idx < args.len() && args[idx] == "--vault" {

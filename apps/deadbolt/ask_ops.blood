@@ -66,7 +66,7 @@ priv fn ao_open_verify_grant(
     vault_id: db_vault.VaultId,
     req_id: [u8; 16],
     now_secs: u64,
-) -> db_sync.CredGrant fails { CliError } {
+) -> db_sync.CredGrant needs { crypto.Crypto } fails { CliError } {
     let grant = try { db_sync.ap_open_grant(reply_eph_sk, genc, gct)? }
     catch { err => fail aks_map_sync(err) }
     errdefer db_sync.ap_wipe_grant(mut grant)
@@ -99,7 +99,7 @@ priv fn ao_verify_deny_reason(
     approver_id: db_vault.DeviceId,
     vault_id: db_vault.VaultId,
     req_id: [u8; 16],
-) -> str fails { CliError } {
+) -> str needs { crypto.Crypto } fails { CliError } {
     try { db_sync.ap_verify_deny(deny, approver_ed_pk, req_id)? }
     catch { err => fail aks_map_sync(err) }
     if !db_crypto.ct_eq(deny.vault_id.bytes, vault_id.bytes) { fail .Auth }
@@ -114,7 +114,7 @@ priv fn ao_open_verify_deny(
     approver_id: db_vault.DeviceId,
     vault_id: db_vault.VaultId,
     req_id: [u8; 16],
-) -> str fails { CliError } {
+) -> str needs { crypto.Crypto } fails { CliError } {
     let (denc, dct) = aks_unpack_sealed(pkt, NC_TAG_CRED_DENY)?
     let deny = try { db_sync.ap_open_deny(reply_eph_sk, denc.view_of(), dct.view_of())? }
     catch { err => fail aks_map_sync(err) }
@@ -123,7 +123,7 @@ priv fn ao_open_verify_deny(
 
 priv fn ao_print_ask_pk(
     vault_dir: str,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let (sh, _, _) = vo_load_bootstrap_public(vault_dir)?
     let (ask_sk, _) = aks_load_or_create_ask_key(sh.root)?
     defer db_crypto.wipe_bytes(mut ask_sk)
@@ -143,7 +143,7 @@ pub fn ao_ask(
     item_id_hex_opt: Option<str>,
     reason: str,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let target = nc_parse_peer_addr(approver_addr)?
     if query.len() > db_sync.AP_MAX_QUERY || reason.len() > db_sync.AP_MAX_REASON { fail .Usage }
     let item_id_opt = aks_decode_item_id_opt(item_id_hex_opt)?
@@ -262,7 +262,7 @@ priv fn ao_try_open_request(
     now_secs: u64,
     vault_id: db_vault.VaultId,
     members: [db_vault.DeviceRecord],
-) -> Option<db_sync.CredRequest> {
+) -> Option<db_sync.CredRequest> needs { crypto.Crypto } {
     if pkt.len() < 1u64 || pkt[0u64] != NC_TAG_CRED_REQ { return Option.None }
     let Result.Ok { value: (enc, ct) } = try { aks_unpack_sealed(pkt, NC_TAG_CRED_REQ)? } else {
         return Option.None
@@ -283,7 +283,7 @@ priv fn ao_wait_request(
     vault_id: db_vault.VaultId,
     members: [db_vault.DeviceRecord],
     deadline: u64,
-) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let rx = std.bytes.Bytes.new()
     loop {
         if nc_now_ms() >= deadline { fail .Timeout }
@@ -322,7 +322,7 @@ priv fn ao_build_signed_grant(
     req: db_sync.CredRequest,
     slot: rp_ItemSlot,
     now_secs: u64,
-) -> db_sync.CredGrant fails { CliError } {
+) -> db_sync.CredGrant needs { crypto.Crypto } fails { CliError } {
     if now_secs > NC_U64_MAX - AO_DEFAULT_TTL_SECS { fail .Corrupt }
     let title = slot.overview.title.clone()
     if title.len() > db_sync.AP_MAX_TITLE { fail .Corrupt }
@@ -355,7 +355,7 @@ priv fn ao_send_grant_reply(
     slot: rp_ItemSlot,
     now_secs: u64,
     deadline: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let grant = ao_build_signed_grant(u, req, slot, now_secs)?
     defer db_sync.ap_wipe_grant(mut grant)
     let ikm = nc_rand_32()?
@@ -372,7 +372,7 @@ priv fn ao_send_deny_reply(
     req: db_sync.CredRequest,
     reason: str,
     now_secs: u64,
-) needs { std.sys.Net, std.sys.Random } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Net, std.sys.Random } fails { CliError } {
     if reason.len() > db_sync.AP_MAX_REASON { fail .Usage }
     let deny = db_sync.CredDeny {
         version: db_sync.AP_VERSION,
@@ -427,7 +427,7 @@ pub fn ao_approve(
     deny_reason_opt: Option<str>,
     allow_ask_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let (fd, _) = nc_bind_udp_labeled(listen_str, "")?
     defer std.sys.Net.close_quiet(move fd)
@@ -537,7 +537,7 @@ pub fn ao_approve(
 pub fn ao_ask_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let print_pk: bool = false
     let approver_opt: Option<str> = Option.None
@@ -597,7 +597,7 @@ pub fn ao_ask_cli(
 pub fn ao_approve_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let listen_opt: Option<str> = Option.None
     let pick_opt: Option<u64> = Option.None

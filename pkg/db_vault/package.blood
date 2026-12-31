@@ -6,6 +6,7 @@ Package {
     caps: [.Fs]
     test_caps: []
     deps: [
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "zip", source: .Blood, caps: [] }
     ]

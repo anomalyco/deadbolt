@@ -3,40 +3,42 @@
 namespace deadbolt_ui
 
 test "duit_generate_password_and_five_words_in_both_forms" {
-    provide {
-        std.sys.Random = duit_DetRandom,
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-    } {
-        let (w, app, _) = duit_setup()
-        duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
-        duit_dispatch(mut w, mut app, .Unlock)
-        for edit in [false, true] {
-            if edit { duit_dispatch(mut w, mut app, .OpenEditItem) }
-            else { duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem }) }
-            let original = app.new_pass.value.clone()
-            ui.dispatch(mut w, mut app, .GeneratePassword { phrase: false })
-            assert app.pending_ops.len() == 1 && app.pending_ops[0] is .GeneratePassword(false)
-            assert app.new_pass.value == original
-            assert dui_drain_pending(mut app)
-            assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
-            assert app.new_pass.value != original && !app.draft_revealed
-            assert app.new_mask.value.len() == app.new_pass.value.len() * 3
-            let generated = app.new_pass.value.clone()
-            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: true })
-            assert app.new_pass.value != generated && app.modal_error == ""
-            let separators: u64 = 0
-            for i in 0..app.new_pass.value.len() {
-                let b = app.new_pass.value.byte(i)
-                if b == 45 { separators += 1 } else { assert b >= 97 && b <= 122 }
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Random = duit_DetRandom,
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+        } {
+            let (w, app, _) = duit_setup()
+            duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
+            duit_dispatch(mut w, mut app, .Unlock)
+            for edit in [false, true] {
+                if edit { duit_dispatch(mut w, mut app, .OpenEditItem) }
+                else { duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem }) }
+                let original = app.new_pass.value.clone()
+                ui.dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+                assert app.pending_ops.len() == 1 && app.pending_ops[0] is .GeneratePassword(false)
+                assert app.new_pass.value == original
+                assert dui_drain_pending(mut app)
+                assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
+                assert app.new_pass.value != original && !app.draft_revealed
+                assert app.new_mask.value.len() == app.new_pass.value.len() * 3
+                let generated = app.new_pass.value.clone()
+                duit_dispatch(mut w, mut app, .GeneratePassword { phrase: true })
+                assert app.new_pass.value != generated && app.modal_error == ""
+                let separators: u64 = 0
+                for i in 0..app.new_pass.value.len() {
+                    let b = app.new_pass.value.byte(i)
+                    if b == 45 { separators += 1 } else { assert b >= 97 && b <= 122 }
+                }
+                assert separators == 4
+                duit_dispatch(mut w, mut app, .CloseModal)
+                assert app.new_pass.value == "" && app.new_mask.value == ""
             }
-            assert separators == 4
-            duit_dispatch(mut w, mut app, .CloseModal)
-            assert app.new_pass.value == "" && app.new_mask.value == ""
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            assert app.pending_ops.len() == 0 && app.new_pass.value == ""
         }
-        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
-        assert app.pending_ops.len() == 0 && app.new_pass.value == ""
     }
 }
 
@@ -213,7 +215,7 @@ test "duit_secret_clipboard_deadlines_and_lock_quit" {
     assert dui_clip_expired(mut app, now)
 }
 
-priv fn duit_password_form(show: bool) -> DuitSim needs { ui.WindowHost } {
+priv fn duit_password_form(show: bool) -> DuitSim needs { crypto.Crypto, ui.WindowHost } {
     let t = duit_dst_start()
     duit_dst_unlock(mut t)
     duit_key(mut t, 'n', true)
@@ -224,7 +226,7 @@ priv fn duit_password_form(show: bool) -> DuitSim needs { ui.WindowHost } {
 }
 
 test "duit_revealed_copy_and_cut_use_live_range_and_clear_on_lock" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(true)
         let id = dui_password_id()
         t.w.clipboard = "aéz"
@@ -251,7 +253,7 @@ test "duit_revealed_copy_and_cut_use_live_range_and_clear_on_lock" {
 }
 
 test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         if ui.host_capabilities().is_empty() { return }
         // An offscreen host always rejects clipboard writes.
         let sh = ui.Window.open(128.0, 64.0, "Cut", .Dark, .Headless {})
@@ -271,7 +273,7 @@ test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
 }
 
 test "duit_password_generation_and_blur_in_one_poll_leave_caret_inactive" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(false)
         let generate = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'g', b: 0, mods: 1, t_ns: t.ns }
         assert dui_route_event(t.sh, generate, mut t.w, mut t.app)
@@ -283,7 +285,7 @@ test "duit_password_generation_and_blur_in_one_poll_leave_caret_inactive" {
 }
 
 test "duit_paste_and_enter_in_one_poll_leave_no_unlock_plaintext" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         duit_hit(mut t, duit_dst_master())
         t.w.clipboard = "demo password"
@@ -297,7 +299,7 @@ test "duit_paste_and_enter_in_one_poll_leave_no_unlock_plaintext" {
 }
 
 test "duit_blur_cancels_revealed_selection_and_preedit_before_masked_edit" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(true)
         let id = dui_password_id()
         t.w.clipboard = "aéz"
@@ -318,7 +320,7 @@ test "duit_blur_cancels_revealed_selection_and_preedit_before_masked_edit" {
 }
 
 test "duit_generate_and_toggle_sync_the_focused_password_projection" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(false)
         let id = dui_password_id()
         duit_type(mut t, 'x')
@@ -344,7 +346,7 @@ test "duit_generate_and_toggle_sync_the_focused_password_projection" {
 }
 
 test "duit_masked_shortcuts_and_totp_projection_changes" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_password_form(false)
         for id in [dui_password_id(), dui_user_id(), dui_url_id()] {
             duit_hit(mut t, id)
@@ -392,7 +394,7 @@ test "duit_demo_pairing_shows_four_words_and_regenerates" {
 }
 
 priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: ui.Window, vdir: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     let _ = vdir
     duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
     assert st.modal == .AddDevice && st.live == .Listen && st.form.invitation == ""
@@ -405,187 +407,189 @@ priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: 
 }
 
 test "duit_real_revoke_rotates_epoch_and_reseals_session" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let dir = "/dui-rotate"
-        let password = "test-recovery"
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000))
-        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(password))?
-        let init = std.sys.Stdio.CaptureControl.stdout_text()?
-        let first = duit_field_value(init, "device_id")
-        let words = duit_field_value(init, "recovery_words")
-        let a = deadbolt.la_unlock(dir, password, duit_field_value(init, "secret_key"))?
-        let old_id = deadbolt.la_add_item(a, "Original", "alex", "before", "https://a.example", "", "login")?
-        deadbolt.la_wipe(mut a)
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
-        let recovered = std.sys.Stdio.CaptureControl.stdout_text()?
-        let second = duit_field_value(recovered, "device_id")
-        let key = duit_field_value(recovered, "secret_key")
-        assert second != first && key.len() == 64
-        std.sys.Stdio.CaptureControl.clear_stdout()
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let dir = "/dui-rotate"
+            let password = "test-recovery"
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(password))?
+            let init = std.sys.Stdio.CaptureControl.stdout_text()?
+            let first = duit_field_value(init, "device_id")
+            let words = duit_field_value(init, "recovery_words")
+            let a = deadbolt.la_unlock(dir, password, duit_field_value(init, "secret_key"))?
+            let old_id = deadbolt.la_add_item(a, "Original", "alex", "before", "https://a.example", "", "login")?
+            deadbolt.la_wipe(mut a)
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
+            let recovered = std.sys.Stdio.CaptureControl.stdout_text()?
+            let second = duit_field_value(recovered, "device_id")
+            let key = duit_field_value(recovered, "secret_key")
+            assert second != first && key.len() == 64
+            std.sys.Stdio.CaptureControl.clear_stdout()
 
-        let stale = deadbolt.la_unlock(dir, password, key)?
-        defer deadbolt.la_wipe(mut stale)
-        assert stale.unlocked.manifest.seq == 1 && stale.bootstrap_key.len() == 32
-        let epoch = stale.unlocked.bootstrap.current_epoch_id
-        let concurrent = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut concurrent)
-        dui_exec_unlock(mut concurrent, dir, password, key)
-        assert !concurrent.locked && concurrent.session is .Some(old) && old.bootstrap_key.len() == 32
-        let app = dui_load_state_from_vault(dir)
-        defer dui_wipe_session(mut app)
-        let w = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
-        w.prefer(.Instant)
-        duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(password) })
-        duit_dispatch(mut w, mut app, .SkChanged { change: duit_commit_change(key) })
-        duit_dispatch(mut w, mut app, .Unlock)
-        assert !app.locked && app.items.len() == 1
-        let initial_seq = app.items[0].seq
-        duit_dispatch(mut w, mut app, .OpenEditItem)
-        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
-        assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
-        duit_dispatch(mut w, mut app, .CloseModal)
-        duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
-        let target = app.devices.len()
-        for i in 0..app.devices.len() {
-            let d = app.devices[i]
-            if d.id_hex == first { target = i }
-            if d.is_current || d.role == "Recovery Root" { assert !dui_device_can_revoke(app, i) }
-            if d.role == "Recovery Root" {
-                assert try {
-                    deadbolt.la_revoke_device(mut stale, d.id_hex)?
-                    false
-                } catch { e => e == deadbolt.CliError.Auth }
-                assert stale.bootstrap_key.is_empty()
+            let stale = deadbolt.la_unlock(dir, password, key)?
+            defer deadbolt.la_wipe(mut stale)
+            assert stale.unlocked.manifest.seq == 1 && stale.bootstrap_key.len() == 32
+            let epoch = stale.unlocked.bootstrap.current_epoch_id
+            let concurrent = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut concurrent)
+            dui_exec_unlock(mut concurrent, dir, password, key)
+            assert !concurrent.locked && concurrent.session is .Some(old) && old.bootstrap_key.len() == 32
+            let app = dui_load_state_from_vault(dir)
+            defer dui_wipe_session(mut app)
+            let w = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+            w.prefer(.Instant)
+            duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(password) })
+            duit_dispatch(mut w, mut app, .SkChanged { change: duit_commit_change(key) })
+            duit_dispatch(mut w, mut app, .Unlock)
+            assert !app.locked && app.items.len() == 1
+            let initial_seq = app.items[0].seq
+            duit_dispatch(mut w, mut app, .OpenEditItem)
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
+            duit_dispatch(mut w, mut app, .CloseModal)
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
+            let target = app.devices.len()
+            for i in 0..app.devices.len() {
+                let d = app.devices[i]
+                if d.id_hex == first { target = i }
+                if d.is_current || d.role == "Recovery Root" { assert !dui_device_can_revoke(app, i) }
+                if d.role == "Recovery Root" {
+                    assert try {
+                        deadbolt.la_revoke_device(mut stale, d.id_hex)?
+                        false
+                    } catch { e => e == deadbolt.CliError.Auth }
+                    assert stale.bootstrap_key.is_empty()
+                }
             }
+            assert try {
+                deadbolt.la_revoke_device(mut stale, second)?
+                false
+            } catch { e => e == deadbolt.CliError.Usage }
+            assert target < app.devices.len()
+            duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
+            assert app.devices[target].active && app.revoke_idx is .None
+            duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
+            assert app.devices[target].active && app.revoke_idx == .Some(target)
+            duit_dispatch(mut w, mut app, .CancelRevoke)
+            assert app.devices[target].active && app.revoke_idx is .None
+            duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
+            duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
+            assert !app.devices[target].active && app.revoke_idx is .None
+            assert app.activity[0].kind == "Epoch" && app.items[0].seq == initial_seq + 1
+            let .Some(fresh) = app.session else { assert false; return }
+            let u = fresh.unlocked
+            assert u.manifest.seq == 2 && u.epoch_chain.len() == 3 && u.epoch_ids.len() == 3
+            assert u.epoch_keys.len() == 3 && u.epoch_ids[2] == u.bootstrap.current_epoch_id
+            assert !db_crypto.ct_eq(u.k_epoch, stale.unlocked.k_epoch)
+            assert db_crypto.ct_eq(deadbolt.vo_epoch_key(u, epoch)?, stale.unlocked.k_epoch)
+            assert u.manifest.wrapped_keys.len() == 2
+            for wrap in u.manifest.wrapped_keys { assert deadbolt.hx_encode(wrap.device_id.bytes) != first }
+            let store = deadbolt.dv_load_handoff_store(deadbolt.vo_store_handle(dir)?)?
+            assert db_sync.ho_get(store, epoch) is .Some(handoff) && handoff.0 == u.bootstrap.current_epoch_id
+            assert deadbolt.la_get_item(fresh, old_id)?.title == "Original"
+            let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+            let new_id = deadbolt.la_add_item(fresh, "New", "sam", "after", uri, "", "login")?
+            for row in deadbolt.la_list_items(fresh)? { assert row.url != uri }
+            let detail = dui_map_detail(deadbolt.la_get_item(fresh, new_id)?)
+            assert detail.fields[2].is_secret && detail.fields[2].is_otp
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+            // A stale session at the revoked epoch cannot encrypt new items under the old key
+            // (including specialized template items via dui_store_template).
+            assert try {
+                let _ = deadbolt.la_add_item(stale, "Stale", "u", "p", "", "", "login")?
+                false
+            } catch { e => e == deadbolt.CliError.Exists }
+            let tpl_st = dui_load_state_from_vault(dir)
+            tpl_st.templates = db_vault.tpl_builtins()
+            tpl_st.modal = .NewItem
+            tpl_st.new_title.set("StaleCard")
+            let card_idx = dui_template_index(tpl_st.templates, "Credit Card", "")
+            assert card_idx < tpl_st.templates.len()
+            dui_load_typed(mut tpl_st, card_idx)
+            assert try {
+                let _ = dui_store_template(tpl_st, stale)?
+                false
+            } catch { e => e == deadbolt.CliError.Exists }
+            assert try {
+                deadbolt.la_revoke_device(mut stale, first)?
+                false
+            } catch { e => e == deadbolt.CliError.Exists }
+            assert stale.bootstrap_key.is_empty() && db_crypto.ct_eq(stale.unlocked.k_epoch, [0u8; 32])
+            dui_revoke_real(mut concurrent, first)
+            assert concurrent.locked && concurrent.session is .None && concurrent.items.len() == 0
+            assert concurrent.detail is .None && concurrent.devices.len() == 0
+            assert concurrent.unlock_error == "Vault changed. Unlock again."
+            duit_dispatch(mut w, mut app, .Lock)
+            assert app.session is .None
+            let reopened = deadbolt.la_unlock(dir, password, key)?
+            defer deadbolt.la_wipe(mut reopened)
+            assert reopened.unlocked.manifest.seq == 2 && reopened.unlocked.epoch_keys.len() == 3
+            assert deadbolt.la_get_item(reopened, old_id)?.title == "Original"
+            assert deadbolt.la_get_item(reopened, new_id)?.title == "New"
+            assert try {
+                deadbolt.la_revoke_device(mut reopened, first)?
+                false
+            } catch { e => e == deadbolt.CliError.Auth }
+
+            // If store_write_head fails after bootstrap.dbv commits the rotated epoch,
+            // la_revoke_device wipes the session and returns .Exists (never stays on the old key).
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
+            let rec3 = std.sys.Stdio.CaptureControl.stdout_text()?
+            let key3 = duit_field_value(rec3, "secret_key")
+            let third_sess = deadbolt.la_unlock(dir, password, key3)?
+            defer deadbolt.la_wipe(mut third_sess)
+            // Same-second specialized template edit advances updated_at monotonically.
+            std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
+            let sh3 = deadbolt.vo_store_handle(dir)?
+            tpl_st.modal = .NewItem
+            tpl_st.new_title.set("CardOne")
+            let card_id = dui_store_template(tpl_st, third_sess)?
+            let card_bytes = deadbolt.hx_decode_16(card_id)?
+            let hc1 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
+            let rc1 = deadbolt.rp_replay_overviews(sh3, third_sess.unlocked, hc1)?
+            let ts1 = rc1.slots[deadbolt.rp_find_slot(rc1.slots.view_of(), card_bytes)].overview.updated_at
+            tpl_st.modal = .EditItem
+            tpl_st.edit_item_id = card_id
+            tpl_st.edit_expected_seq = hc1.seq
+            tpl_st.new_title.set("CardTwo")
+            let _ = dui_store_template(tpl_st, third_sess)?
+            let hc2 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
+            let rc2 = deadbolt.rp_replay_overviews(sh3, third_sess.unlocked, hc2)?
+            let ts2 = rc2.slots[deadbolt.rp_find_slot(rc2.slots.view_of(), card_bytes)].overview.updated_at
+            assert ts2 == ts1 + 1u64
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000))
+
+            let third_stale = deadbolt.la_unlock(dir, password, key3)?
+            defer deadbolt.la_wipe(mut third_stale)
+            let prev_eid = third_sess.unlocked.bootstrap.current_epoch_id
+            let h3 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
+            // A directory at head-(seq+1).signed is ignored by head listing but fails str_write_new.
+            std.sys.Fs.create_dir_mode(db_store.head_path(dir, h3.seq + 1u64), 448u32)?
+            assert try {
+                deadbolt.la_revoke_device(mut third_sess, second)?
+                false
+            } catch { e => e == deadbolt.CliError.Exists }
+            assert third_sess.bootstrap_key.is_empty()
+            assert db_crypto.ct_eq(third_sess.unlocked.k_epoch, [0u8; 32])
+            assert deadbolt.vo_read_bootstrap(dir)?.current_epoch_id != prev_eid
+            // Even while head is still at the old epoch, a stale session cannot write via dui_store_template.
+            tpl_st.modal = .NewItem
+            tpl_st.new_title.set("CrashWindowCard")
+            assert try {
+                let _ = dui_store_template(tpl_st, third_stale)?
+                false
+            } catch { e => e == deadbolt.CliError.Exists }
         }
-        assert try {
-            deadbolt.la_revoke_device(mut stale, second)?
-            false
-        } catch { e => e == deadbolt.CliError.Usage }
-        assert target < app.devices.len()
-        duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
-        assert app.devices[target].active && app.revoke_idx is .None
-        duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
-        assert app.devices[target].active && app.revoke_idx == .Some(target)
-        duit_dispatch(mut w, mut app, .CancelRevoke)
-        assert app.devices[target].active && app.revoke_idx is .None
-        duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
-        duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
-        assert !app.devices[target].active && app.revoke_idx is .None
-        assert app.activity[0].kind == "Epoch" && app.items[0].seq == initial_seq + 1
-        let .Some(fresh) = app.session else { assert false; return }
-        let u = fresh.unlocked
-        assert u.manifest.seq == 2 && u.epoch_chain.len() == 3 && u.epoch_ids.len() == 3
-        assert u.epoch_keys.len() == 3 && u.epoch_ids[2] == u.bootstrap.current_epoch_id
-        assert !db_crypto.ct_eq(u.k_epoch, stale.unlocked.k_epoch)
-        assert db_crypto.ct_eq(deadbolt.vo_epoch_key(u, epoch)?, stale.unlocked.k_epoch)
-        assert u.manifest.wrapped_keys.len() == 2
-        for wrap in u.manifest.wrapped_keys { assert deadbolt.hx_encode(wrap.device_id.bytes) != first }
-        let store = deadbolt.dv_load_handoff_store(deadbolt.vo_store_handle(dir)?)?
-        assert db_sync.ho_get(store, epoch) is .Some(handoff) && handoff.0 == u.bootstrap.current_epoch_id
-        assert deadbolt.la_get_item(fresh, old_id)?.title == "Original"
-        let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
-        let new_id = deadbolt.la_add_item(fresh, "New", "sam", "after", uri, "", "login")?
-        for row in deadbolt.la_list_items(fresh)? { assert row.url != uri }
-        let detail = dui_map_detail(deadbolt.la_get_item(fresh, new_id)?)
-        assert detail.fields[2].is_secret && detail.fields[2].is_otp
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
-        // A stale session at the revoked epoch cannot encrypt new items under the old key
-        // (including specialized template items via dui_store_template).
-        assert try {
-            let _ = deadbolt.la_add_item(stale, "Stale", "u", "p", "", "", "login")?
-            false
-        } catch { e => e == deadbolt.CliError.Exists }
-        let tpl_st = dui_load_state_from_vault(dir)
-        tpl_st.templates = db_vault.tpl_builtins()
-        tpl_st.modal = .NewItem
-        tpl_st.new_title.set("StaleCard")
-        let card_idx = dui_template_index(tpl_st.templates, "Credit Card", "")
-        assert card_idx < tpl_st.templates.len()
-        dui_load_typed(mut tpl_st, card_idx)
-        assert try {
-            let _ = dui_store_template(tpl_st, stale)?
-            false
-        } catch { e => e == deadbolt.CliError.Exists }
-        assert try {
-            deadbolt.la_revoke_device(mut stale, first)?
-            false
-        } catch { e => e == deadbolt.CliError.Exists }
-        assert stale.bootstrap_key.is_empty() && db_crypto.ct_eq(stale.unlocked.k_epoch, [0u8; 32])
-        dui_revoke_real(mut concurrent, first)
-        assert concurrent.locked && concurrent.session is .None && concurrent.items.len() == 0
-        assert concurrent.detail is .None && concurrent.devices.len() == 0
-        assert concurrent.unlock_error == "Vault changed. Unlock again."
-        duit_dispatch(mut w, mut app, .Lock)
-        assert app.session is .None
-        let reopened = deadbolt.la_unlock(dir, password, key)?
-        defer deadbolt.la_wipe(mut reopened)
-        assert reopened.unlocked.manifest.seq == 2 && reopened.unlocked.epoch_keys.len() == 3
-        assert deadbolt.la_get_item(reopened, old_id)?.title == "Original"
-        assert deadbolt.la_get_item(reopened, new_id)?.title == "New"
-        assert try {
-            deadbolt.la_revoke_device(mut reopened, first)?
-            false
-        } catch { e => e == deadbolt.CliError.Auth }
-
-        // If store_write_head fails after bootstrap.dbv commits the rotated epoch,
-        // la_revoke_device wipes the session and returns .Exists (never stays on the old key).
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
-        let rec3 = std.sys.Stdio.CaptureControl.stdout_text()?
-        let key3 = duit_field_value(rec3, "secret_key")
-        let third_sess = deadbolt.la_unlock(dir, password, key3)?
-        defer deadbolt.la_wipe(mut third_sess)
-        // Same-second specialized template edit advances updated_at monotonically.
-        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
-        let sh3 = deadbolt.vo_store_handle(dir)?
-        tpl_st.modal = .NewItem
-        tpl_st.new_title.set("CardOne")
-        let card_id = dui_store_template(tpl_st, third_sess)?
-        let card_bytes = deadbolt.hx_decode_16(card_id)?
-        let hc1 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
-        let rc1 = deadbolt.rp_replay_overviews(sh3, third_sess.unlocked, hc1)?
-        let ts1 = rc1.slots[deadbolt.rp_find_slot(rc1.slots.view_of(), card_bytes)].overview.updated_at
-        tpl_st.modal = .EditItem
-        tpl_st.edit_item_id = card_id
-        tpl_st.edit_expected_seq = hc1.seq
-        tpl_st.new_title.set("CardTwo")
-        let _ = dui_store_template(tpl_st, third_sess)?
-        let hc2 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
-        let rc2 = deadbolt.rp_replay_overviews(sh3, third_sess.unlocked, hc2)?
-        let ts2 = rc2.slots[deadbolt.rp_find_slot(rc2.slots.view_of(), card_bytes)].overview.updated_at
-        assert ts2 == ts1 + 1u64
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000))
-
-        let third_stale = deadbolt.la_unlock(dir, password, key3)?
-        defer deadbolt.la_wipe(mut third_stale)
-        let prev_eid = third_sess.unlocked.bootstrap.current_epoch_id
-        let h3 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
-        // A directory at head-(seq+1).signed is ignored by head listing but fails str_write_new.
-        std.sys.Fs.create_dir_mode(db_store.head_path(dir, h3.seq + 1u64), 448u32)?
-        assert try {
-            deadbolt.la_revoke_device(mut third_sess, second)?
-            false
-        } catch { e => e == deadbolt.CliError.Exists }
-        assert third_sess.bootstrap_key.is_empty()
-        assert db_crypto.ct_eq(third_sess.unlocked.k_epoch, [0u8; 32])
-        assert deadbolt.vo_read_bootstrap(dir)?.current_epoch_id != prev_eid
-        // Even while head is still at the old epoch, a stale session cannot write via dui_store_template.
-        tpl_st.modal = .NewItem
-        tpl_st.new_title.set("CrashWindowCard")
-        assert try {
-            let _ = dui_store_template(tpl_st, third_stale)?
-            false
-        } catch { e => e == deadbolt.CliError.Exists }
     }
 }

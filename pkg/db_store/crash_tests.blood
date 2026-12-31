@@ -17,7 +17,7 @@ priv fn crt_map_err(err: StoreError) -> std.sys.IoError {
     crt_io_fail(if err == StoreError.Io { std.os.EIO } else { 1i32 }, "store")
 }
 
-priv fn crt_pk() -> [u8; 32] {
+priv fn crt_pk() -> [u8; 32] needs { crypto.Crypto } {
     db_crypto.ed25519_public(CRT_SEED)
 }
 
@@ -58,7 +58,7 @@ priv fn crt_signed_head(
     pack_digest: [u8; 32],
     wal_offset: u64,
     tips: Vec<db_vault.BlobHash>,
-) -> LocalHead fails { StoreError } {
+) -> LocalHead needs { crypto.Crypto } fails { StoreError } {
     let head: LocalHead = LocalHead {
         version: STORE_VERSION,
         vault_id: db_vault.VaultId { bytes: [0x11u8; 32] },
@@ -78,7 +78,7 @@ priv fn crt_signed_head(
     head
 }
 
-priv fn crt_commit_step1(sh: StoreHandle) -> u64 needs { std.sys.Fs } fails { StoreError } {
+priv fn crt_commit_step1(sh: StoreHandle) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let obj1: Vec<u8> = crt_obj(1u64, 48u64)
     let h1: db_vault.BlobHash = store_put_object(sh, obj1.view_of())?
     let off1: u64 = store_append_wal(sh, 0u64, h1.bytes)?
@@ -111,7 +111,7 @@ priv fn crt_truncate_wal_if_tail(
     }
 }
 
-priv fn crt_verify_obj_wal_head() -> bool needs { std.sys.Fs } fails { StoreError } {
+priv fn crt_verify_obj_wal_head() -> bool needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let sh: StoreHandle = StoreHandle { root: CRT_ROOT }
     let Option.Some { value: head } = store_load_latest_head(sh, crt_pk())? else { return false }
     if head.seq == 1u64 {
@@ -132,7 +132,7 @@ priv fn crt_pack_matches(a: PackFile, b: PackFile) -> bool fails { StoreError } 
     std.bytes.eq(ea.view_of(), eb.view_of())
 }
 
-priv fn crt_verify_pack_head() -> bool needs { std.sys.Fs } fails { StoreError } {
+priv fn crt_verify_pack_head() -> bool needs { crypto.Crypto, std.sys.Fs } fails { StoreError } {
     let sh: StoreHandle = StoreHandle { root: CRT_ROOT }
     let pack1: PackFile = crt_pack1()
     let pd: [u8; 32] = crt_pack_digest(pack1)?
@@ -167,7 +167,7 @@ priv fn crt_verify_pack_head() -> bool needs { std.sys.Fs } fails { StoreError }
         && crt_check_step1_state(sh)?
 }
 
-priv layer crt_ObjWalTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer crt_ObjWalTarget: std.sim.CutSweepTarget needs { std.sys.Fs, crypto.Crypto } {
     fn setup() fails { std.sys.IoError } {
         try {
             let sh: StoreHandle = store_init(CRT_ROOT)?
@@ -182,7 +182,7 @@ priv layer crt_ObjWalTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
     }
 }
 
-priv layer crt_PackHeadTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer crt_PackHeadTarget: std.sim.CutSweepTarget needs { std.sys.Fs, crypto.Crypto } {
     fn setup() fails { std.sys.IoError } {
         try {
             let sh: StoreHandle = store_init(CRT_ROOT)?
@@ -315,7 +315,7 @@ priv fn crt_wal_is_io(sh: StoreHandle, seg: u64, data: [u8]) -> bool needs { std
     try { let _ = store_append_wal(sh, seg, data)?; false } catch { e => e == StoreError.Io }
 }
 
-priv fn crt_head_is_io(sh: StoreHandle) -> bool needs { std.sys.Fs } {
+priv fn crt_head_is_io(sh: StoreHandle) -> bool needs { crypto.Crypto, std.sys.Fs } {
     try { let _ = store_load_latest_head(sh, crt_pk())?; false } catch { e => e == StoreError.Io }
 }
 
@@ -327,35 +327,39 @@ priv fn crt_eio_in(n: u64) needs { std.sim.Disk, crt_FaultCtl } {
 }
 
 test "crt_cut_sweep_object_wal_head" {
-    let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_ObjWalTarget } { std.sim.sim_fs_cut_sweep()? }
-    let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
-    assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
-    assert sweep.edges() == 18u64 && sweep.checks() == 592u64
-    provide { std.sim.SimDisk, std.sys.SimFs } {
-        let sh: StoreHandle = store_init(CRT_ROOT)?
-        store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
-        let _ = crt_commit_step1(sh)?
-        let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
-        assert done.seq == 1u64
+    provide { crypto.Unaudited } {
+        let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_ObjWalTarget } { std.sim.sim_fs_cut_sweep()? }
+        let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
+        assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
+        assert sweep.edges() == 18u64 && sweep.checks() == 592u64
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let sh: StoreHandle = store_init(CRT_ROOT)?
+            store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+            let _ = crt_commit_step1(sh)?
+            let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+            assert done.seq == 1u64
+        }
     }
 }
 
 test "crt_cut_sweep_pack_and_head" {
-    let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_PackHeadTarget } { std.sim.sim_fs_cut_sweep()? }
-    let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
-    assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
-    assert sweep.edges() == 12u64 && sweep.checks() == 400u64
-    provide { std.sim.SimDisk, std.sys.SimFs } {
-        let sh: StoreHandle = store_init(CRT_ROOT)?
-        store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
-        let _ = crt_commit_step1(sh)?
-        let Option.Some { value: h1 } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
-        let pack1: PackFile = crt_pack1()
-        let pd: [u8; 32] = crt_pack_digest(pack1)?
-        store_write_pack(sh, pack1)?
-        store_write_head(sh, crt_signed_head(2u64, 1u64, pd, h1.wal_offset, h1.tips)?)?
-        let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
-        assert done.seq == 2u64 && done.pack_gen == 1u64
+    provide { crypto.Unaudited } {
+        let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_PackHeadTarget } { std.sim.sim_fs_cut_sweep()? }
+        let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
+        assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
+        assert sweep.edges() == 12u64 && sweep.checks() == 400u64
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let sh: StoreHandle = store_init(CRT_ROOT)?
+            store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+            let _ = crt_commit_step1(sh)?
+            let Option.Some { value: h1 } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+            let pack1: PackFile = crt_pack1()
+            let pd: [u8; 32] = crt_pack_digest(pack1)?
+            store_write_pack(sh, pack1)?
+            store_write_head(sh, crt_signed_head(2u64, 1u64, pd, h1.wal_offset, h1.tips)?)?
+            let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+            assert done.seq == 2u64 && done.pack_gen == 1u64
+        }
     }
 }
 
@@ -428,7 +432,7 @@ test "crt_fault_eio_and_enospc_cas_and_wal" {
 }
 
 test "crt_fault_eio_head_load_fails_closed" {
-    provide { crt_FaultCtlLive } {
+    provide { crypto.Unaudited, crt_FaultCtlLive } {
         provide { std.sim.SimDisk } {
             provide { std.sim.Disk = crt_FaultDisk } {
                 provide { std.sys.SimFs } {
@@ -460,7 +464,7 @@ test "crt_fault_eio_head_load_fails_closed" {
 }
 
 test "crt_repeated_crash_recovery_chain" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { crypto.Unaudited, std.sim.SimDisk, std.sys.SimFs } {
         let sh: StoreHandle = store_init(CRT_ROOT)?
         store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
         let hashes: Vec<db_vault.BlobHash> = []

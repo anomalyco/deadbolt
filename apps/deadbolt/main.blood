@@ -42,7 +42,7 @@ priv fn mn_selftest_broker() -> bool {
     mn_selftest_broker_run() ?? false
 }
 
-pub fn mn_selftest() -> bool {
+pub fn mn_selftest() -> bool needs { crypto.Crypto } {
     if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256u64 {
         return false
     }
@@ -123,7 +123,7 @@ priv fn mn_default_vault() -> str needs { std.sys.Env, std.sys.Fs } fails { CliE
 priv fn mn_parse_add(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault: str = vault_in.clone()
     let title: Option<str> = Option.None
     let username: str = ""
@@ -174,7 +174,7 @@ priv fn mn_parse_add(
 priv fn mn_parse_edit(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault: str = vault_in.clone()
     let id_opt: Option<str> = Option.None
     let title: Option<str> = Option.None
@@ -265,7 +265,7 @@ priv fn mn_parse_vault_pw_id(
 priv fn mn_parse_recover(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let words: Option<str> = Option.None
     let master_pw: Option<str> = Option.None
@@ -334,7 +334,7 @@ priv fn mn_parse_recover_verify(args: Vec<str>) needs { std.sys.Stdio } fails { 
 
 priv fn mn_run(
     args: Vec<str>,
-) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     if args.len() == 0u64 {
         hx_write_out(mn_usage())?
         return ()
@@ -503,7 +503,7 @@ priv fn mn_run(
 
 pub fn mn_dispatch(
     args: Vec<str>,
-) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+) -> u8 needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     try {
         mn_run(args)?
         0u8
@@ -524,7 +524,7 @@ pub fn mn_dispatch(
 priv fn mn_parse_mcp(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let vault: str = vault_in.clone()
     let peer_id: Option<[u8; 32]> = Option.None
     let allow_auto_approve: bool = false
@@ -567,7 +567,7 @@ priv fn mn_with_vault(rest: Vec<str>, vault: str, saw_vault: bool) -> Vec<str> {
 priv fn mn_parse_pair(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { CliError } {
     if args.len() == 0u64 { fail .Usage }
     let sub: str = args[0u64].clone()
     let sub_rest: Vec<str> = []
@@ -592,7 +592,7 @@ priv fn mn_parse_pair(
 priv fn mn_parse_revoke(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let id_opt: Option<str> = Option.None
     let node_addr: Option<str> = Option.None
@@ -620,7 +620,7 @@ priv fn mn_run_net(
     cmd: str,
     rest: Vec<str>,
     vault: str,
-) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } fails { CliError } {
     if cmd == "relay" { nr_cli(rest)? }
     else if cmd == "node" {
         if std.os.target() is .Windows && mn_has_flag(rest, "--udp-listen") {
@@ -673,7 +673,7 @@ priv fn mn_run_net(
 /// Dispatches a live CLI invocation against caller-provided host services.
 pub fn mn_dispatch_live(
     args: Vec<str>,
-) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } {
+) -> u8 needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } {
     let vault: str = "."
     let saw_vault: bool = false
     let idx: u64 = 0u64

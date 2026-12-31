@@ -656,7 +656,7 @@ priv struct DuitSim {
     ns: u64 = 1_000_000_000, steps: u64 = 0,
 }
 
-priv fn duit_frame(mut t: DuitSim) {
+priv fn duit_frame(mut t: DuitSim) needs { crypto.Crypto } {
     if t.app.pending_ops.len() > 0 {
         provide {
             std.sys.Fs = std.sys.MemFs,
@@ -680,30 +680,30 @@ priv fn duit_frame(mut t: DuitSim) {
     }
 }
 
-priv fn duit_route(mut t: DuitSim, kind: u32, a: i32, b: i32, cmd: bool) needs { ui.WindowHost } {
+priv fn duit_route(mut t: DuitSim, kind: u32, a: i32, b: i32, cmd: bool) needs { crypto.Crypto, ui.WindowHost } {
     t.ns += 8_333_333
     let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(ui.Mods { cmd }), a, b, t_ns: t.ns }
     assert dui_route_event(t.sh, ev, mut t.w, mut t.app)
     duit_frame(mut t)
 }
 
-priv fn duit_settle(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_settle(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     t.ns += 2_000_000_000
     duit_route(mut t, ui.engine.EV_TICK, 0, 0, false)
     assert !t.w.wants_frame()
 }
 
-priv fn duit_key(mut t: DuitSim, code: i32, cmd: bool) needs { ui.WindowHost } {
+priv fn duit_key(mut t: DuitSim, code: i32, cmd: bool) needs { crypto.Crypto, ui.WindowHost } {
     duit_route(mut t, ui.engine.EV_KEY, code, 0, cmd)
     t.steps += 1
 }
 
-priv fn duit_type(mut t: DuitSim, ch: i32) needs { ui.WindowHost } {
+priv fn duit_type(mut t: DuitSim, ch: i32) needs { crypto.Crypto, ui.WindowHost } {
     duit_route(mut t, ui.engine.EV_TEXT, 0, ch, false)
     t.steps += 1
 }
 
-priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { ui.WindowHost } {
+priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { crypto.Crypto, ui.WindowHost } {
     let .Some(i) = t.w.slab.shown.find(id) else { assert false; return }
     let r = t.w.slab.shown.presented[i]
     assert r.w > 0.0 && r.h >= 22.0
@@ -725,7 +725,7 @@ priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { ui.WindowHost } {
     t.steps += 1
 }
 
-priv fn duit_warm(mut t: DuitSim) {
+priv fn duit_warm(mut t: DuitSim) needs { crypto.Crypto } {
     for _ in 0..2u64 { t.w.invalidate(); duit_frame(mut t) }
     let before = std.perf.heap_allocs()
     t.w.invalidate()
@@ -738,19 +738,21 @@ priv fn duit_warm(mut t: DuitSim) {
 }
 
 test "duit_long_username_and_url_warm_frames" {
-    let t = DuitSim {
-        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
-        app: duit_screen("modal_edit_item"), sh: ui.Window.headless(.Dark),
+    provide { crypto.Unaudited } {
+        let t = DuitSim {
+            w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+            app: duit_screen("modal_edit_item"), sh: ui.Window.headless(.Dark),
+        }
+        t.w.prefer(.Instant)
+        duit_warm(mut t)
+        let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+        let user = duit_replace_change(t.app.new_user.value.len(), uri)
+        let url = duit_replace_change(t.app.new_url.value.len(), uri)
+        ui.dispatch(mut t.w, mut t.app, .NewUserChanged { change: move user })
+        ui.dispatch(mut t.w, mut t.app, .NewUrlChanged { change: move url })
+        assert t.app.user_mask.value.len() == uri.len() * 3 && t.app.url_mask.value.len() == uri.len() * 3
+        duit_warm(mut t)
     }
-    t.w.prefer(.Instant)
-    duit_warm(mut t)
-    let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
-    let user = duit_replace_change(t.app.new_user.value.len(), uri)
-    let url = duit_replace_change(t.app.new_url.value.len(), uri)
-    ui.dispatch(mut t.w, mut t.app, .NewUserChanged { change: move user })
-    ui.dispatch(mut t.w, mut t.app, .NewUrlChanged { change: move url })
-    assert t.app.user_mask.value.len() == uri.len() * 3 && t.app.url_mask.value.len() == uri.len() * 3
-    duit_warm(mut t)
 }
 
 priv fn duit_assert_selected(t: DuitSim, idx: u64) {
@@ -763,7 +765,7 @@ priv fn duit_assert_selected(t: DuitSim, idx: u64) {
 }
 
 test "duit_host_events_unlock_to_approval_and_lock" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = DuitSim {
             w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
             app: dui_demo_state(), sh: ui.Window.headless(.Dark),
@@ -878,7 +880,7 @@ test "duit_host_events_unlock_to_approval_and_lock" {
 }
 
 test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = DuitSim {
             w: ui.Scene.open<Msg>(2048, 820.0, 540.0),
             app: dui_demo_state(), sh: ui.Window.headless(.Dark),

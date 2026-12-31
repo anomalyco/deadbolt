@@ -24,7 +24,7 @@ priv layer fo_t_DetRandom: std.sys.Random {
 
 priv fn fo_t_setup(
     dir: str,
-) -> str needs {
+) -> str needs { crypto.Crypto,
     std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random,
     std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock.TestControl,
 } fails { CliError, std.Malformed } {
@@ -67,323 +67,335 @@ priv fn fo_t_json_u64(raw: [u8], key: str) -> u64 fails { CliError } {
 }
 
 test "fo_t_health_and_no_plaintext_leak" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        let sk: str = fo_t_setup("/fo_hl")?
-        let sess = la_unlock("/fo_hl", "master-pass-10b", sk)?
-        defer la_wipe(mut sess)
-        let _ = la_add_item(sess, "SiteA", "alice", "password123", "https://a.test", "", "login")?
-        let _ = la_add_item(sess, "SiteB", "bob", "ReusedSecret!99", "https://b.test", "", "login")?
-        let _ = la_add_item(sess, "SiteC", "carol", "ReusedSecret!99", "https://c.test", "", "login")?
-        let _ = la_add_item(sess, "Strong", "dave", "V3ry!Str0ng#Un1qu3%P@ssw0rd9", "https://d.test", "", "login")?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            let sk: str = fo_t_setup("/fo_hl")?
+            let sess = la_unlock("/fo_hl", "master-pass-10b", sk)?
+            defer la_wipe(mut sess)
+            let _ = la_add_item(sess, "SiteA", "alice", "password123", "https://a.test", "", "login")?
+            let _ = la_add_item(sess, "SiteB", "bob", "ReusedSecret!99", "https://b.test", "", "login")?
+            let _ = la_add_item(sess, "SiteC", "carol", "ReusedSecret!99", "https://c.test", "", "login")?
+            let _ = la_add_item(sess, "Strong", "dave", "V3ry!Str0ng#Un1qu3%P@ssw0rd9", "https://d.test", "", "login")?
 
-        let rep = la_health(sess)?
-        assert rep.total_items == 4u64
-        assert rep.common_count == 1u64
-        assert rep.reused_count == 2u64
-        assert rep.missing_2fa_count == 4u64
-        assert rep.score < 100u8
+            let rep = la_health(sess)?
+            assert rep.total_items == 4u64
+            assert rep.common_count == 1u64
+            assert rep.reused_count == 2u64
+            assert rep.missing_2fa_count == 4u64
+            assert rep.score < 100u8
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["health", "--vault", "/fo_hl"]) == 0u8
-        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(out, "score: ")
-        assert std.text.contains(out, "common: 1\n")
-        assert std.text.contains(out, "reused: 2\n")
-        assert std.text.contains(out, "common_password")
-        assert std.text.contains(out, "reused_password")
-        assert !std.text.contains(out, "password123")
-        assert !std.text.contains(out, "ReusedSecret!99")
-        assert !std.text.contains(out, "V3ry!Str0ng#Un1qu3%P@ssw0rd9")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["health", "--vault", "/fo_hl"]) == 0u8
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(out, "score: ")
+            assert std.text.contains(out, "common: 1\n")
+            assert std.text.contains(out, "reused: 2\n")
+            assert std.text.contains(out, "common_password")
+            assert std.text.contains(out, "reused_password")
+            assert !std.text.contains(out, "password123")
+            assert !std.text.contains(out, "ReusedSecret!99")
+            assert !std.text.contains(out, "V3ry!Str0ng#Un1qu3%P@ssw0rd9")
 
-        assert mn_dispatch(["health", "--vault", "/fo_hl", "--bogus"]) == 2u8
-        assert mn_dispatch(["health", "--vault", "/fo_hl", "extra"]) == 2u8
+            assert mn_dispatch(["health", "--vault", "/fo_hl", "--bogus"]) == 2u8
+            assert mn_dispatch(["health", "--vault", "/fo_hl", "extra"]) == 2u8
+        }
     }
 }
 
 test "fo_t_import_dry_run_real_and_templates" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        let sk: str = fo_t_setup("/fo_imp")?
-        let csv: str = "Title,Website,Username,Password,NotesPlain,Type,OTPAuth,Tags\nGitHub,https://github.com,kit,s3cr3t-gh,dev,Login,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,work;code\n,,,,,,,\nMemo,,,,\"line1\nline2\",Secure Note,,personal\n"
-        let csv_b = std.bytes.of_str(csv)
-        bt_write_file_atomic_replace("/import.csv", csv_b.view_of())?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            let sk: str = fo_t_setup("/fo_imp")?
+            let csv: str = "Title,Website,Username,Password,NotesPlain,Type,OTPAuth,Tags\nGitHub,https://github.com,kit,s3cr3t-gh,dev,Login,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,work;code\n,,,,,,,\nMemo,,,,\"line1\nline2\",Secure Note,,personal\n"
+            let csv_b = std.bytes.of_str(csv)
+            bt_write_file_atomic_replace("/import.csv", csv_b.view_of())?
 
-        assert mn_dispatch(["import", "/import.csv", "--dry-run", "--vault", "/fo_imp"]) == 0u8
-        let dry_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(dry_out, "format: 1password\n")
-        assert std.text.contains(dry_out, "dry_run: true\n")
-        assert std.text.contains(dry_out, "imported: 2\n")
-        assert std.text.contains(dry_out, "skipped: 1\n")
+            assert mn_dispatch(["import", "/import.csv", "--dry-run", "--vault", "/fo_imp"]) == 0u8
+            let dry_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(dry_out, "format: 1password\n")
+            assert std.text.contains(dry_out, "dry_run: true\n")
+            assert std.text.contains(dry_out, "imported: 2\n")
+            assert std.text.contains(dry_out, "skipped: 1\n")
 
-        let sess = la_unlock("/fo_imp", "master-pass-10b", sk)?
-        defer la_wipe(mut sess)
-        assert la_list_items(sess)?.len() == 0u64
+            let sess = la_unlock("/fo_imp", "master-pass-10b", sk)?
+            defer la_wipe(mut sess)
+            assert la_list_items(sess)?.len() == 0u64
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["import", "/import.csv", "--format", "1password", "--vault", "/fo_imp"]) == 0u8
-        let real_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(real_out, "dry_run: false\n")
-        assert std.text.contains(real_out, "imported: 2\n")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["import", "/import.csv", "--format", "1password", "--vault", "/fo_imp"]) == 0u8
+            let real_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(real_out, "dry_run: false\n")
+            assert std.text.contains(real_out, "imported: 2\n")
 
-        let items = la_list_items(sess)?
-        assert items.len() == 2u64
-        let saw_gh: bool = false
-        let saw_note: bool = false
-        for i in 0u64..items.len() {
-            let it = items[i]
-            if it.title == "GitHub" {
-                saw_gh = true
-                assert it.template == "Login"
-                let det = la_get_item(sess, it.id_hex)?
-                let has_totp: bool = false
-                for fi in 0u64..det.fields.len() {
-                    if det.fields[fi].name == "totp_seed" && det.fields[fi].is_secret { has_totp = true }
+            let items = la_list_items(sess)?
+            assert items.len() == 2u64
+            let saw_gh: bool = false
+            let saw_note: bool = false
+            for i in 0u64..items.len() {
+                let it = items[i]
+                if it.title == "GitHub" {
+                    saw_gh = true
+                    assert it.template == "Login"
+                    let det = la_get_item(sess, it.id_hex)?
+                    let has_totp: bool = false
+                    for fi in 0u64..det.fields.len() {
+                        if det.fields[fi].name == "totp_seed" && det.fields[fi].is_secret { has_totp = true }
+                    }
+                    assert has_totp
+                } else if it.title == "Memo" {
+                    saw_note = true
+                    assert it.template == "Note"
                 }
-                assert has_totp
-            } else if it.title == "Memo" {
-                saw_note = true
-                assert it.template == "Note"
             }
+            assert saw_gh && saw_note
+
+            assert mn_dispatch(["import", "--vault", "/fo_imp"]) == 2u8
+            assert mn_dispatch(["import", "/import.csv", "--format", "nope", "--vault", "/fo_imp"]) == 2u8
+
+            assert la_list_templates(sess).len() == 14u64
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            to_create("/fo_imp", "custom_k", "Custom K", ["k:text:true"])?
+            assert la_list_templates(sess).len() == 15u64
         }
-        assert saw_gh && saw_note
-
-        assert mn_dispatch(["import", "--vault", "/fo_imp"]) == 2u8
-        assert mn_dispatch(["import", "/import.csv", "--format", "nope", "--vault", "/fo_imp"]) == 2u8
-
-        assert la_list_templates(sess).len() == 14u64
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        to_create("/fo_imp", "custom_k", "Custom K", ["k:text:true"])?
-        assert la_list_templates(sess).len() == 15u64
     }
 }
 
 test "fo_t_send_offline_roundtrip_and_passphrase" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
 
-        assert mn_dispatch(["send", "create", "hello secret send", "--name", "note.txt", "--max-views", "2", "--ttl-secs", "3600"]) == 0u8
-        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        let link: str = fo_t_field(out, "link")
-        let env_b64: str = fo_t_field(out, "envelope")
-        assert std.text.contains(link, "/s/") && std.text.contains(link, "#")
-        assert env_b64.len() > 40u64
-        let env_b = std.bytes.of_str("$env_b64\n")
-        bt_write_file_atomic_replace("/send.b64", env_b.view_of())?
+            assert mn_dispatch(["send", "create", "hello secret send", "--name", "note.txt", "--max-views", "2", "--ttl-secs", "3600"]) == 0u8
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let link: str = fo_t_field(out, "link")
+            let env_b64: str = fo_t_field(out, "envelope")
+            assert std.text.contains(link, "/s/") && std.text.contains(link, "#")
+            assert env_b64.len() > 40u64
+            let env_b = std.bytes.of_str("$env_b64\n")
+            bt_write_file_atomic_replace("/send.b64", env_b.view_of())?
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["send", "open", link.clone(), "--blob-file", "/send.b64"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "hello secret send"
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["send", "open", link.clone(), "--blob-file", "/send.b64"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "hello secret send"
 
-        // Passphrase-protected via --file + --passphrase-env.
-        bt_write_file_atomic_replace("/payload.bin", b"top-secret-file")?
-        std.sys.Env.TestControl.set("SEND_PW", "correct horse")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["send", "create", "--file", "/payload.bin", "--passphrase-env", "SEND_PW"]) == 0u8
-        let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        let link2: str = fo_t_field(out2, "link")
-        let env2_b = std.bytes.of_str(fo_t_field(out2, "envelope"))
-        bt_write_file_atomic_replace("/send2.b64", env2_b.view_of())?
+            // Passphrase-protected via --file + --passphrase-env.
+            bt_write_file_atomic_replace("/payload.bin", b"top-secret-file")?
+            std.sys.Env.TestControl.set("SEND_PW", "correct horse")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["send", "create", "--file", "/payload.bin", "--passphrase-env", "SEND_PW"]) == 0u8
+            let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let link2: str = fo_t_field(out2, "link")
+            let env2_b = std.bytes.of_str(fo_t_field(out2, "envelope"))
+            bt_write_file_atomic_replace("/send2.b64", env2_b.view_of())?
 
-        std.sys.Env.TestControl.set("SEND_PW_BAD", "wrong")
-        assert mn_dispatch(["send", "open", link2.clone(), "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW_BAD"]) == 1u8
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["send", "open", link2, "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW"]) == 0u8
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "top-secret-file"
+            std.sys.Env.TestControl.set("SEND_PW_BAD", "wrong")
+            assert mn_dispatch(["send", "open", link2.clone(), "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW_BAD"]) == 1u8
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["send", "open", link2, "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW"]) == 0u8
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == "top-secret-file"
 
-        // Strict exit-2 arg checks.
-        assert mn_dispatch(["send", "create"]) == 2u8
-        assert mn_dispatch(["send", "create", "hi", "--file", "/payload.bin"]) == 2u8
-        assert mn_dispatch(["send", "create", "hi", "--max-views", "0"]) == 2u8
-        assert mn_dispatch(["send", "open", link.clone()]) == 2u8
-        assert mn_dispatch(["--vault", "/x", "send", "create", "hi"]) == 2u8
+            // Strict exit-2 arg checks.
+            assert mn_dispatch(["send", "create"]) == 2u8
+            assert mn_dispatch(["send", "create", "hi", "--file", "/payload.bin"]) == 2u8
+            assert mn_dispatch(["send", "create", "hi", "--max-views", "0"]) == 2u8
+            assert mn_dispatch(["send", "open", link.clone()]) == 2u8
+            assert mn_dispatch(["--vault", "/x", "send", "create", "hi"]) == 2u8
+        }
     }
 }
 
 test "fo_t_passkey_create_list_sign_and_origin_check" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        let sk: str = fo_t_setup("/fo_pk")?
-        assert mn_dispatch(["passkey", "create", "--rp-id", "example.com", "--rp-name", "Example", "--user", "alice", "--display", "Alice A", "--vault", "/fo_pk"]) == 0u8
-        let c_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        let item_id: str = fo_t_field(c_out, "id")
-        let cred_id: str = fo_t_field(c_out, "cred_id")
-        assert item_id.len() == 32u64 && cred_id.len() == 43u64
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            let sk: str = fo_t_setup("/fo_pk")?
+            assert mn_dispatch(["passkey", "create", "--rp-id", "example.com", "--rp-name", "Example", "--user", "alice", "--display", "Alice A", "--vault", "/fo_pk"]) == 0u8
+            let c_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let item_id: str = fo_t_field(c_out, "id")
+            let cred_id: str = fo_t_field(c_out, "cred_id")
+            assert item_id.len() == 32u64 && cred_id.len() == 43u64
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["passkey", "list", "--vault", "/fo_pk"]) == 0u8
-        let l_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(l_out, "$item_id\tExample\texample.com\talice\n")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["passkey", "list", "--vault", "/fo_pk"]) == 0u8
+            let l_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(l_out, "$item_id\tExample\texample.com\talice\n")
 
-        let chal: str = db_crypto.base64url_encode(b"challenge-bytes-1234")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://app.example.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 0u8
-        let s1: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        let s1_bytes: Vec<u8> = std.bytes.of_str(s1)
-        assert fo_json_req_str(s1_bytes.view_of(), "cred_id")? == cred_id
-        assert fo_t_json_u64(s1_bytes.view_of(), "sign_count")? == 1u64
-        let auth_b64: str = fo_json_req_str(s1_bytes.view_of(), "auth_data")?
-        let sig_b64: str = fo_json_req_str(s1_bytes.view_of(), "signature")?
+            let chal: str = db_crypto.base64url_encode(b"challenge-bytes-1234")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://app.example.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 0u8
+            let s1: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let s1_bytes: Vec<u8> = std.bytes.of_str(s1)
+            assert fo_json_req_str(s1_bytes.view_of(), "cred_id")? == cred_id
+            assert fo_t_json_u64(s1_bytes.view_of(), "sign_count")? == 1u64
+            let auth_b64: str = fo_json_req_str(s1_bytes.view_of(), "auth_data")?
+            let sig_b64: str = fo_json_req_str(s1_bytes.view_of(), "signature")?
 
-        // Verify signature against stored DBPK public key.
-        let sess = la_unlock("/fo_pk", "master-pass-10b", sk)?
-        defer la_wipe(mut sess)
-        let det = la_get_item(sess, item_id.clone())?
-        let pk_b64: str = ""
-        for fi in 0u64..det.fields.len() {
-            if det.fields[fi].name == "passkey_key" { pk_b64 = det.fields[fi].value.clone() }
+            // Verify signature against stored DBPK public key.
+            let sess = la_unlock("/fo_pk", "master-pass-10b", sk)?
+            defer la_wipe(mut sess)
+            let det = la_get_item(sess, item_id.clone())?
+            let pk_b64: str = ""
+            for fi in 0u64..det.fields.len() {
+                if det.fields[fi].name == "passkey_key" { pk_b64 = det.fields[fi].value.clone() }
+            }
+            let Option.Some { value: raw_pk } = db_crypto.base64url_decode(pk_b64) else { assert false; return () }
+            let rec = try { db_vault.pk_decode_record(raw_pk.view_of())? } catch { _ => { assert false; return () } }
+            defer db_vault.pk_wipe_record(mut rec)
+            assert rec.sign_count == 1u32
+            let Option.Some { value: auth_raw } = db_crypto.base64url_decode(auth_b64) else { assert false; return () }
+            let Option.Some { value: sig_raw } = db_crypto.base64url_decode(sig_b64) else { assert false; return () }
+            let cd: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$chal\",\"origin\":\"https://app.example.com\",\"crossOrigin\":false}"
+            assert db_vault.pk_verify_assertion(rec.pub_key, auth_raw.view_of(), cd, sig_raw.view_of())
+
+            // Wrong origin fails without incrementing sign_count.
+            assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://evil.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 1u8
+            assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://example.com", "--challenge", "bad===", "--vault", "/fo_pk"]) == 2u8
+
+            // Second valid sign increments counter to 2.
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["passkey", "sign", "--id", item_id, "--origin", "https://example.com", "--challenge", chal, "--vault", "/fo_pk"]) == 0u8
+            let s2: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let s2_b = std.bytes.of_str(s2)
+            assert fo_t_json_u64(s2_b.view_of(), "sign_count")? == 2u64
         }
-        let Option.Some { value: raw_pk } = db_crypto.base64url_decode(pk_b64) else { assert false; return () }
-        let rec = try { db_vault.pk_decode_record(raw_pk.view_of())? } catch { _ => { assert false; return () } }
-        defer db_vault.pk_wipe_record(mut rec)
-        assert rec.sign_count == 1u32
-        let Option.Some { value: auth_raw } = db_crypto.base64url_decode(auth_b64) else { assert false; return () }
-        let Option.Some { value: sig_raw } = db_crypto.base64url_decode(sig_b64) else { assert false; return () }
-        let cd: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$chal\",\"origin\":\"https://app.example.com\",\"crossOrigin\":false}"
-        assert db_vault.pk_verify_assertion(rec.pub_key, auth_raw.view_of(), cd, sig_raw.view_of())
-
-        // Wrong origin fails without incrementing sign_count.
-        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://evil.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 1u8
-        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://example.com", "--challenge", "bad===", "--vault", "/fo_pk"]) == 2u8
-
-        // Second valid sign increments counter to 2.
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["passkey", "sign", "--id", item_id, "--origin", "https://example.com", "--challenge", chal, "--vault", "/fo_pk"]) == 0u8
-        let s2: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        let s2_b = std.bytes.of_str(s2)
-        assert fo_t_json_u64(s2_b.view_of(), "sign_count")? == 2u64
     }
 }
 
 test "fo_t_settings_show_set_and_validation" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        std.sys.Fs.create_dir_mode("/fo_set", 448u32)?
-        assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
-        let def_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(def_out, "auto_lock_mins: 480\n")
-        assert std.text.contains(def_out, "theme: dark\n")
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            std.sys.Fs.create_dir_mode("/fo_set", 448u32)?
+            assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
+            let def_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(def_out, "auto_lock_mins: 480\n")
+            assert std.text.contains(def_out, "theme: dark\n")
 
-        assert mn_dispatch(["--vault", "/fo_set", "settings", "set", "auto_lock_mins", "15"]) == 0u8
-        assert mn_dispatch(["settings", "set", "lock_on_sleep", "false", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "lock_on_screen_lock", "false", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "clear_clipboard_secs", "60", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "theme", "light", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "blind_node_enabled", "true", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "lan_discovery", "false", "--vault", "/fo_set"]) == 0u8
-        assert mn_dispatch(["settings", "set", "relay_url", "wss://r.example/ws", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["--vault", "/fo_set", "settings", "set", "auto_lock_mins", "15"]) == 0u8
+            assert mn_dispatch(["settings", "set", "lock_on_sleep", "false", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "lock_on_screen_lock", "false", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "clear_clipboard_secs", "60", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "theme", "light", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "blind_node_enabled", "true", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "lan_discovery", "false", "--vault", "/fo_set"]) == 0u8
+            assert mn_dispatch(["settings", "set", "relay_url", "wss://r.example/ws", "--vault", "/fo_set"]) == 0u8
 
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
-        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
-        assert std.text.contains(out, "auto_lock_mins: 15\n")
-        assert std.text.contains(out, "lock_on_sleep: false\n")
-        assert std.text.contains(out, "lock_on_screen_lock: false\n")
-        assert std.text.contains(out, "clear_clipboard_secs: 60\n")
-        assert std.text.contains(out, "theme: light\n")
-        assert std.text.contains(out, "blind_node_enabled: true\n")
-        assert std.text.contains(out, "lan_discovery: false\n")
-        assert std.text.contains(out, "relay_url: wss://r.example/ws\n")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert std.text.contains(out, "auto_lock_mins: 15\n")
+            assert std.text.contains(out, "lock_on_sleep: false\n")
+            assert std.text.contains(out, "lock_on_screen_lock: false\n")
+            assert std.text.contains(out, "clear_clipboard_secs: 60\n")
+            assert std.text.contains(out, "theme: light\n")
+            assert std.text.contains(out, "blind_node_enabled: true\n")
+            assert std.text.contains(out, "lan_discovery: false\n")
+            assert std.text.contains(out, "relay_url: wss://r.example/ws\n")
 
-        assert mn_dispatch(["settings", "set", "theme", "system", "--vault", "/fo_set"]) == 0u8
-        assert la_load_settings("/fo_set").theme == SS_THEME_SYSTEM
+            assert mn_dispatch(["settings", "set", "theme", "system", "--vault", "/fo_set"]) == 0u8
+            assert la_load_settings("/fo_set").theme == SS_THEME_SYSTEM
 
-        assert mn_dispatch(["settings", "set", "unknown_key", "1", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "set", "theme", "neon", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "set", "lock_on_sleep", "yes", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "set", "auto_lock_mins", "99999", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "set", "only_key", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "show", "extra", "--vault", "/fo_set"]) == 2u8
-        assert mn_dispatch(["settings", "bogus"]) == 2u8
+            assert mn_dispatch(["settings", "set", "unknown_key", "1", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "set", "theme", "neon", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "set", "lock_on_sleep", "yes", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "set", "auto_lock_mins", "99999", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "set", "only_key", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "show", "extra", "--vault", "/fo_set"]) == 2u8
+            assert mn_dispatch(["settings", "bogus"]) == 2u8
+        }
     }
 }
 test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Random = fo_t_DetRandom,
-        std.sys.Clock.Test,
-    } {
-        let sk: str = fo_t_setup("/fo_imp2")?
-        // ZIP magic produces explicit .1pux unzip diagnostic on stderr.
-        let zip_b: Vec<u8> = [0x50u8, 0x4bu8, 0x03u8, 0x04u8, 0x14u8, 0x00u8]
-        bt_write_file_atomic_replace("/bad.1pux", zip_b.view_of())?
-        std.sys.Stdio.CaptureControl.clear_stderr()
-        assert mn_dispatch(["import", "/bad.1pux", "--vault", "/fo_imp2"]) == 1u8
-        let err_txt: str = std.sys.Stdio.CaptureControl.stderr_text()?
-        assert std.text.contains(err_txt, "corrupt .1pux archive or missing export.data")
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Random = fo_t_DetRandom,
+            std.sys.Clock.Test,
+        } {
+            let sk: str = fo_t_setup("/fo_imp2")?
+            // ZIP magic produces explicit .1pux unzip diagnostic on stderr.
+            let zip_b: Vec<u8> = [0x50u8, 0x4bu8, 0x03u8, 0x04u8, 0x14u8, 0x00u8]
+            bt_write_file_atomic_replace("/bad.1pux", zip_b.view_of())?
+            std.sys.Stdio.CaptureControl.clear_stderr()
+            assert mn_dispatch(["import", "/bad.1pux", "--vault", "/fo_imp2"]) == 1u8
+            let err_txt: str = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert std.text.contains(err_txt, "corrupt .1pux archive or missing export.data")
 
-        // Typed CSV import preserves extra_fields, secret flags, and exact template IDs.
-        let csv: str = "title,type,card_number,cvv,expiry,host,port,password\nVisa,credit_card,4111000011112222,321,08/2029,,,\nProdDB,database,,,,db.local,5432,s3cr3t\n"
-        let csv_b = std.bytes.of_str(csv)
-        bt_write_file_atomic_replace("/typed.csv", csv_b.view_of())?
-        assert mn_dispatch(["import", "/typed.csv", "--vault", "/fo_imp2"]) == 0u8
-        let sess = la_unlock("/fo_imp2", "master-pass-10b", sk)?
-        defer la_wipe(mut sess)
-        let items = la_list_items(sess)?
-        assert items.len() == 2u64
-        let saw_card: bool = false
-        let saw_db: bool = false
-        for i in 0u64..items.len() {
-            let it = items[i]
-            if it.title == "Visa" {
-                saw_card = true
-                assert it.template == "Credit Card"
-                let det = la_get_item(sess, it.id_hex)?
-                let got_num: bool = false
-                let got_cvv: bool = false
-                for fi in 0u64..det.fields.len() {
-                    if det.fields[fi].name == "card_number" && det.fields[fi].value == "4111000011112222" && det.fields[fi].is_secret { got_num = true }
-                    if det.fields[fi].name == "cvv" && det.fields[fi].value == "321" && det.fields[fi].is_secret { got_cvv = true }
+            // Typed CSV import preserves extra_fields, secret flags, and exact template IDs.
+            let csv: str = "title,type,card_number,cvv,expiry,host,port,password\nVisa,credit_card,4111000011112222,321,08/2029,,,\nProdDB,database,,,,db.local,5432,s3cr3t\n"
+            let csv_b = std.bytes.of_str(csv)
+            bt_write_file_atomic_replace("/typed.csv", csv_b.view_of())?
+            assert mn_dispatch(["import", "/typed.csv", "--vault", "/fo_imp2"]) == 0u8
+            let sess = la_unlock("/fo_imp2", "master-pass-10b", sk)?
+            defer la_wipe(mut sess)
+            let items = la_list_items(sess)?
+            assert items.len() == 2u64
+            let saw_card: bool = false
+            let saw_db: bool = false
+            for i in 0u64..items.len() {
+                let it = items[i]
+                if it.title == "Visa" {
+                    saw_card = true
+                    assert it.template == "Credit Card"
+                    let det = la_get_item(sess, it.id_hex)?
+                    let got_num: bool = false
+                    let got_cvv: bool = false
+                    for fi in 0u64..det.fields.len() {
+                        if det.fields[fi].name == "card_number" && det.fields[fi].value == "4111000011112222" && det.fields[fi].is_secret { got_num = true }
+                        if det.fields[fi].name == "cvv" && det.fields[fi].value == "321" && det.fields[fi].is_secret { got_cvv = true }
+                    }
+                    assert got_num && got_cvv
+                } else if it.title == "ProdDB" {
+                    saw_db = true
+                    assert it.template == "Note" && it.username == "template:database"
+                    let det = la_get_item(sess, it.id_hex)?
+                    assert det.template == "database"
+                    let got_host: bool = false
+                    let got_port: bool = false
+                    for fi in 0u64..det.fields.len() {
+                        if det.fields[fi].name == "host" && det.fields[fi].value == "db.local" && !det.fields[fi].is_secret { got_host = true }
+                        if det.fields[fi].name == "port" && det.fields[fi].value == "5432" && !det.fields[fi].is_secret { got_port = true }
+                    }
+                    assert got_host && got_port
                 }
-                assert got_num && got_cvv
-            } else if it.title == "ProdDB" {
-                saw_db = true
-                assert it.template == "Note" && it.username == "template:database"
-                let det = la_get_item(sess, it.id_hex)?
-                assert det.template == "database"
-                let got_host: bool = false
-                let got_port: bool = false
-                for fi in 0u64..det.fields.len() {
-                    if det.fields[fi].name == "host" && det.fields[fi].value == "db.local" && !det.fields[fi].is_secret { got_host = true }
-                    if det.fields[fi].name == "port" && det.fields[fi].value == "5432" && !det.fields[fi].is_secret { got_port = true }
-                }
-                assert got_host && got_port
             }
-        }
-        assert saw_card && saw_db
+            assert saw_card && saw_db
 
-        // Missing or empty --passphrase-env fails Usage (exit 2) before opening server/blob.
-        std.sys.Env.TestControl.set("EMPTY_SEND_PW", "")
-        assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "MISSING_SEND_PW"]) == 2u8
-        assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "EMPTY_SEND_PW"]) == 2u8
+            // Missing or empty --passphrase-env fails Usage (exit 2) before opening server/blob.
+            std.sys.Env.TestControl.set("EMPTY_SEND_PW", "")
+            assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "MISSING_SEND_PW"]) == 2u8
+            assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "EMPTY_SEND_PW"]) == 2u8
+        }
     }
 }

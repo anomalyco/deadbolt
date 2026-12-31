@@ -350,51 +350,53 @@ test "dcf_cmt_open_fuzz_500" {
 }
 
 test "dcf_hpke_open_fuzz_500" {
-    let rng = dcf_rng(0xdcf4_0004u64)
-    let ikm_r = dcf_arr32(mut rng)
-    let ikm_e = dcf_arr32(mut rng)
-    let kp = hpke_derive_keypair(ikm_r)?
-    defer wipe_bytes(mut kp.sk)
-    let info: [u8] = b"deadbolt-hpke-fuzz-info"
-    let aad: [u8] = b"deadbolt-hpke-fuzz-aad"
-    let pt: [u8] = b"hpke secret payload"
-    let sealed = hpke_seal_base_with_ephemeral(kp.pk, info, aad, pt, ikm_e)?
-    let rt = hpke_open_base(sealed.enc, kp.sk, info, aad, sealed.ct.view_of())?
-    assert ct_eq(rt.view_of(), pt)
+    provide { crypto.Unaudited } {
+        let rng = dcf_rng(0xdcf4_0004u64)
+        let ikm_r = dcf_arr32(mut rng)
+        let ikm_e = dcf_arr32(mut rng)
+        let kp = hpke_derive_keypair(ikm_r)?
+        defer wipe_bytes(mut kp.sk)
+        let info: [u8] = b"deadbolt-hpke-fuzz-info"
+        let aad: [u8] = b"deadbolt-hpke-fuzz-aad"
+        let pt: [u8] = b"hpke secret payload"
+        let sealed = hpke_seal_base_with_ephemeral(kp.pk, info, aad, pt, ikm_e)?
+        let rt = hpke_open_base(sealed.enc, kp.sk, info, aad, sealed.ct.view_of())?
+        assert ct_eq(rt.view_of(), pt)
 
-    let mutated_ok: u64 = 0u64
-    for i: u64 in 0..500u64 {
-        let mode: u64 = i % 5u64
-        if mode == 0u64 {
-            let bad_enc = sealed.enc
-            let idx: u64 = dcf_u64(mut rng, 32u64)
-            bad_enc[idx] = bad_enc[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
-            let ok: bool = (try { let _ = hpke_open_base(bad_enc, kp.sk, info, aad, sealed.ct.view_of())?; true }) is Result.Ok
-            if ok { mutated_ok += 1u64 }
-        } else if mode == 1u64 {
-            let bad_ct = dcf_copy_bytes(sealed.ct.view_of())
-            let idx: u64 = dcf_u64(mut rng, bad_ct.len())
-            bad_ct[idx] = bad_ct[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
-            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
-            if ok { mutated_ok += 1u64 }
-        } else if mode == 2u64 {
-            let keep: u64 = dcf_u64(mut rng, sealed.ct.len())
-            let bad_ct: Vec<u8> = Vec.with_capacity(keep)
-            for j: u64 in 0..keep { bad_ct.push(sealed.ct[j]) }
-            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
-            if ok { mutated_ok += 1u64 }
-        } else if mode == 3u64 {
-            let bad_aad = dcf_copy_bytes(aad)
-            let idx: u64 = dcf_u64(mut rng, bad_aad.len())
-            bad_aad[idx] = bad_aad[idx] ^ 0x01u8
-            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, bad_aad.view_of(), sealed.ct.view_of())?; true }) is Result.Ok
-            if ok { mutated_ok += 1u64 }
-        } else {
-            let renc = if i % 25u64 == 4u64 { [0u8; 32] } else { dcf_arr32(mut rng) }
-            let rctlen: u64 = dcf_u64(mut rng, 128u64)
-            let rct = dcf_bytes(mut rng, rctlen)
-            let _ = try { let _ = hpke_open_base(renc, kp.sk, info, aad, rct.view_of())?; true }
+        let mutated_ok: u64 = 0u64
+        for i: u64 in 0..500u64 {
+            let mode: u64 = i % 5u64
+            if mode == 0u64 {
+                let bad_enc = sealed.enc
+                let idx: u64 = dcf_u64(mut rng, 32u64)
+                bad_enc[idx] = bad_enc[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
+                let ok: bool = (try { let _ = hpke_open_base(bad_enc, kp.sk, info, aad, sealed.ct.view_of())?; true }) is Result.Ok
+                if ok { mutated_ok += 1u64 }
+            } else if mode == 1u64 {
+                let bad_ct = dcf_copy_bytes(sealed.ct.view_of())
+                let idx: u64 = dcf_u64(mut rng, bad_ct.len())
+                bad_ct[idx] = bad_ct[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
+                let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
+                if ok { mutated_ok += 1u64 }
+            } else if mode == 2u64 {
+                let keep: u64 = dcf_u64(mut rng, sealed.ct.len())
+                let bad_ct: Vec<u8> = Vec.with_capacity(keep)
+                for j: u64 in 0..keep { bad_ct.push(sealed.ct[j]) }
+                let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
+                if ok { mutated_ok += 1u64 }
+            } else if mode == 3u64 {
+                let bad_aad = dcf_copy_bytes(aad)
+                let idx: u64 = dcf_u64(mut rng, bad_aad.len())
+                bad_aad[idx] = bad_aad[idx] ^ 0x01u8
+                let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, bad_aad.view_of(), sealed.ct.view_of())?; true }) is Result.Ok
+                if ok { mutated_ok += 1u64 }
+            } else {
+                let renc = if i % 25u64 == 4u64 { [0u8; 32] } else { dcf_arr32(mut rng) }
+                let rctlen: u64 = dcf_u64(mut rng, 128u64)
+                let rct = dcf_bytes(mut rng, rctlen)
+                let _ = try { let _ = hpke_open_base(renc, kp.sk, info, aad, rct.view_of())?; true }
+            }
         }
+        assert mutated_ok == 0u64
     }
-    assert mutated_ok == 0u64
 }

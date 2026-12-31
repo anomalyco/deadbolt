@@ -49,7 +49,7 @@ priv fn dui_request_touch_unlock(mut s: AppState) {
     dui_start_job(mut s, .TouchUnlock, "Waiting for Touch ID…")
 }
 
-priv fn dui_enroll_touch(dir: str, password: str, key: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn dui_enroll_touch(dir: str, password: str, key: str) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let check = try { deadbolt.la_unlock(dir, password, key)? }
         catch { e => return deadbolt.la_err_text(e) }
     defer deadbolt.la_wipe(mut check)

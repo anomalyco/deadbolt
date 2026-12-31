@@ -161,7 +161,7 @@ priv fn po_host_accept_joiner(
     pw: [u8],
     sk: [u8; 32],
     jr: db_vault.DeviceRecord,
-) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+) -> Vec<u8> needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
     let jr_want = try {
         db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, jr.ed_pk, jr.kem_lr_pk, jr.noise_pk)?
     } catch { err => fail po_map_vault(err) }
@@ -247,7 +247,7 @@ priv fn po_join_apply_bundle(
     kem_sk: [u8; 32],
     noise_sk: [u8; 32],
     password: [u8],
-) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) -> u64 needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot_path = vo_bootstrap_path(sh.root)
     if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
@@ -551,7 +551,7 @@ priv fn po_parse_join_config(args: Vec<str>, vault_in: str) -> po_JoinArgs fails
 }
 priv fn po_host_hs(
     fd: std.os.Fd, noise_sk: [u8; 32], psk: [u8; 32], room_id: [u8; 16], eph_sk: [u8; 32], deadline: u64,
-) -> (db_mesh.Endpoint, db_sync.PairingResult) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> (db_mesh.Endpoint, db_sync.PairingResult) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let peer = db_mesh.Endpoint { ip: 0u32, port: 0u16 }
     let m0_body: Vec<u8> = []; let m1_body: Vec<u8> = []; let have_m0: bool = false
     while !have_m0 {
@@ -586,7 +586,7 @@ priv fn po_host_hs(
 }
 priv fn po_join_hs(
     fd: std.os.Fd, target: db_mesh.Endpoint, noise_sk: [u8; 32], qr: db_sync.QrPayload, eph_sk: [u8; 32], deadline: u64,
-) -> (Vec<u8>, db_sync.PairingResult) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> (Vec<u8>, db_sync.PairingResult) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let j0 = try { db_sync.pr_joiner_new_qr(noise_sk, qr, eph_sk)? } catch { err => fail po_map_sync(err) }
     defer db_sync.pr_joiner_wipe(mut j0)
     let m0 = try { db_sync.pr_joiner_write_m0(mut j0)? } catch { err => fail po_map_sync(err) }
@@ -615,7 +615,7 @@ pub fn po_pair_host(
     relay_hint: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     if relay_hint.len() > db_sync.PAIR_MAX_RELAY_HINT_LEN { fail .Usage }
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
@@ -683,7 +683,7 @@ pub fn po_pair_join(
     peer_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
     po_pair_join_with_pw(vault_dir, uri, peer_str, move pw, auto_yes, timeout_ms)?
 }
@@ -694,7 +694,7 @@ pub fn po_pair_join_with_pw(
     move password: Vec<u8>,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -730,14 +730,14 @@ pub fn po_pair_join_with_pw(
 pub fn po_parse_pair_host(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let c = po_parse_host_config(args, vault_in)?
     po_pair_host(c.vault, c.listen, c.relay_hint, c.auto_yes, c.timeout_ms)?
 }
 pub fn po_parse_pair_join(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let c = po_parse_join_config(args, vault_in)?
     po_pair_join(c.vault, c.uri, c.peer, c.auto_yes, c.timeout_ms)?
 }

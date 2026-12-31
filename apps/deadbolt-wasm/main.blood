@@ -3,7 +3,7 @@ namespace deadbolt_wasm
 
 pub fn main() -> i32 { 0i32 }
 
-priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
+priv fn dbw_dispatch_json(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let op = dbw_req_str(req, "op")?
     if op == "version" { return dbw_op_version() }
     if op == "selftest" { return dbw_op_selftest()? }
@@ -54,7 +54,7 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
     fail .UnknownOp
 }
 
-pub fn dbw_handle_bytes(req: [u8]) -> str {
+pub fn dbw_handle_bytes(req: [u8]) -> str needs { crypto.Crypto } {
     if req.len() > DBW_MAX_REQ_BYTES {
         return dbw_err_json(dbw_err_msg(DbwErr.TooLarge))
     }
@@ -71,14 +71,14 @@ pub fn dbw_handle_bytes(req: [u8]) -> str {
     }
 }
 
-pub fn dbw_selftest_impl() -> i32 {
+pub fn dbw_selftest_impl() -> i32 needs { crypto.Crypto } {
     match try { dbw_run_selftest()? } {
         .Ok(_) => DBW_OK,
         .Err(_) => 1i32,
     }
 }
 
-pub fn dbw_call_impl(req: [u8], mut out: [u8], mut written: u64) -> i32 {
+pub fn dbw_call_impl(req: [u8], mut out: [u8], mut written: u64) -> i32 needs { crypto.Crypto } {
     let res_str = dbw_handle_bytes(req)
     let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(res_str))
     defer raw.zeroize()
@@ -100,14 +100,14 @@ pub fn dbw_call_impl(req: [u8], mut out: [u8], mut written: u64) -> i32 {
 /// Returns 0 on success, non-zero on failure.
 @export("dbw_selftest")
 pub fn dbw_selftest() -> i32 {
-    dbw_selftest_impl()
+    provide { crypto.Unaudited } { dbw_selftest_impl() }
 }
 
 /// Retry-safe JSON-in / JSON-out dispatcher.
 /// Returns 0 on success; sets `written` and returns 2 (`BUFFER_TOO_SMALL`) if `out` is too short.
 @export("dbw_call")
 pub fn dbw_call(req: [u8], mut out: [u8], mut written: u64) -> i32 {
-    dbw_call_impl(req, mut out, mut written)
+    provide { crypto.Unaudited } { dbw_call_impl(req, mut out, mut written) }
 }
 
 /// Creates a device handle (`native != 0`: system Fs/Random/Clock). Returns `0` on failure.
@@ -121,5 +121,5 @@ pub fn dbw_device_free(h: u64) -> i32 { dbw_device_free_impl(h) }
 /// JSON request against a device handle; see `apps/deadbolt-wasm/API.md`.
 @export("dbw_device_call")
 pub fn dbw_device_call(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 {
-    dbw_device_call_impl(h, req, mut out, mut written)
+    provide { crypto.Unaudited } { dbw_device_call_impl(h, req, mut out, mut written) }
 }

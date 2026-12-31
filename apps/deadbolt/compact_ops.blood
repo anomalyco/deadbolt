@@ -39,7 +39,7 @@ pub fn cm_compact(
     vault_dir: str,
     move password: Vec<u8>,
     secret_key: [u8; 32],
-) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sk: [u8; 32] = secret_key
@@ -174,7 +174,7 @@ pub fn cm_compact(
 pub fn cm_compact_cli(
     vault_dir: str,
     pw_flag: Option<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
     let sk: [u8; 32] = try {
         hx_read_secret_key()?

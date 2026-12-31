@@ -236,7 +236,7 @@ pub fn dbw_op_cpace_finish(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Generates an Ed25519 request-only ask keypair and 16-byte BLAKE3 fingerprint of `ask_pk`.
-pub fn dbw_op_ask_keygen(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_ask_keygen(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let ask_sk = dbw_hex_32(dbw_req_str(req, "rand_hex")?)?
     defer db_crypto.wipe_bytes(mut ask_sk)
     let ask_pk = db_crypto.ed25519_public(ask_sk)
@@ -252,7 +252,7 @@ pub fn dbw_op_ask_keygen(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Builds, signs, and HPKE-seals a `CredRequest`; seals the ephemeral reply secret key under `session_key_hex`.
-pub fn dbw_op_ask_seal_request(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_ask_seal_request(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let vault_id = db_vault.VaultId { bytes: dbw_hex_32(dbw_req_str(req, "vault_id_hex")?)? }
     let dev_id = db_vault.DeviceId { bytes: dbw_hex_32(dbw_req_str(req, "requester_device_id_hex")?)? }
     let ask_sk = dbw_hex_32(dbw_req_str(req, "ask_sk_hex")?)?
@@ -334,7 +334,7 @@ priv fn dbw_unseal_eph_sk(req: std.json.Value) -> [u8; 32] fails { DbwErr } {
 }
 
 /// Unseals `eph_sk`, HPKE-opens and strictly verifies a `CredGrant`.
-pub fn dbw_op_ask_open_grant(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_ask_open_grant(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let eph_sk = dbw_unseal_eph_sk(req)?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let enc = dbw_hex_decode(dbw_req_str(req, "enc_hex")?)?
@@ -378,7 +378,7 @@ pub fn dbw_op_ask_open_grant(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Unseals `eph_sk`, HPKE-opens and strictly verifies a `CredDeny`.
-pub fn dbw_op_ask_open_deny(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_ask_open_deny(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let eph_sk = dbw_unseal_eph_sk(req)?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let enc = dbw_hex_decode(dbw_req_str(req, "enc_hex")?)?

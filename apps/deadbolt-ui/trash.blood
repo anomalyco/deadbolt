@@ -85,7 +85,7 @@ priv fn dui_trash_notice(mut s: AppState, action: DuiTrashAction) {
 }
 
 priv fn dui_write_trash(sess: deadbolt.LaSession, action: DuiTrashAction, id: str)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     match action {
         .Move => deadbolt.la_trash_item(sess, id)?
         .Restore => deadbolt.la_restore_item(sess, id)?
@@ -95,7 +95,7 @@ priv fn dui_write_trash(sess: deadbolt.LaSession, action: DuiTrashAction, id: st
 }
 
 priv fn dui_exec_trash(mut s: AppState, action: DuiTrashAction, id: str)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let .Some(sess) = s.session else { return }
     let error = try { dui_write_trash(sess, action, id)?; "" } catch { e => deadbolt.la_err_text(e) }
     let select: Option<str> = if action == .Restore { .Some(id.clone()) } else { .None }

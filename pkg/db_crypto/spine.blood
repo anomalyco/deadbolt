@@ -1,5 +1,5 @@
-/// Locked Wave 2a spine for `db_crypto`: shared types, constants, and live wrappers
-/// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
+/// Locked Wave 2a spine for `db_crypto`: shared types, constants, and wrappers over
+/// `crypto.Crypto` (HMAC, HKDF, Ed25519), `std.crypto`, and `tls`. See `INTERFACE.md` for exact behavioral contracts.
 namespace db_crypto
 
 pub const SHA256_LEN: u64 = 32
@@ -89,54 +89,107 @@ pub fn sha512(data: [u8]) -> [u8; 64] {
     std.crypto.sha512(data)
 }
 
-/// Computes RFC 2104 HMAC-SHA-256 of `data` under `key`.
-pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
-    std.crypto.hmac_sha256(key, data)
+/// Computes RFC 2104 HMAC-SHA-256 of `data` under `key` via `crypto.Crypto`.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] needs { crypto.Crypto } {
+    match try crypto.Crypto.hmac_sha256(key, data) {
+        .Ok(tag) => tag,
+        .Err(_) => { assert false; [0u8; 32] },
+    }
 }
 
-/// Computes RFC 5869 §2.2 HKDF-Extract with SHA-256.
-pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] {
-    std.crypto.hkdf_sha256_extract(salt, ikm)
+/// Computes RFC 5869 §2.2 HKDF-Extract with SHA-256 (empty `salt` equals `HashLen` zeros).
+pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] needs { crypto.Crypto } {
+    hmac_sha256(salt, ikm)
 }
 
 /// Computes RFC 5869 §2.3 HKDF-Expand with SHA-256.
 /// Fails with `.OutputTooLong` when `out_len > 255 * 32`.
-pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError } {
     if out_len > HKDF_SHA256_MAX_LEN {
         fail .OutputTooLong
     }
     if out_len == 0 {
         return []
     }
-    let out = std.bytes.Bytes.zeroed(out_len)
-    {
-        let dst: [u8] = out.slice_mut(0, out_len)
-        try { std.crypto.hkdf_sha256_expand_into(prk[0..32], info, mut dst)? } catch {
-            std.crypto.HkdfError.OutputTooLong => fail .OutputTooLong
+    let out: Vec<u8> = Vec.with_capacity(out_len)
+    let block: Vec<u8> = Vec.with_capacity(SHA256_LEN + info.len() + 1)
+    defer std.crypto.Wipe.wipe_in_place(mut block)
+    let t: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut t)
+    let counter: u64 = 1
+    while out.len() < out_len {
+        block.clear()
+        if counter > 1 {
+            std.Vec.push_bytes(mut block, t[0..32])
         }
+        std.Vec.push_bytes(mut block, info)
+        block.push(counter.to_u8())
+        t = hmac_sha256(prk[0..32], block.view_of())
+        let take: u64 = if out_len - out.len() < SHA256_LEN { out_len - out.len() } else { SHA256_LEN }
+        std.Vec.push_bytes(mut out, t[0..take])
+        counter += 1
     }
-    out.into_vec()
+    out
 }
 
-/// Derives the RFC 8032 Ed25519 public key from a 32-byte seed.
-pub fn ed25519_public(seed: [u8; 32]) -> [u8; 32] {
-    std.crypto.ed25519_public(seed)
+/// Derives the RFC 8032 Ed25519 public key from a 32-byte seed via `crypto.Crypto`.
+pub fn ed25519_public(seed: [u8; 32]) -> [u8; 32] needs { crypto.Crypto } {
+    match try crypto.Crypto.ed25519_public_key(seed) {
+        .Ok(pk) => pk,
+        .Err(_) => { assert false; [0u8; 32] },
+    }
 }
 
-/// Computes a deterministic RFC 8032 Ed25519 signature over `msg`.
-pub fn ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] {
-    std.crypto.ed25519_sign_bytes(seed, msg)
+/// Computes a deterministic RFC 8032 Ed25519 signature over `msg` via `crypto.Crypto`.
+pub fn ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] needs { crypto.Crypto } {
+    match try crypto.Crypto.ed25519_sign(seed, msg) {
+        .Ok(sig) => sig,
+        .Err(_) => { assert false; [0u8; 64] },
+    }
 }
 
-/// Strictly verifies an Ed25519 signature (rejects `S >= L`, non-canonical `A` or `R`,
-/// identity/small-order/non-prime-order `A`, and identity `R`).
-pub fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
-    let identity: [u8; 32] = [0; 32]
-    identity[0] = 1
-    if std.crypto.ct_eq(sig[0..32], identity) {
+/// Returns true iff compressed edwards25519 point `pt[off..off+32]` has canonical `y < p` and is
+/// neither one of the 8 small-order torsion points nor a non-canonical `-0` encoding.
+priv fn sp_ed_point_strict(pt: [u8], off: u64) -> bool {
+    let y0 = std.bytes.load_u64_le(pt, off)
+    let y1 = std.bytes.load_u64_le(pt, off + 8)
+    let y2 = std.bytes.load_u64_le(pt, off + 16)
+    let y3 = std.bytes.load_u64_le(pt, off + 24) & 0x7fffffffffffffffu64
+    // y >= p = 2^255 - 19, and y = p - 1 (order 2, plus its -0 encoding).
+    if y3 == 0x7fffffffffffffffu64 && (y1 & y2) == 0xffffffffffffffffu64 && y0 >= 0xffffffffffffffecu64 {
         return false
     }
-    std.crypto.ed25519_verify_bytes(pub_key, msg, sig) is std.crypto.SignatureCheck.Valid
+    // y = 0 (both order-4 points) and y = 1 (identity, plus its -0 encoding).
+    if (y1 | y2 | y3) == 0u64 && y0 <= 1u64 { return false }
+    // The two y-coordinates of the four order-8 points.
+    if y0 == 0xb027b2c28f95e826u64 && y1 == 0xf098eff289f4c345u64 && y2 == 0x3933c6d305acdfd5u64 && y3 == 0x05fc536d880238b1u64 {
+        return false
+    }
+    if y0 == 0x4fd84d3d706a17c7u64 && y1 == 0x0f67100d760b3cbau64 && y2 == 0xc6cc392cfa53202au64 && y3 == 0x7a03ac9277fdc74eu64 {
+        return false
+    }
+    true
+}
+
+/// Returns true iff the little-endian scalar `sig[32..64]` satisfies `S < L`.
+priv fn sp_ed_scalar_canonical(sig: [u8; 64]) -> bool {
+    let s0 = std.bytes.load_u64_le(sig, 32)
+    let s1 = std.bytes.load_u64_le(sig, 40)
+    let s2 = std.bytes.load_u64_le(sig, 48)
+    let s3 = std.bytes.load_u64_le(sig, 56)
+    if s3 != 0x1000000000000000u64 { s3 < 0x1000000000000000u64 }
+    else if s2 != 0u64 { false }
+    else if s1 != 0x14def9dea2f79cd6u64 { s1 < 0x14def9dea2f79cd6u64 }
+    else { s0 < 0x5812631a5cf5d3edu64 }
+}
+
+/// Strictly verifies an Ed25519 signature via `crypto.Crypto`. Pre-checks `S < L`, canonical
+/// `y < p`, and rejects `-0` and all 8 small-order points for both `A` and `R` before calling the
+/// backend, so every backend (AWS-LC accepts small-order `A`) gets the same strict behavior.
+pub fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool needs { crypto.Crypto } {
+    if !sp_ed_scalar_canonical(sig) { return false }
+    if !sp_ed_point_strict(pub_key, 0) || !sp_ed_point_strict(sig, 0) { return false }
+    crypto.Crypto.ed25519_verify(pub_key, msg, sig)
 }
 
 /// Derives the RFC 7748 X25519 public key `X25519(secret, 9)`.

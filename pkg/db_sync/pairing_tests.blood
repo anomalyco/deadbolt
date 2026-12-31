@@ -280,162 +280,168 @@ test "pr_sas_code_deterministic_six_digits" {
 }
 
 test "pr_noise_xxpsk0_pairing_handshake" {
-    let host_sk = pr_t_a32(0x11u8)
-    let join_sk = pr_t_a32(0x22u8)
-    let psk = pr_t_a32(0x33u8)
-    let room = pr_t_a16(0x44u8)
-    let host_pk = db_crypto.x25519_public(host_sk)
-    let join_pk = db_crypto.x25519_public(join_sk)
-    let host_hash = db_crypto.blake3_hash(host_pk)?
-    let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay.example", host_hash)
-    let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
-    let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
-    assert h.phase == PairingPhase.Init
-    assert j.phase == PairingPhase.Init
-    assert db_crypto.ct_eq(h.room_id, room)
-    assert db_crypto.ct_eq(j.room_id, room)
+    provide { crypto.Unaudited } {
+        let host_sk = pr_t_a32(0x11u8)
+        let join_sk = pr_t_a32(0x22u8)
+        let psk = pr_t_a32(0x33u8)
+        let room = pr_t_a16(0x44u8)
+        let host_pk = db_crypto.x25519_public(host_sk)
+        let join_pk = db_crypto.x25519_public(join_sk)
+        let host_hash = db_crypto.blake3_hash(host_pk)?
+        let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay.example", host_hash)
+        let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
+        let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
+        assert h.phase == PairingPhase.Init
+        assert j.phase == PairingPhase.Init
+        assert db_crypto.ct_eq(h.room_id, room)
+        assert db_crypto.ct_eq(j.room_id, room)
 
-    let m0 = pr_joiner_write_m0(mut j)?
-    assert m0.len() == 48u64
-    assert j.phase == PairingPhase.AwaitMsg
-    let m1 = pr_host_step_m0_write_m1(mut h, m0.view_of())?
-    assert m1.len() == 96u64
-    assert h.phase == PairingPhase.AwaitMsg
-    let (m2, jres) = pr_joiner_step_m1_write_m2(mut j, m1.view_of())?
-    assert m2.len() == 64u64
-    assert j.phase == PairingPhase.Completed
-    let hres = pr_host_finish_m2(mut h, m2.view_of())?
-    assert h.phase == PairingPhase.Completed
+        let m0 = pr_joiner_write_m0(mut j)?
+        assert m0.len() == 48u64
+        assert j.phase == PairingPhase.AwaitMsg
+        let m1 = pr_host_step_m0_write_m1(mut h, m0.view_of())?
+        assert m1.len() == 96u64
+        assert h.phase == PairingPhase.AwaitMsg
+        let (m2, jres) = pr_joiner_step_m1_write_m2(mut j, m1.view_of())?
+        assert m2.len() == 64u64
+        assert j.phase == PairingPhase.Completed
+        let hres = pr_host_finish_m2(mut h, m2.view_of())?
+        assert h.phase == PairingPhase.Completed
 
-    assert db_crypto.ct_eq(jres.handshake_hash, hres.handshake_hash)
-    assert db_crypto.ct_eq(jres.remote_static, host_pk)
-    assert db_crypto.ct_eq(hres.remote_static, join_pk)
-    assert db_crypto.ct_eq(jres.sas, hres.sas)
-    let sas_ref = pr_sas_code(jres.handshake_hash)?
-    assert db_crypto.ct_eq(jres.sas, sas_ref)
+        assert db_crypto.ct_eq(jres.handshake_hash, hres.handshake_hash)
+        assert db_crypto.ct_eq(jres.remote_static, host_pk)
+        assert db_crypto.ct_eq(hres.remote_static, join_pk)
+        assert db_crypto.ct_eq(jres.sas, hres.sas)
+        let sas_ref = pr_sas_code(jres.handshake_hash)?
+        assert db_crypto.ct_eq(jres.sas, sas_ref)
 
-    let c_direct = db_crypto.noise_dgram_encrypt(mut jres.pair.direct, b"pair", b"hello")?
-    let p_direct = db_crypto.noise_dgram_decrypt(mut hres.pair.direct, b"pair", c_direct.view_of())?
-    assert db_crypto.ct_eq(p_direct.view_of(), b"hello")
-    let c_relay = db_crypto.noise_dgram_encrypt(mut hres.pair.relay, b"pair", b"world")?
-    let p_relay = db_crypto.noise_dgram_decrypt(mut jres.pair.relay, b"pair", c_relay.view_of())?
-    assert db_crypto.ct_eq(p_relay.view_of(), b"world")
+        let c_direct = db_crypto.noise_dgram_encrypt(mut jres.pair.direct, b"pair", b"hello")?
+        let p_direct = db_crypto.noise_dgram_decrypt(mut hres.pair.direct, b"pair", c_direct.view_of())?
+        assert db_crypto.ct_eq(p_direct.view_of(), b"hello")
+        let c_relay = db_crypto.noise_dgram_encrypt(mut hres.pair.relay, b"pair", b"world")?
+        let p_relay = db_crypto.noise_dgram_decrypt(mut jres.pair.relay, b"pair", c_relay.view_of())?
+        assert db_crypto.ct_eq(p_relay.view_of(), b"world")
 
-    pr_result_wipe(mut jres)
-    pr_result_wipe(mut hres)
-    let wiped_enc = try {
-        let _ = db_crypto.noise_dgram_encrypt(mut jres.pair.direct, b"pair", b"x")?
-        false
-    } catch {
-        e => e == db_crypto.CryptoError.InvalidState
+        pr_result_wipe(mut jres)
+        pr_result_wipe(mut hres)
+        let wiped_enc = try {
+            let _ = db_crypto.noise_dgram_encrypt(mut jres.pair.direct, b"pair", b"x")?
+            false
+        } catch {
+            e => e == db_crypto.CryptoError.InvalidState
+        }
+        assert wiped_enc
+        pr_host_wipe(mut h)
+        pr_joiner_wipe(mut j)
+        assert h.phase == PairingPhase.Completed
+        assert j.phase == PairingPhase.Completed
     }
-    assert wiped_enc
-    pr_host_wipe(mut h)
-    pr_joiner_wipe(mut j)
-    assert h.phase == PairingPhase.Completed
-    assert j.phase == PairingPhase.Completed
 }
 
 test "pr_noise_rejects_wrong_psk_wrong_room_and_bad_phase" {
-    let host_sk = pr_t_a32(0x11u8)
-    let join_sk = pr_t_a32(0x22u8)
-    let psk_a = pr_t_a32(0x33u8)
-    let psk_b = pr_t_a32(0x34u8)
-    let room = pr_t_a16(0x44u8)
-    let host_hash = db_crypto.blake3_hash(db_crypto.x25519_public(host_sk))?
-    let qr_bad_psk = pr_t_qr(PAIR_VERSION, psk_b, room, "relay", host_hash)
-    let h = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
-    let j = pr_joiner_new_qr(join_sk, qr_bad_psk, pr_t_a32(0x66u8))?
-    let m0 = pr_joiner_write_m0(mut j)?
-    let wrong_psk = try {
-        let _ = pr_host_step_m0_write_m1(mut h, m0.view_of())?
-        false
-    } catch {
-        e => e == SyncError.Crypto
-    }
-    assert wrong_psk
-    assert h.phase == PairingPhase.Failed
-    pr_host_wipe(mut h)
-    assert h.phase == PairingPhase.Failed
-    let post_fail = try {
-        let _ = pr_host_finish_m2(mut h, m0.view_of())?
-        false
-    } catch {
-        e => e == SyncError.InvalidFormat
-    }
-    assert post_fail
+    provide { crypto.Unaudited } {
+        let host_sk = pr_t_a32(0x11u8)
+        let join_sk = pr_t_a32(0x22u8)
+        let psk_a = pr_t_a32(0x33u8)
+        let psk_b = pr_t_a32(0x34u8)
+        let room = pr_t_a16(0x44u8)
+        let host_hash = db_crypto.blake3_hash(db_crypto.x25519_public(host_sk))?
+        let qr_bad_psk = pr_t_qr(PAIR_VERSION, psk_b, room, "relay", host_hash)
+        let h = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
+        let j = pr_joiner_new_qr(join_sk, qr_bad_psk, pr_t_a32(0x66u8))?
+        let m0 = pr_joiner_write_m0(mut j)?
+        let wrong_psk = try {
+            let _ = pr_host_step_m0_write_m1(mut h, m0.view_of())?
+            false
+        } catch {
+            e => e == SyncError.Crypto
+        }
+        assert wrong_psk
+        assert h.phase == PairingPhase.Failed
+        pr_host_wipe(mut h)
+        assert h.phase == PairingPhase.Failed
+        let post_fail = try {
+            let _ = pr_host_finish_m2(mut h, m0.view_of())?
+            false
+        } catch {
+            e => e == SyncError.InvalidFormat
+        }
+        assert post_fail
 
-    // Wrong phase on joiner after m0 is already sent.
-    let wrong_phase = try {
-        let _ = pr_joiner_write_m0(mut j)?
-        false
-    } catch {
-        e => e == SyncError.InvalidFormat
-    }
-    assert wrong_phase
-    assert j.phase == PairingPhase.AwaitMsg
-    pr_joiner_wipe(mut j)
-    assert j.phase == PairingPhase.Failed
+        // Wrong phase on joiner after m0 is already sent.
+        let wrong_phase = try {
+            let _ = pr_joiner_write_m0(mut j)?
+            false
+        } catch {
+            e => e == SyncError.InvalidFormat
+        }
+        assert wrong_phase
+        assert j.phase == PairingPhase.AwaitMsg
+        pr_joiner_wipe(mut j)
+        assert j.phase == PairingPhase.Failed
 
-    // High-level prologue room mismatch fails the first Noise read.
-    let room_b = pr_t_a16(0x45u8)
-    let qr_bad_room = pr_t_qr(PAIR_VERSION, psk_a, room_b, "relay", host_hash)
-    let h2 = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
-    let j2 = pr_joiner_new_qr(join_sk, qr_bad_room, pr_t_a32(0x66u8))?
-    let m0b = pr_joiner_write_m0(mut j2)?
-    let room_err = try {
-        let _ = pr_host_step_m0_write_m1(mut h2, m0b.view_of())?
-        false
-    } catch {
-        e => e == SyncError.Crypto
+        // High-level prologue room mismatch fails the first Noise read.
+        let room_b = pr_t_a16(0x45u8)
+        let qr_bad_room = pr_t_qr(PAIR_VERSION, psk_a, room_b, "relay", host_hash)
+        let h2 = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
+        let j2 = pr_joiner_new_qr(join_sk, qr_bad_room, pr_t_a32(0x66u8))?
+        let m0b = pr_joiner_write_m0(mut j2)?
+        let room_err = try {
+            let _ = pr_host_step_m0_write_m1(mut h2, m0b.view_of())?
+            false
+        } catch {
+            e => e == SyncError.Crypto
+        }
+        assert room_err
+        assert h2.phase == PairingPhase.Failed
+        pr_host_wipe(mut h2)
+        pr_joiner_wipe(mut j2)
     }
-    assert room_err
-    assert h2.phase == PairingPhase.Failed
-    pr_host_wipe(mut h2)
-    pr_joiner_wipe(mut j2)
 }
 
 test "pr_noise_rejects_wrong_host_pk_hash_before_m2" {
-    let host_sk = pr_t_a32(0x11u8)
-    let join_sk = pr_t_a32(0x22u8)
-    let psk = pr_t_a32(0x33u8)
-    let room = pr_t_a16(0x44u8)
-    let bad_hash = pr_t_a32(0x99u8)
-    let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay", bad_hash)
-    let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
-    let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
-    let m0 = pr_joiner_write_m0(mut j)?
-    let m1 = pr_host_step_m0_write_m1(mut h, m0.view_of())?
-    let bad_hash_err = try {
-        let (_m2, _res) = pr_joiner_step_m1_write_m2(mut j, m1.view_of())?
-        false
-    } catch {
-        e => e == SyncError.Crypto
-    }
-    assert bad_hash_err
-    assert j.phase == PairingPhase.Failed
-    assert h.phase == PairingPhase.AwaitMsg
+    provide { crypto.Unaudited } {
+        let host_sk = pr_t_a32(0x11u8)
+        let join_sk = pr_t_a32(0x22u8)
+        let psk = pr_t_a32(0x33u8)
+        let room = pr_t_a16(0x44u8)
+        let bad_hash = pr_t_a32(0x99u8)
+        let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay", bad_hash)
+        let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
+        let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
+        let m0 = pr_joiner_write_m0(mut j)?
+        let m1 = pr_host_step_m0_write_m1(mut h, m0.view_of())?
+        let bad_hash_err = try {
+            let (_m2, _res) = pr_joiner_step_m1_write_m2(mut j, m1.view_of())?
+            false
+        } catch {
+            e => e == SyncError.Crypto
+        }
+        assert bad_hash_err
+        assert j.phase == PairingPhase.Failed
+        assert h.phase == PairingPhase.AwaitMsg
 
-    let host_err = try {
-        let _ = pr_host_finish_m2(mut h, b"")?
-        false
-    } catch {
-        e => e == SyncError.Crypto
-    }
-    assert host_err
-    assert h.phase == PairingPhase.Failed
-    pr_host_wipe(mut h)
-    pr_joiner_wipe(mut j)
+        let host_err = try {
+            let _ = pr_host_finish_m2(mut h, b"")?
+            false
+        } catch {
+            e => e == SyncError.Crypto
+        }
+        assert host_err
+        assert h.phase == PairingPhase.Failed
+        pr_host_wipe(mut h)
+        pr_joiner_wipe(mut j)
 
-    // Wrong version QR rejected before any state is created.
-    let bad_ver_qr = pr_t_qr(3u8, psk, room, "relay", bad_hash)
-    let bad_ver_err = try {
-        let _ = pr_joiner_new_qr(join_sk, bad_ver_qr, pr_t_a32(0x66u8))?
-        false
-    } catch {
-        e => e == SyncError.InvalidParam
+        // Wrong version QR rejected before any state is created.
+        let bad_ver_qr = pr_t_qr(3u8, psk, room, "relay", bad_hash)
+        let bad_ver_err = try {
+            let _ = pr_joiner_new_qr(join_sk, bad_ver_qr, pr_t_a32(0x66u8))?
+            false
+        } catch {
+            e => e == SyncError.InvalidParam
+        }
+        assert bad_ver_err
     }
-    assert bad_ver_err
 }
 
 test "pr_cpace_spoken_code_roundtrip_and_rejections" {

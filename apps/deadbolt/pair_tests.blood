@@ -173,7 +173,7 @@ test "po_parse_cli_args" {
     assert try { let _ = po_parse_join_config(["--uri"], "/v")?; false } catch { e => e == CliError.Usage }
 }
 
-priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32], [u8; 32]) fails { db_vault.VaultError } {
+priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32], [u8; 32]) needs { crypto.Crypto } fails { db_vault.VaultError } {
     let ed_seed: [u8; 32] = [seed; 32]
     let kem_sk: [u8; 32] = [seed + 1u8; 32]
     let noise_sk: [u8; 32] = [seed + 2u8; 32]
@@ -191,96 +191,98 @@ priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32]
 }
 
 test "po_host_joiner_multi_epoch_keyring" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = po_test_DetRandom,
-    } {
-        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
-        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
-        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
-        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        vo_init("/po-h", hx_str_to_vec("init-pass-1"))?
-        let out = std.sys.Stdio.CaptureControl.stdout_text()?
-        let sk = hx_decode_32(po_test_field(out, "secret_key"))?
-        defer db_crypto.wipe_bytes(mut sk)
-        let sh = vo_store_handle("/po-h")?
-        let (rec_a, ed_a, kem_a, noise_a) = po_test_make_dev(0x20u8)?
-        let (rec_b, ed_b, kem_b, noise_b) = po_test_make_dev(0x40u8)?
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = po_test_DetRandom,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            vo_init("/po-h", hx_str_to_vec("init-pass-1"))?
+            let out = std.sys.Stdio.CaptureControl.stdout_text()?
+            let sk = hx_decode_32(po_test_field(out, "secret_key"))?
+            defer db_crypto.wipe_bytes(mut sk)
+            let sh = vo_store_handle("/po-h")?
+            let (rec_a, ed_a, kem_a, noise_a) = po_test_make_dev(0x20u8)?
+            let (rec_b, ed_b, kem_b, noise_b) = po_test_make_dev(0x40u8)?
 
-        let u0 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
-        let e0 = u0.bootstrap.current_epoch_id
-        let k0 = u0.k_epoch
-        assert u0.epoch_keys.len() == 1u64
-        let bundle_a = po_host_accept_joiner(sh, u0, b"init-pass-1", sk, rec_a)?
-        defer hx_wipe_vec_mut(mut bundle_a)
-        vo_wipe_unlocked(mut u0)
-        let u1 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
-        let e1 = u1.bootstrap.current_epoch_id
-        let k1 = u1.k_epoch
-        assert u1.epoch_keys.len() == 2u64
-        assert db_crypto.ct_eq(vo_epoch_key(u1, e0)?, k0)
-        assert db_crypto.ct_eq(vo_epoch_key(u1, e1)?, k1)
-        let s1 = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
-        assert s1 == 1u64
-        let ua = vo_unlock("/po-a", hx_str_to_vec("init-pass-1"), sk)?
-        assert ua.bootstrap.device_id == rec_a.device_id
-        assert ua.epoch_keys.len() == 2u64
-        assert db_crypto.ct_eq(vo_epoch_key(ua, e0)?, k0)
-        assert db_crypto.ct_eq(vo_epoch_key(ua, e1)?, k1)
-        vo_wipe_unlocked(mut ua)
+            let u0 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+            let e0 = u0.bootstrap.current_epoch_id
+            let k0 = u0.k_epoch
+            assert u0.epoch_keys.len() == 1u64
+            let bundle_a = po_host_accept_joiner(sh, u0, b"init-pass-1", sk, rec_a)?
+            defer hx_wipe_vec_mut(mut bundle_a)
+            vo_wipe_unlocked(mut u0)
+            let u1 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+            let e1 = u1.bootstrap.current_epoch_id
+            let k1 = u1.k_epoch
+            assert u1.epoch_keys.len() == 2u64
+            assert db_crypto.ct_eq(vo_epoch_key(u1, e0)?, k0)
+            assert db_crypto.ct_eq(vo_epoch_key(u1, e1)?, k1)
+            let s1 = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+            assert s1 == 1u64
+            let ua = vo_unlock("/po-a", hx_str_to_vec("init-pass-1"), sk)?
+            assert ua.bootstrap.device_id == rec_a.device_id
+            assert ua.epoch_keys.len() == 2u64
+            assert db_crypto.ct_eq(vo_epoch_key(ua, e0)?, k0)
+            assert db_crypto.ct_eq(vo_epoch_key(ua, e1)?, k1)
+            vo_wipe_unlocked(mut ua)
 
-        let bundle_b = po_host_accept_joiner(sh, u1, b"init-pass-1", sk, rec_b)?
-        defer hx_wipe_vec_mut(mut bundle_b)
-        vo_wipe_unlocked(mut u1)
-        let u2 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
-        let e2 = u2.bootstrap.current_epoch_id
-        let k2 = u2.k_epoch
-        assert u2.epoch_keys.len() == 3u64
-        assert db_crypto.ct_eq(vo_epoch_key(u2, e0)?, k0)
-        assert db_crypto.ct_eq(vo_epoch_key(u2, e1)?, k1)
-        assert db_crypto.ct_eq(vo_epoch_key(u2, e2)?, k2)
-        let s2 = po_join_apply_bundle("/po-b", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
-        assert s2 == 2u64
-        let ub = vo_unlock("/po-b", hx_str_to_vec("init-pass-1"), sk)?
-        assert ub.bootstrap.device_id == rec_b.device_id
-        assert ub.epoch_keys.len() == 3u64
-        assert db_crypto.ct_eq(vo_epoch_key(ub, e0)?, k0)
-        assert db_crypto.ct_eq(vo_epoch_key(ub, e1)?, k1)
-        assert db_crypto.ct_eq(vo_epoch_key(ub, e2)?, k2)
-        vo_wipe_unlocked(mut ub)
+            let bundle_b = po_host_accept_joiner(sh, u1, b"init-pass-1", sk, rec_b)?
+            defer hx_wipe_vec_mut(mut bundle_b)
+            vo_wipe_unlocked(mut u1)
+            let u2 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+            let e2 = u2.bootstrap.current_epoch_id
+            let k2 = u2.k_epoch
+            assert u2.epoch_keys.len() == 3u64
+            assert db_crypto.ct_eq(vo_epoch_key(u2, e0)?, k0)
+            assert db_crypto.ct_eq(vo_epoch_key(u2, e1)?, k1)
+            assert db_crypto.ct_eq(vo_epoch_key(u2, e2)?, k2)
+            let s2 = po_join_apply_bundle("/po-b", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+            assert s2 == 2u64
+            let ub = vo_unlock("/po-b", hx_str_to_vec("init-pass-1"), sk)?
+            assert ub.bootstrap.device_id == rec_b.device_id
+            assert ub.epoch_keys.len() == 3u64
+            assert db_crypto.ct_eq(vo_epoch_key(ub, e0)?, k0)
+            assert db_crypto.ct_eq(vo_epoch_key(ub, e1)?, k1)
+            assert db_crypto.ct_eq(vo_epoch_key(ub, e2)?, k2)
+            vo_wipe_unlocked(mut ub)
 
-        // Existing bootstrap is never overwritten by a replayed join.
-        assert try {
-            let _ = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
-            false
-        } catch { e => e == CliError.Exists }
-        // Tampered bundle is rejected before a bootstrap is written.
-        let tampered = bundle_a.clone()
-        tampered[tampered.len() - 1u64] = tampered[tampered.len() - 1u64] ^ 0x01u8
-        assert try {
-            let _ = po_join_apply_bundle("/po-bad", tampered.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
-            false
-        } catch { e => e == CliError.Corrupt || e == CliError.Auth }
-        assert bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path("/po-bad")))? is Option.None
-        // Host saved handoffs.dbv entries for offline surviving devices.
-        let hs = dv_load_handoff_store(sh)?
-        assert db_sync.ho_len(hs) == 2u64
-        // Interrupted join (head-0 exists, bootstrap.dbv absent) reuses matching head-0 idempotently,
-        // and rejects conflicting head-0 with Exists.
-        let s_int = po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
-        assert s_int == 1u64
-        std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
-        assert po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")? == 1u64
-        std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
-        assert try {
-            let _ = po_join_apply_bundle("/po-int", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
-            false
-        } catch { e => e == CliError.Exists }
-        vo_wipe_unlocked(mut u2)
+            // Existing bootstrap is never overwritten by a replayed join.
+            assert try {
+                let _ = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+                false
+            } catch { e => e == CliError.Exists }
+            // Tampered bundle is rejected before a bootstrap is written.
+            let tampered = bundle_a.clone()
+            tampered[tampered.len() - 1u64] = tampered[tampered.len() - 1u64] ^ 0x01u8
+            assert try {
+                let _ = po_join_apply_bundle("/po-bad", tampered.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+                false
+            } catch { e => e == CliError.Corrupt || e == CliError.Auth }
+            assert bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path("/po-bad")))? is Option.None
+            // Host saved handoffs.dbv entries for offline surviving devices.
+            let hs = dv_load_handoff_store(sh)?
+            assert db_sync.ho_len(hs) == 2u64
+            // Interrupted join (head-0 exists, bootstrap.dbv absent) reuses matching head-0 idempotently,
+            // and rejects conflicting head-0 with Exists.
+            let s_int = po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+            assert s_int == 1u64
+            std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
+            assert po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")? == 1u64
+            std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
+            assert try {
+                let _ = po_join_apply_bundle("/po-int", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+                false
+            } catch { e => e == CliError.Exists }
+            vo_wipe_unlocked(mut u2)
+        }
     }
 }
 

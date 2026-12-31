@@ -145,7 +145,7 @@ pub fn io_wipe_detail(mut detail: db_vault.ItemDetail) {
 pub fn io_unlock_env(
     sh: db_store.StoreHandle,
     pw_flag: Option<str>,
-) -> UnlockedVault needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) -> UnlockedVault needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
     let sk: [u8; 32] = try {
         hx_read_secret_key()?
@@ -167,7 +167,7 @@ pub fn io_add(
     password_val: str,
     url: str,
     notes: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
     defer vo_wipe_unlocked(mut u)
@@ -239,7 +239,7 @@ pub fn io_add(
 pub fn io_list(
     vault_dir: str,
     pw_flag: Option<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
     defer vo_wipe_unlocked(mut u)
@@ -276,7 +276,7 @@ pub fn io_get(
     vault_dir: str,
     pw_flag: Option<str>,
     item_id_hex: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(hx_trim_line(item_id_hex))?
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
@@ -324,7 +324,7 @@ pub fn io_edit(
     url_opt: Option<str>,
     notes_opt: Option<str>,
     resolve_conflict: bool,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     if title_opt is Option.None
         && username_opt is Option.None
         && password_opt is Option.None
@@ -431,7 +431,7 @@ pub fn io_delete(
     vault_dir: str,
     pw_flag: Option<str>,
     item_id_hex: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(hx_trim_line(item_id_hex))?
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?

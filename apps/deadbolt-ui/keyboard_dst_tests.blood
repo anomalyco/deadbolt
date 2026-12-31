@@ -1,7 +1,7 @@
 /// Deterministic keyboard simulation tests via `dui_route_event` (no mouse clicks).
 namespace deadbolt_ui
 
-priv fn duit_kbd_sim(move app: AppState) -> DuitSim {
+priv fn duit_kbd_sim(move app: AppState) -> DuitSim needs { crypto.Crypto } {
     let t = DuitSim {
         w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
         app: move app, sh: ui.Window.headless(.Dark),
@@ -11,7 +11,7 @@ priv fn duit_kbd_sim(move app: AppState) -> DuitSim {
     t
 }
 
-priv fn duit_kbd_send(mut t: DuitSim, kind: u32, a: i32, b: i32, mods: ui.Mods) -> bool needs { ui.WindowHost } {
+priv fn duit_kbd_send(mut t: DuitSim, kind: u32, a: i32, b: i32, mods: ui.Mods) -> bool needs { crypto.Crypto, ui.WindowHost } {
     t.ns += 8_333_333
     let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(mods), a, b, t_ns: t.ns }
     let keep = dui_route_event(t.sh, ev, mut t.w, mut t.app)
@@ -20,16 +20,16 @@ priv fn duit_kbd_send(mut t: DuitSim, kind: u32, a: i32, b: i32, mods: ui.Mods) 
     keep
 }
 
-priv fn duit_kbd_press(mut t: DuitSim, code: i32, mods: ui.Mods) needs { ui.WindowHost } {
+priv fn duit_kbd_press(mut t: DuitSim, code: i32, mods: ui.Mods) needs { crypto.Crypto, ui.WindowHost } {
     assert duit_kbd_send(mut t, ui.engine.EV_KEY, code, 0, mods)
 }
 
-priv fn duit_kbd_focus(mut t: DuitSim, id: ui.Id) {
+priv fn duit_kbd_focus(mut t: DuitSim, id: ui.Id) needs { crypto.Crypto } {
     t.w.input(mut t.app, .Focus { id })
     duit_frame(mut t)
 }
 
-priv fn duit_kbd_check_quits(mut t: DuitSim, ch: i32) needs { ui.WindowHost } {
+priv fn duit_kbd_check_quits(mut t: DuitSim, ch: i32) needs { crypto.Crypto, ui.WindowHost } {
     assert !t.w.slab.v.reads_viewport
     assert !duit_kbd_send(mut t, ui.engine.EV_KEY, ch, 0, ui.Mods { cmd: true })
     assert t.app.quit_requested && t.app.locked
@@ -44,7 +44,7 @@ priv fn duit_kbd_modal_app(modal: Modal) -> AppState {
     app
 }
 
-priv fn duit_kbd_type_str(mut t: DuitSim, text: str) needs { ui.WindowHost } {
+priv fn duit_kbd_type_str(mut t: DuitSim, text: str) needs { crypto.Crypto, ui.WindowHost } {
     for i in 0..text.len() {
         duit_type(mut t, text.byte(i).to_i32())
     }
@@ -63,7 +63,7 @@ priv fn duit_kbd_title_id() -> ui.Id {
 }
 
 test "duit_kbd_cmd_w_and_q_every_state" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let screens = [
             "locked", "locked-error", "welcome", "welcome_create", "welcome_join", "welcome_import",
             "vault", "devices", "activity", "health", "recently_deleted", "settings",
@@ -126,7 +126,7 @@ test "duit_kbd_cmd_w_and_q_every_state" {
     }
 }
 
-priv fn duit_kbd_assert_locked_clean(mut t: DuitSim) needs { ui.WindowHost } {
+priv fn duit_kbd_assert_locked_clean(mut t: DuitSim) needs { crypto.Crypto, ui.WindowHost } {
     duit_key(mut t, 'l', true)
     assert t.app.locked && t.app.modal == .None && t.app.picker == .None && !t.app.vault_menu_open
     assert t.app.new_pass.value.len() == 0 && t.app.new_mask.value.len() == 0
@@ -135,7 +135,7 @@ priv fn duit_kbd_assert_locked_clean(mut t: DuitSim) needs { ui.WindowHost } {
 }
 
 test "duit_kbd_cmd_l_locks_and_wipes" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let screens = [
             "vault", "devices", "activity", "health", "recently_deleted", "settings",
             "auto_lock", "clipboard", "vault_menu", "new_login", "type_picker", "signin", "edit",
@@ -179,7 +179,7 @@ test "duit_kbd_cmd_l_locks_and_wipes" {
 }
 
 test "duit_kbd_escape_precedence" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         // Locked screen clears unlock_error on Escape, preserves load_failed errors.
         let err = duit_kbd_sim(duit_screen("locked-error"))
         assert err.app.unlock_error.len() > 0
@@ -253,7 +253,7 @@ test "duit_kbd_escape_precedence" {
 }
 
 test "duit_kbd_shortcuts_end_to_end" {
-    provide { ui.WindowHost } {
+    provide { crypto.Unaudited, ui.WindowHost } {
         let t = duit_dst_start()
         assert t.app.locked && t.w.eph.focus == dui_master_id()
         // Enter on locked screen unlocks.
@@ -390,7 +390,7 @@ test "duit_kbd_shortcuts_end_to_end" {
     }
 }
 
-priv fn duit_kbd_walk_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
+priv fn duit_kbd_walk_step(mut t: DuitSim, roll: u64) needs { crypto.Crypto, ui.WindowHost } {
     let op = roll % 24
     let pick = roll >> 32u64
     let plain = ui.Mods {}
@@ -432,7 +432,7 @@ priv fn duit_kbd_walk_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
 }
 
 test "duit_kbd_dst_seeded_walk" {
-    provide { ui.WindowHost, std.sys.SystemStdio } {
+    provide { crypto.Unaudited, ui.WindowHost, std.sys.SystemStdio } {
         let seeds: [u64; 5] = [
             0x1111_2222_3333_4444u64,
             0x5555_6666_7777_8888u64,

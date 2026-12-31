@@ -288,7 +288,7 @@ priv fn duit_dispatch(
     mut w: ui.Scene<Msg>,
     mut app: AppState,
     msg: Msg,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     ui.dispatch(mut w, mut app, msg)
     if dui_drain_pending(mut app) { w.invalidate() }
 }
@@ -296,7 +296,7 @@ priv fn duit_dispatch(
 priv fn duit_init_fast_vault(
     dir: str,
     pw: str,
-) -> str needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { deadbolt.CliError, std.Malformed } {
+) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { deadbolt.CliError, std.Malformed } {
     std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
     std.sys.Stdio.CaptureControl.clear_stdout()
     deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(pw))?
@@ -318,7 +318,7 @@ priv fn duit_replace_change(cur_len: u64, text: str) -> ui.FieldChange {
 }
 
 test "duit_load_missing_vault_fails_closed_locked" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { crypto.Unaudited, std.sys.Fs = std.sys.MemFs } {
         let st = dui_load_state_from_vault("/no-such-vault")
         assert !st.is_demo
         assert st.load_failed
@@ -339,83 +339,87 @@ test "duit_load_missing_vault_fails_closed_locked" {
 }
 
 test "duit_startup_no_vault_shows_hint" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Env.Test,
-    } {
-        let st = dui_startup_state(.None, false)
-        assert !st.is_demo
-        assert st.locked
-        assert st.load_failed
-        assert st.unlock_error == DUI_NO_VAULT_HINT
-        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w.prefer(.Instant)
-        let sh = ui.Window.headless(.Dark)
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Env.Test,
+        } {
+            let st = dui_startup_state(.None, false)
+            assert !st.is_demo
+            assert st.locked
+            assert st.load_failed
+            assert st.unlock_error == DUI_NO_VAULT_HINT
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+        }
     }
 }
 
 test "duit_real_vault_unlock_verifies_bootstrap" {
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        let sk_hex = duit_init_fast_vault("/real-vault", "vault-pass-99")?
-        let bad_sk: str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
-        let st = dui_load_state_from_vault("/real-vault")
-        assert !st.is_demo
-        assert !st.load_failed
-        assert st.locked
-        assert st.devices.len() >= 1u64
-        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w.prefer(.Instant)
-        let sh = ui.Window.headless(.Dark)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            let sk_hex = duit_init_fast_vault("/real-vault", "vault-pass-99")?
+            let bad_sk: str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+            let st = dui_load_state_from_vault("/real-vault")
+            assert !st.is_demo
+            assert !st.load_failed
+            assert st.locked
+            assert st.devices.len() >= 1u64
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
 
-        // Wrong password stays locked and wipes inputs.
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert st.locked
-        assert st.session is .None
-        assert st.pw_field.value.len() == 0u64
-        assert st.sk_field.value.len() == 0u64
-        assert st.unlock_error == "Invalid password or secret key"
+            // Wrong password stays locked and wipes inputs.
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert st.locked
+            assert st.session is .None
+            assert st.pw_field.value.len() == 0u64
+            assert st.sk_field.value.len() == 0u64
+            assert st.unlock_error == "Invalid password or secret key"
 
-        // Wrong secret key stays locked.
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(bad_sk) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert st.locked
-        assert st.unlock_error == "Invalid password or secret key"
+            // Wrong secret key stays locked.
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(bad_sk) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert st.locked
+            assert st.unlock_error == "Invalid password or secret key"
 
-        // Mismatched vault_dir_opt fails closed even with right credentials.
-        st.vault_dir_opt = .Some("/other-vault")
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert st.locked
-        st.vault_dir_opt = .Some("/real-vault")
+            // Mismatched vault_dir_opt fails closed even with right credentials.
+            st.vault_dir_opt = .Some("/other-vault")
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert st.locked
+            st.vault_dir_opt = .Some("/real-vault")
 
-        // Valid credentials unlock cleanly.
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert !st.locked
-        assert st.session is .Some(_)
-        assert st.pw_field.value.len() == 0u64
-        assert st.sk_field.value.len() == 0u64
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            // Valid credentials unlock cleanly.
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert !st.locked
+            assert st.session is .Some(_)
+            assert st.pw_field.value.len() == 0u64
+            assert st.sk_field.value.len() == 0u64
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
-        // Lock clears session, items, detail, and devices.
-        duit_dispatch(mut w, mut st, Msg.Lock)
-        assert st.locked
-        assert st.session is .None
-        assert st.items.len() == 0u64
-        assert st.detail is .None
-        assert st.devices.len() == 0u64
+            // Lock clears session, items, detail, and devices.
+            duit_dispatch(mut w, mut st, Msg.Lock)
+            assert st.locked
+            assert st.session is .None
+            assert st.items.len() == 0u64
+            assert st.detail is .None
+            assert st.devices.len() == 0u64
+        }
     }
 }
 
@@ -424,248 +428,254 @@ priv fn duit_cleanup_dir(path: str) needs { std.sys.Fs } {
 }
 
 test "duit_real_vault_on_disk_round_trip" {
-    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
-    let clean_base: str = dui_trim_slash(tmp_base)
-    provide {
-        std.sys.SystemFs,
-        std.sys.Random.Live,
-        std.sys.Clock.Live,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-    } {
-        let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
-        let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
-        let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-rt-$tag_hex")
-        defer duit_cleanup_dir(vdir.clone())
+    provide { crypto.Unaudited } {
+        let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
+        let clean_base: str = dui_trim_slash(tmp_base)
+        provide {
+            std.sys.SystemFs,
+            std.sys.Random.Live,
+            std.sys.Clock.Live,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+        } {
+            let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
+            let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
+            let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-rt-$tag_hex")
+            defer duit_cleanup_dir(vdir.clone())
 
-        let sk_hex = duit_init_fast_vault(vdir, "disk-pass-42")?
-        let st = dui_load_state_from_vault(vdir)
-        assert !st.is_demo && !st.load_failed && st.locked
-        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w.prefer(.Instant)
-        let sh = ui.Window.headless(.Dark)
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            let sk_hex = duit_init_fast_vault(vdir, "disk-pass-42")?
+            let st = dui_load_state_from_vault(vdir)
+            assert !st.is_demo && !st.load_failed && st.locked
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
-        // Wrong password stays locked.
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("nope") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert st.locked && (st.session is .None)
+            // Wrong password stays locked.
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("nope") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert st.locked && (st.session is .None)
 
-        // Right password + secret key unlocks.
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("disk-pass-42") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert !st.locked
-        assert st.items.len() == 0u64
-        assert st.devices.len() >= 1u64
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            // Right password + secret key unlocks.
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("disk-pass-42") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert !st.locked
+            assert st.items.len() == 0u64
+            assert st.devices.len() >= 1u64
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
-        // Add item via NewItem modal.
-        duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.NewItem })
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
-        duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_commit_change("GitHub") })
-        duit_dispatch(mut w, mut st, Msg.NewUserChanged { change: duit_commit_change("alice") })
-        duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_commit_change("s3cr3t!") })
-        duit_dispatch(mut w, mut st, Msg.NewUrlChanged { change: duit_commit_change("https://github.com") })
-        duit_dispatch(mut w, mut st, Msg.SaveNewItem)
-        assert st.modal == Modal.None
-        assert st.items.len() == 1u64
-        assert st.items[0u64].title == "GitHub"
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            // Add item via NewItem modal.
+            duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.NewItem })
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_commit_change("GitHub") })
+            duit_dispatch(mut w, mut st, Msg.NewUserChanged { change: duit_commit_change("alice") })
+            duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_commit_change("s3cr3t!") })
+            duit_dispatch(mut w, mut st, Msg.NewUrlChanged { change: duit_commit_change("https://github.com") })
+            duit_dispatch(mut w, mut st, Msg.SaveNewItem)
+            assert st.modal == Modal.None
+            assert st.items.len() == 1u64
+            assert st.items[0u64].title == "GitHub"
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
-        // Lock wipes session & items.
-        duit_dispatch(mut w, mut st, Msg.Lock)
-        assert st.locked && st.items.len() == 0u64 && (st.session is .None)
+            // Lock wipes session & items.
+            duit_dispatch(mut w, mut st, Msg.Lock)
+            assert st.locked && st.items.len() == 0u64 && (st.session is .None)
 
-        // Unlock a fresh AppState and verify persistence + masked secret.
-        let st2 = dui_load_state_from_vault(vdir)
-        let w2 = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w2.prefer(.Instant)
-        let sh2 = ui.Window.headless(.Dark)
-        duit_dispatch(mut w2, mut st2, Msg.PwChanged { change: duit_commit_change("disk-pass-42") })
-        duit_dispatch(mut w2, mut st2, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w2, mut st2, Msg.Unlock)
-        assert !st2.locked && st2.items.len() == 1u64
-        assert st2.items[0u64].title == "GitHub"
-        if st2.detail is .Some(d) {
-            assert d.fields.len() >= 2u64
-            assert d.fields[1u64].is_secret && !d.fields[1u64].revealed
-            assert d.fields[1u64].value == "s3cr3t!"
-        } else {
-            assert false
+            // Unlock a fresh AppState and verify persistence + masked secret.
+            let st2 = dui_load_state_from_vault(vdir)
+            let w2 = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w2.prefer(.Instant)
+            let sh2 = ui.Window.headless(.Dark)
+            duit_dispatch(mut w2, mut st2, Msg.PwChanged { change: duit_commit_change("disk-pass-42") })
+            duit_dispatch(mut w2, mut st2, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w2, mut st2, Msg.Unlock)
+            assert !st2.locked && st2.items.len() == 1u64
+            assert st2.items[0u64].title == "GitHub"
+            if st2.detail is .Some(d) {
+                assert d.fields.len() >= 2u64
+                assert d.fields[1u64].is_secret && !d.fields[1u64].revealed
+                assert d.fields[1u64].value == "s3cr3t!"
+            } else {
+                assert false
+            }
+            assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
+
+            // Reveal secret and copy field.
+            duit_dispatch(mut w2, mut st2, Msg.ToggleFieldReveal { idx: 1u64 })
+            if st2.detail is .Some(d) { assert d.fields[1u64].revealed } else { assert false }
+            duit_dispatch(mut w2, mut st2, Msg.CopyField { idx: 1u64 })
+            assert st2.pending_clip is .Some(_)
+
+            // Edit item title to "GitHub Work".
+            duit_dispatch(mut w2, mut st2, Msg.OpenEditItem)
+            assert st2.modal == Modal.EditItem
+            assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
+            let cur_len: u64 = st2.new_title.value.len()
+            duit_dispatch(mut w2, mut st2, Msg.NewTitleChanged { change: duit_replace_change(cur_len, "GitHub Work") })
+            duit_dispatch(mut w2, mut st2, Msg.SaveEditItem)
+            assert st2.modal == Modal.None
+            assert st2.items.len() == 1u64
+            assert st2.items[0u64].title == "GitHub Work"
+            if st2.detail is .Some(d) {
+                assert d.title == "GitHub Work"
+                assert d.fields[1u64].value == "s3cr3t!"
+            } else {
+                assert false
+            }
+
+            // Delete item and verify empty + clean audit.
+            duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
+            assert st2.items.len() == 1u64
+            duit_dispatch(mut w2, mut st2, Msg.AskDelete)
+            assert st2.deletion is .Some(arm) && arm.id == st2.items[0].id
+            duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
+            assert st2.items.len() == 0u64
+            assert st2.detail is .None
+            assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
+            duit_dispatch(mut w2, mut st2, Msg.Lock)
+            assert st2.session is .None
         }
-        assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
-
-        // Reveal secret and copy field.
-        duit_dispatch(mut w2, mut st2, Msg.ToggleFieldReveal { idx: 1u64 })
-        if st2.detail is .Some(d) { assert d.fields[1u64].revealed } else { assert false }
-        duit_dispatch(mut w2, mut st2, Msg.CopyField { idx: 1u64 })
-        assert st2.pending_clip is .Some(_)
-
-        // Edit item title to "GitHub Work".
-        duit_dispatch(mut w2, mut st2, Msg.OpenEditItem)
-        assert st2.modal == Modal.EditItem
-        assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
-        let cur_len: u64 = st2.new_title.value.len()
-        duit_dispatch(mut w2, mut st2, Msg.NewTitleChanged { change: duit_replace_change(cur_len, "GitHub Work") })
-        duit_dispatch(mut w2, mut st2, Msg.SaveEditItem)
-        assert st2.modal == Modal.None
-        assert st2.items.len() == 1u64
-        assert st2.items[0u64].title == "GitHub Work"
-        if st2.detail is .Some(d) {
-            assert d.title == "GitHub Work"
-            assert d.fields[1u64].value == "s3cr3t!"
-        } else {
-            assert false
-        }
-
-        // Delete item and verify empty + clean audit.
-        duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
-        assert st2.items.len() == 1u64
-        duit_dispatch(mut w2, mut st2, Msg.AskDelete)
-        assert st2.deletion is .Some(arm) && arm.id == st2.items[0].id
-        duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
-        assert st2.items.len() == 0u64
-        assert st2.detail is .None
-        assert duit_step_and_audit(mut w2, st2, mut sh2) == 0u64
-        duit_dispatch(mut w2, mut st2, Msg.Lock)
-        assert st2.session is .None
     }
 }
 
 test "duit_parse_args_and_registry_pick_vault" {
-    assert match dui_parse_args([]) { .Ok((v, d)) => !d && (v is .None), .Err(_) => false }
-    assert match dui_parse_args(["--demo"]) { .Ok((v, d)) => d && (v is .None), .Err(_) => false }
-    assert match dui_parse_args(["--vault", "/tmp/v1"]) { .Ok((v, d)) => !d && (v is .Some("/tmp/v1")), .Err(_) => false }
-    assert dui_parse_args(["--vault"]) is .Err(_)
-    assert dui_parse_args(["--vault", "--demo"]) is .Err(_)
-    assert dui_parse_args(["--demo", "--vault", "/x"]) is .Err(_)
-    assert dui_parse_args(["--vault", "/x", "--demo"]) is .Err(_)
-    assert dui_parse_args(["--unknown"]) is .Err(_)
+    provide { crypto.Unaudited } {
+        assert match dui_parse_args([]) { .Ok((v, d)) => !d && (v is .None), .Err(_) => false }
+        assert match dui_parse_args(["--demo"]) { .Ok((v, d)) => d && (v is .None), .Err(_) => false }
+        assert match dui_parse_args(["--vault", "/tmp/v1"]) { .Ok((v, d)) => !d && (v is .Some("/tmp/v1")), .Err(_) => false }
+        assert dui_parse_args(["--vault"]) is .Err(_)
+        assert dui_parse_args(["--vault", "--demo"]) is .Err(_)
+        assert dui_parse_args(["--demo", "--vault", "/x"]) is .Err(_)
+        assert dui_parse_args(["--vault", "/x", "--demo"]) is .Err(_)
+        assert dui_parse_args(["--unknown"]) is .Err(_)
 
-    provide {
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-        std.sys.Random = duit_DetRandom,
-    } {
-        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
-        let sk1 = duit_init_fast_vault("/va", "pw-a")?
-        let _ = duit_init_fast_vault("/vb", "pw-b")?
-        deadbolt.vr_add("/reg/vaults.dbv", "alpha", "/va")?
-        deadbolt.vr_add("/reg/vaults.dbv", "beta", "/vb")?
-        deadbolt.vr_use("/reg/vaults.dbv", "alpha")?
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
+            let sk1 = duit_init_fast_vault("/va", "pw-a")?
+            let _ = duit_init_fast_vault("/vb", "pw-b")?
+            deadbolt.vr_add("/reg/vaults.dbv", "alpha", "/va")?
+            deadbolt.vr_add("/reg/vaults.dbv", "beta", "/vb")?
+            deadbolt.vr_use("/reg/vaults.dbv", "alpha")?
 
-        let st = dui_startup_state(.None, false)
-        assert !st.is_demo && st.vaults.len() == 2u64
-        assert st.active_vault == 0u64 && st.vault_dir_opt is .Some("/va")
+            let st = dui_startup_state(.None, false)
+            assert !st.is_demo && st.vaults.len() == 2u64
+            assert st.active_vault == 0u64 && st.vault_dir_opt is .Some("/va")
 
-        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w.prefer(.Instant)
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("pw-a") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk1) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert !st.locked && (st.session is .Some(_))
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("pw-a") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk1) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert !st.locked && (st.session is .Some(_))
 
-        duit_dispatch(mut w, mut st, Msg.PickVault { idx: 1u64 })
-        assert st.locked && (st.session is .None)
-        assert st.active_vault == 1u64 && st.vault_dir_opt is .Some("/vb")
-        let reg = deadbolt.vr_load("/reg/vaults.dbv")?
-        assert reg.active is .Some("beta")
+            duit_dispatch(mut w, mut st, Msg.PickVault { idx: 1u64 })
+            assert st.locked && (st.session is .None)
+            assert st.active_vault == 1u64 && st.vault_dir_opt is .Some("/vb")
+            let reg = deadbolt.vr_load("/reg/vaults.dbv")?
+            assert reg.active is .Some("beta")
 
-        duit_dispatch(mut w, mut st, Msg.Quit)
-        assert st.quit_requested && (st.session is .None)
+            duit_dispatch(mut w, mut st, Msg.Quit)
+            assert st.quit_requested && (st.session is .None)
+        }
     }
 }
 
 test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
-    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
-    let clean_base: str = dui_trim_slash(tmp_base)
-    provide {
-        std.sys.SystemFs,
-        std.sys.Random.Live,
-        std.sys.Clock.Live,
-        std.sys.Stdio.Capture,
-        std.sys.Env.Test,
-    } {
-        let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
-        let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
-        let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-stale-$tag_hex")
-        defer duit_cleanup_dir(vdir.clone())
+    provide { crypto.Unaudited } {
+        let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
+        let clean_base: str = dui_trim_slash(tmp_base)
+        provide {
+            std.sys.SystemFs,
+            std.sys.Random.Live,
+            std.sys.Clock.Live,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+        } {
+            let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
+            let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
+            let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-stale-$tag_hex")
+            defer duit_cleanup_dir(vdir.clone())
 
-        let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?
-        let st = dui_load_state_from_vault(vdir)
-        assert st.pair_code_display.len() == 0u64
-        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
-        w.prefer(.Instant)
-        let sh = ui.Window.headless(.Dark)
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert !st.locked
+            let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?
+            let st = dui_load_state_from_vault(vdir)
+            assert st.pair_code_display.len() == 0u64
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert !st.locked
 
-        // Add initial item via a second session and refresh UI.
-        let sess2 = deadbolt.la_unlock(vdir, "stale-pass-7", sk_hex)?
-        defer deadbolt.la_wipe(mut sess2)
-        let id_hex = deadbolt.la_add_item(sess2, "Alpha", "alice", "pw1", "https://a.example", "", "login")?
-        duit_dispatch(mut w, mut st, Msg.Lock)
-        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
-        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
-        duit_dispatch(mut w, mut st, Msg.Unlock)
-        assert st.items.len() == 1u64
-        let seq0: u64 = st.items[0u64].seq
+            // Add initial item via a second session and refresh UI.
+            let sess2 = deadbolt.la_unlock(vdir, "stale-pass-7", sk_hex)?
+            defer deadbolt.la_wipe(mut sess2)
+            let id_hex = deadbolt.la_add_item(sess2, "Alpha", "alice", "pw1", "https://a.example", "", "login")?
+            duit_dispatch(mut w, mut st, Msg.Lock)
+            duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
+            duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut st, Msg.Unlock)
+            assert st.items.len() == 1u64
+            let seq0: u64 = st.items[0u64].seq
 
-        // Open edit modal (captures seq0), modify draft fields.
-        duit_dispatch(mut w, mut st, Msg.OpenEditItem)
-        assert st.modal == Modal.EditItem && st.edit_expected_seq == seq0
-        assert st.edit_orig_url == "https://a.example"
-        duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_replace_change(st.new_title.value.len(), "Stale Draft") })
-        duit_dispatch(mut w, mut st, Msg.NewUserChanged { change: duit_replace_change(st.new_user.value.len(), "draft-u") })
-        duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_replace_change(st.new_pass.value.len(), "draft-p") })
-        duit_dispatch(mut w, mut st, Msg.NewUrlChanged { change: duit_replace_change(st.new_url.value.len(), "https://draft.example") })
+            // Open edit modal (captures seq0), modify draft fields.
+            duit_dispatch(mut w, mut st, Msg.OpenEditItem)
+            assert st.modal == Modal.EditItem && st.edit_expected_seq == seq0
+            assert st.edit_orig_url == "https://a.example"
+            duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_replace_change(st.new_title.value.len(), "Stale Draft") })
+            duit_dispatch(mut w, mut st, Msg.NewUserChanged { change: duit_replace_change(st.new_user.value.len(), "draft-u") })
+            duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_replace_change(st.new_pass.value.len(), "draft-p") })
+            duit_dispatch(mut w, mut st, Msg.NewUrlChanged { change: duit_replace_change(st.new_url.value.len(), "https://draft.example") })
 
-        // Concurrent write advances vault seq on disk.
-        deadbolt.la_edit_item(sess2, id_hex, seq0, "Concurrent Win", "alice", "pw1", "https://a.example", "")?
+            // Concurrent write advances vault seq on disk.
+            deadbolt.la_edit_item(sess2, id_hex, seq0, "Concurrent Win", "alice", "pw1", "https://a.example", "")?
 
-        // Saving stale draft fails, preserves modal + draft, and does not overwrite disk.
-        duit_dispatch(mut w, mut st, Msg.SaveEditItem)
-        assert st.modal == Modal.EditItem
-        assert st.modal_error.len() > 0u64
-        assert st.new_title.value == "Stale Draft"
-        assert st.new_user.value == "draft-u"
-        assert st.new_pass.value == "draft-p"
-        assert st.new_url.value == "https://draft.example"
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
-        let on_disk = deadbolt.la_get_item(sess2, id_hex)?
-        assert on_disk.title == "Concurrent Win"
-        duit_dispatch(mut w, mut st, Msg.CloseModal)
+            // Saving stale draft fails, preserves modal + draft, and does not overwrite disk.
+            duit_dispatch(mut w, mut st, Msg.SaveEditItem)
+            assert st.modal == Modal.EditItem
+            assert st.modal_error.len() > 0u64
+            assert st.new_title.value == "Stale Draft"
+            assert st.new_user.value == "draft-u"
+            assert st.new_pass.value == "draft-p"
+            assert st.new_url.value == "https://draft.example"
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            let on_disk = deadbolt.la_get_item(sess2, id_hex)?
+            assert on_disk.title == "Concurrent Win"
+            duit_dispatch(mut w, mut st, Msg.CloseModal)
 
-        duit_check_real_pairing(mut w, mut st, mut sh, vdir)?
+            duit_check_real_pairing(mut w, mut st, mut sh, vdir)?
 
-        // A fabricated short id still cannot revoke a real device.
-        let peer_idx: u64 = st.devices.len()
-        st.devices.push(DeviceRow { id_short: "deadbeef", name: "Peer", role: "Member", active: true, is_current: false })
-        duit_dispatch(mut w, mut st, Msg.SelectSection { section: Section.Devices })
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
-        let act_n: u64 = st.activity.len()
-        duit_dispatch(mut w, mut st, Msg.RevokeDevice { idx: peer_idx })
-        assert st.devices[peer_idx].active
-        assert st.activity.len() == act_n
-        assert st.revoke_idx is .None && st.pending_ops.len() == 0
+            // A fabricated short id still cannot revoke a real device.
+            let peer_idx: u64 = st.devices.len()
+            st.devices.push(DeviceRow { id_short: "deadbeef", name: "Peer", role: "Member", active: true, is_current: false })
+            duit_dispatch(mut w, mut st, Msg.SelectSection { section: Section.Devices })
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            let act_n: u64 = st.activity.len()
+            duit_dispatch(mut w, mut st, Msg.RevokeDevice { idx: peer_idx })
+            assert st.devices[peer_idx].active
+            assert st.activity.len() == act_n
+            assert st.revoke_idx is .None && st.pending_ops.len() == 0
 
-        // Failed SaveNewItem (no session) keeps modal open and draft intact.
-        dui_wipe_session(mut st)
-        duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.NewItem })
-        duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_commit_change("Keep Me") })
-        duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_commit_change("pw-keep") })
-        duit_dispatch(mut w, mut st, Msg.SaveNewItem)
-        assert st.modal == Modal.NewItem && st.modal_error.len() > 0u64
-        assert st.new_title.value == "Keep Me" && st.new_pass.value == "pw-keep"
-        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+            // Failed SaveNewItem (no session) keeps modal open and draft intact.
+            dui_wipe_session(mut st)
+            duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.NewItem })
+            duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_commit_change("Keep Me") })
+            duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_commit_change("pw-keep") })
+            duit_dispatch(mut w, mut st, Msg.SaveNewItem)
+            assert st.modal == Modal.NewItem && st.modal_error.len() > 0u64
+            assert st.new_title.value == "Keep Me" && st.new_pass.value == "pw-keep"
+            assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
-        duit_dispatch(mut w, mut st, Msg.Lock)
+            duit_dispatch(mut w, mut st, Msg.Lock)
+        }
     }
 }
 

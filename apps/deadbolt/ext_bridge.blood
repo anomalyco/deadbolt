@@ -211,14 +211,14 @@ pub fn eb_merge_records(local: [EbRecord], remote: [EbRecord]) -> (Vec<EbRecord>
 priv fn eb_field_or(fields: [LaField], name: str, fb: str) -> str {
     for i in 0u64..fields.len() { if fields[i].name == name { return fields[i].value.clone() } }; fb.clone()
 }
-priv fn eb_replay_ov(sess: LaSession) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+priv fn eb_replay_ov(sess: LaSession) -> rp_Replay needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     rp_replay_overviews(sh, sess.unlocked, head)?
 }
 
 /// Exports active vault items as canonical `EbRecord`s with millisecond timestamps.
-pub fn eb_export_vault(sess: LaSession) -> Vec<EbRecord> needs { std.sys.Fs } fails { CliError } {
+pub fn eb_export_vault(sess: LaSession) -> Vec<EbRecord> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let replay: rp_Replay = eb_replay_ov(sess)?; let items: Vec<LaOverview> = la_list_items(sess)?
     let out: Vec<EbRecord> = Vec.with_capacity<EbRecord>(items.len())
     for i in 0u64..items.len() {
@@ -240,7 +240,7 @@ pub fn eb_export_vault(sess: LaSession) -> Vec<EbRecord> needs { std.sys.Fs } fa
     }
     out
 }
-priv fn eb_export_all(sess: LaSession) -> Vec<EbRecord> needs { std.sys.Fs } fails { CliError } {
+priv fn eb_export_all(sess: LaSession) -> Vec<EbRecord> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let out: Vec<EbRecord> = eb_export_vault(sess)?; let replay: rp_Replay = eb_replay_ov(sess)?
     for i in 0u64..replay.slots.len() {
         let sl = replay.slots[i]
@@ -260,7 +260,7 @@ priv fn eb_set_field(mut detail: db_vault.ItemDetail, did: db_vault.DeviceId, na
     }
     detail.fields.push(db_vault.SecretField { name: name.clone(), value: io_make_mvr(did, val)? })
 }
-priv fn eb_put_item(sess: LaSession, rec: EbRecord) needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+priv fn eb_put_item(sess: LaSession, rec: EbRecord) needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?; let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
     defer db_crypto.wipe_bytes(mut k_ov); defer db_crypto.wipe_bytes(mut k_dt)
@@ -302,7 +302,7 @@ priv fn eb_put_item(sess: LaSession, rec: EbRecord) needs { std.sys.Fs, std.sys.
 
 /// Applies newer remote `EbRecord`s into the vault, returning `(upserted, deleted)`.
 pub fn eb_apply_remote(sess: LaSession, remote: [EbRecord]) -> (u64, u64)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     for i in 0u64..remote.len() {
         let r: EbRecord = remote[i]
         if r.deleted { eb_check_tombstone(r.template, r.title, r.username, r.password, r.url, r.notes, r.tags.len())? }
@@ -607,7 +607,7 @@ priv fn eb_handle_msg(
     }
 }
 priv fn eb_build_inventory(sess: LaSession) -> (Vec<db_vault.BlobHash>, Vec<u64>, Vec<Vec<u8>>)
-    needs { std.sys.Fs } fails { CliError } {
+    needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     let recs: Vec<EbRecord> = eb_export_all(sess)?
     let hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(recs.len())
     let order: Vec<u64> = Vec.with_capacity<u64>(recs.len())
@@ -626,7 +626,7 @@ priv fn eb_build_inventory(sess: LaSession) -> (Vec<db_vault.BlobHash>, Vec<u64>
 
 /// Runs one bidirectional encrypted `DBWR` v1 RBSR sync with `peer` over `relay_url`.
 pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_ms: u64) -> EbSyncResult
-    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     la_check_current_epoch(sh, sess.unlocked)?
@@ -677,7 +677,7 @@ pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_
 
 /// Syncs with every paired extension peer saved in `sess.vault_dir`.
 pub fn eb_sync_all(sess: LaSession, relay_url: str, timeout_ms: u64) -> EbSyncResult
-    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     la_check_current_epoch(sh, sess.unlocked)?
@@ -698,7 +698,7 @@ priv fn eb_next_arg(args: [str], mut i: u64) -> str fails { CliError } {
 
 /// Dispatches `deadbolt ext (pair | list | sync)` starting at `args[from]`.
 pub fn eb_cli(vault_dir: str, args: [str], from: u64)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots }
+    needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     if from >= args.len() { fail .Usage }
     let sub: str = args[from].clone(); let vault: str = vault_dir.clone(); let i: u64 = from + 1u64

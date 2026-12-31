@@ -386,7 +386,7 @@ pub fn delta_hash(entry: DeltaEntry) -> BlobHash fails { VaultError } {
 }
 
 /// Sign `kdf("delta", unsigned_canonical_bytes(entry))` with `author_ed_seed`.
-pub fn delta_sign(mut entry: DeltaEntry, author_ed_seed: [u8; 32]) fails { VaultError } {
+pub fn delta_sign(mut entry: DeltaEntry, author_ed_seed: [u8; 32]) needs { crypto.Crypto } fails { VaultError } {
     let unsigned = log_encode_unsigned(
         entry.version,
         entry.vault_id,
@@ -409,7 +409,7 @@ pub fn delta_verify(
     entry: DeltaEntry,
     author_ed_pk: [u8; 32],
     author_role: MemberRole,
-) fails { VaultError } {
+) needs { crypto.Crypto } fails { VaultError } {
     if entry.version != VAULT_VERSION {
         fail .BadVersion
     }
@@ -668,7 +668,7 @@ pub fn delta_verify_in_epoch(
     entry: DeltaEntry,
     manifest: EpochManifest,
     current_epoch_id: EpochId,
-) fails { VaultError } {
+) needs { crypto.Crypto } fails { VaultError } {
     if entry.epoch_id != current_epoch_id || entry.vault_id != manifest.vault_id {
         fail .Unauthorized
     }

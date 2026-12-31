@@ -376,7 +376,7 @@ pub fn dbw_find_item(items: [DbwItem], target: [u8; 16]) -> Option<u64> {
     Option.None
 }
 
-pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_init(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let pw_str = dbw_req_str(req, "password")?
     let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
     defer pw.zeroize()
@@ -557,7 +557,7 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_route(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_route(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
