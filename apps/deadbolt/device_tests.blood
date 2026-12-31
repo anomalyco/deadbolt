@@ -390,6 +390,20 @@ test "dv_list_revoke_handoff_apply" {
             }
             assert b_wrapped && root_wrapped
 
+            // A listener unlocked before the revoke (u_b1) picks it up: A is no longer active.
+            let a_pk = u_a0.bootstrap.device_ed_pk
+            let stale_active: bool = false
+            for i: u64 in 0..u_b1.manifest.members.len() {
+                if u_b1.manifest.members[i].active && db_crypto.ct_eq(u_b1.manifest.members[i].ed_pk, a_pk) { stale_active = true }
+            }
+            assert stale_active
+            assert nps_refresh_unlocked(sh, mut u_b1)?
+            assert u_b1.bootstrap.current_epoch_id == u_b2.bootstrap.current_epoch_id
+            for i: u64 in 0..u_b1.manifest.members.len() {
+                if db_crypto.ct_eq(u_b1.manifest.members[i].ed_pk, a_pk) { assert !u_b1.manifest.members[i].active }
+            }
+            assert !nps_refresh_unlocked(sh, mut u_b1)?
+
             // Vault still verifies and pre-rotation items remain readable.
             vo_verify("/dv1")?
             std.sys.Stdio.CaptureControl.clear_stdout()

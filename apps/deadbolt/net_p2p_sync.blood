@@ -104,7 +104,19 @@ priv fn nps_remove_srv(mut list: Vec<NpsSrv>, i: u64) {
     }
 }
 
-priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVault, timeout_ms: u64)
+/// Re-unlocks `u` when the vault's bootstrap changed on disk since it was opened (a revoke, a
+/// pairing or a handoff applied by another process), so a long-running listener judges peers by
+/// the current manifest instead of the one it started with. True when `u` was replaced.
+pub fn nps_refresh_unlocked(sh: db_store.StoreHandle, mut u: UnlockedVault) -> bool
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if (try { la_check_current_epoch(sh, u)? }) is .Ok(_) { return false }
+    let next = io_unlock_env(sh, .None)?
+    vo_wipe_unlocked(mut u)
+    u = move next
+    true
+}
+
+priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, mut u: UnlockedVault, timeout_ms: u64)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let ho = dv_load_handoff_store(sh)?
@@ -118,7 +130,21 @@ priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVaul
         // App hosts stop a listener through their Env layer; a shell never sets this.
         if std.sys.Env.var(PP_CANCEL_ENV) is .Some(_) { break }
         nh_pump(mut h, 25u64)?
-        while nh_take_offer(mut h) is .Some(o) {
+        let offers: Vec<NhOffer> = []
+        while nh_take_offer(mut h) is .Some(o) { offers.push(o) }
+        if !offers.is_empty() && nps_refresh_unlocked(sh, mut u)? {
+            ho = dv_load_handoff_store(sh)?
+            routes = nps_routes(u, ho)?
+            let (wsk, wpk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
+            db_crypto.wipe_bytes(mut wsk)
+            write_pk = wpk
+            while !srvs.is_empty() {
+                nh_drop(mut h, srvs[srvs.len() - 1u64].key)
+                nps_remove_srv(mut srvs, srvs.len() - 1u64)
+            }
+            std.sys.Stdio.eprintln("vault changed on disk: reloaded members")
+        }
+        for o in offers {
             let who = nps_short(o.peer)
             if o.protocol != db_p2p.DP_PROTO_SYNC {
                 nh_reject(mut h, o, .WrongRole)?
@@ -195,7 +221,7 @@ pub fn nps_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
     let h = nh_open(relay, u.ed_seed, use_udp, false)?
     let me = hx_encode(u.bootstrap.device_ed_pk)
     let wrote = try { hx_write_out("listening as $me on $relay\n")? }
-    let res: Result<(), CliError> = if wrote is .Ok(_) { try { nps_listen_loop(mut h, sh, u, timeout_ms)? } } else { .Err(CliError.Io) }
+    let res: Result<(), CliError> = if wrote is .Ok(_) { try { nps_listen_loop(mut h, sh, mut u, timeout_ms)? } } else { .Err(CliError.Io) }
     nh_close(move h)
     if res is .Err(e) { fail e }
 }
@@ -274,7 +300,12 @@ priv fn nps_sync_loop(
     timeout_ms: u64,
 ) -> NpsStats needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
-    let targets: Vec<[u8; 32]> = if peer_opt is .Some(p) { [p] } else { nps_member_keys(u) }
+    let members = nps_member_keys(u)
+    if peer_opt is .Some(p) && !members.contains(p) {
+        std.sys.Stdio.eprintln("error: --peer is not an active device of this vault")
+        fail CliError.Usage
+    }
+    let targets: Vec<[u8; 32]> = if peer_opt is .Some(p) { [p] } else { move members }
     if targets.is_empty() { return NpsStats { peers: 0u64, sent: 0u64, recv: 0u64, merged: 0u64, alone: true } }
     let reached: u64 = 0u64
     let sent_total: u64 = 0u64
