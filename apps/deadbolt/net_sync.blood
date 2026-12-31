@@ -357,50 +357,10 @@ priv fn ns_pick_peer_pk(
     u.bootstrap.device_noise_pk
 }
 
-priv fn ns_pin_has_hash(pins: [db_sync.PinEntry], h: db_vault.BlobHash) -> bool {
-    for i: u64 in 0..pins.len() {
-        if pins[i].hash == h { return true }
-    }
-    false
-}
-
-priv fn ns_pin_seq_at_least(pins: [db_sync.PinEntry], kind: db_sync.PinKind, seq: u64) -> bool {
-    for i: u64 in 0..pins.len() {
-        if pins[i].kind == kind && pins[i].seq >= seq { return true }
-    }
-    false
-}
-
 priv fn ns_bind_for_target(target: db_mesh.Endpoint) -> std.os.Fd needs { std.sys.Net } fails { CliError } {
     let bind_str = if ((target.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
     let (fd, _) = nc_bind_udp_quiet(bind_str)?
     move fd
-}
-
-priv fn ns_push_sealed_pin(
-    fd: std.os.Fd,
-    target: db_mesh.Endpoint,
-    frame_tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    route_id: [u8; 32],
-    conn_nonce: [u8; 16],
-    write_sk: [u8; 32],
-    pin_sk: [u8; 32],
-    meta_key: [u8; 32],
-    aad: [u8],
-    plain: [u8],
-    kind: db_sync.PinKind,
-    seq: u64,
-    mut msg_seq: u64,
-    mut evgen: u64,
-    deadline: u64,
-) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
-    let (h, sealed) = nm_seal_meta(meta_key, aad, plain)?
-    let e1 = nw_push_obj(fd, target, frame_tag, mut dg, route_id, conn_nonce, write_sk, mut msg_seq, h, sealed.view_of(), deadline)?
-    let entry = db_sync.PinEntry { kind: kind, hash: h, seq: seq, size: sealed.len() }
-    let e2 = nw_pin_set(fd, target, frame_tag, mut dg, route_id, conn_nonce, pin_sk, mut msg_seq, entry, deadline)?
-    if e1 > evgen { evgen = e1 }
-    if e2 > evgen { evgen = e2 }
 }
 
 priv const NS_MAX_HANDOFF_HOPS: u64 = 4u64
@@ -538,14 +498,9 @@ pub fn ns_sync(
     vault_dir: str,
     pw_flag: Option<str>,
     target: db_mesh.Endpoint,
-    is_node: bool,
     remote_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
 ) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
-    if is_node && remote_pk_opt is Option.None {
-        std.sys.Stdio.eprintln("missing required flag: --node-pk <64-hex> when using --node")
-        fail .Usage
-    }
     let sh = vo_store_handle(vault_dir)?
     let pw_vec = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
     let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
@@ -557,31 +512,13 @@ pub fn ns_sync(
     let fd = ns_bind_for_target(target)?
     defer std.sys.Net.close_quiet(move fd)
     let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
-    let frame_tag = if is_node { NC_TAG_NODE_FRAME } else { NC_TAG_NOISE_DGRAM }
-    let (pair, init_nonce) = if is_node {
-        let Option.Some { value: remote_pk } = remote_pk_opt else { fail .Usage }
-        let psk: [u8; 32] = [0u8; 32]
-        let prologue = hx_str_to_vec(NC_NODE_PROLOGUE)
-        // Use a fresh ephemeral X25519 keypair against a Blind Node so it never sees device_noise_pk.
-        let client_sk: [u8; 32] = nc_rand_32()?
-        defer db_crypto.wipe_bytes(mut client_sk)
-        nw_handshake_init(fd, target, NC_TAG_NODE_HELLO, prologue.view_of(), client_sk, remote_pk, psk, deadline)?
-    } else {
-        ns_connect_member_with_handoff(vault_dir, fd, target, remote_pk_opt, pw_buf.view_of(), sk, timeout_ms, deadline, mut u)?
-    }
+    let frame_tag = NC_TAG_NOISE_DGRAM
+    let (pair, _) = ns_connect_member_with_handoff(vault_dir, fd, target, remote_pk_opt, pw_buf.view_of(), sk, timeout_ms, deadline, mut u)?
     defer db_crypto.noise_wipe_datagram_pair(mut pair)
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
-    let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
+    let (write_sk, _) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut write_sk)
-    // Bind admin-pin keypair to genesis_epoch_id so `deadbolt recover` (which reuses
-    // k_epoch with a new current_epoch_id) stays consistent with the Blind Node route.
-    let (admin_sk, admin_pk) = try { db_sync.sync_derive_admin_pin_keypair(u.k_epoch, u.bootstrap.genesis_epoch_id)? } catch { _ => fail .Crypto }
-    defer db_crypto.wipe_bytes(mut admin_sk)
-    let evgen: u64 = if is_node { nw_register_route(fd, target, mut pair.direct, init_nonce, write_sk, route_id, write_pk, admin_pk, deadline)? } else { 0u64 }
-    let expect_role = if is_node { db_sync.NodeRole.Blind } else { db_sync.NodeRole.Member }
-    let (conn_nonce, h_ev) = nw_hello(fd, target, frame_tag, mut pair.direct, route_id, expect_role, deadline)?
-    if h_ev > evgen { evgen = h_ev }
-    let pins: Vec<db_sync.PinEntry> = if is_node { nw_pin_list(fd, target, frame_tag, mut pair.direct, deadline)? } else { [] }
+    let (conn_nonce, _) = nw_hello(fd, target, frame_tag, mut pair.direct, route_id, db_sync.NodeRole.Member, deadline)?
     let local_ids = nm_local_delta_hashes(sh, u)?
     let (we_want, peer_missing) = nw_rbsr_diff(fd, target, frame_tag, mut pair.direct, local_ids.view_of(), deadline)?
     let recv_cnt: u64 = 0u64
@@ -589,7 +526,7 @@ pub fn ns_sync(
     let msg_seq: u64 = 0u64
     for i: u64 in 0..we_want.len() {
         let h = we_want[i]
-        if nm_in_chain(u.bootstrap, h) || (is_node && ns_pin_has_hash(pins.view_of(), h)) { continue }
+        if nm_in_chain(u.bootstrap, h) { continue }
         let bytes = nw_fetch_obj(fd, target, frame_tag, mut pair.direct, h, deadline)?
         if nm_try_open_delta(u, bytes.view_of()) is Option.Some { .. } {
             let _ = try { db_store.store_put_object(sh, bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
@@ -601,30 +538,42 @@ pub fn ns_sync(
         if nm_in_chain(u.bootstrap, h) { continue }
         let bytes = try { db_store.store_get_object(sh, h)? } catch { err => fail hx_map_store_err(err) }
         if nm_try_open_delta(u, bytes.view_of()) is Option.None { continue }
-        let ev = nw_push_obj(fd, target, frame_tag, mut pair.direct, route_id, conn_nonce, write_sk, mut msg_seq, h, bytes.view_of(), deadline)?
-        if ev > evgen { evgen = ev }
+        let _ = nw_push_obj(fd, target, frame_tag, mut pair.direct, route_id, conn_nonce, write_sk, mut msg_seq, h, bytes.view_of(), deadline)?
         sent_cnt += 1u64
     }
     let merged = nm_merge_deltas(sh, u)?
-    if is_node {
-        let meta_key = try { db_sync.sync_derive_meta_key(u.k_epoch)? } catch { _ => fail .Crypto }
-        defer db_crypto.wipe_bytes(mut meta_key)
-        if !ns_pin_seq_at_least(pins.view_of(), db_sync.PinKind.Manifest, u.manifest.seq) {
-            let mb = bt_encode_manifest(u.manifest)?
-            ns_push_sealed_pin(fd, target, frame_tag, mut pair.direct, route_id, conn_nonce, write_sk, admin_sk, meta_key, NM_META_AAD_MANIFEST, mb.view_of(), db_sync.PinKind.Manifest, u.manifest.seq, mut msg_seq, mut evgen, deadline)?
-            sent_cnt += 1u64
-        }
-        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        if !ns_pin_seq_at_least(pins.view_of(), db_sync.PinKind.Head, head.seq) {
-            let hb = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
-            ns_push_sealed_pin(fd, target, frame_tag, mut pair.direct, route_id, conn_nonce, write_sk, write_sk, meta_key, NM_META_AAD_HEAD, hb.view_of(), db_sync.PinKind.Head, head.seq, mut msg_seq, mut evgen, deadline)?
-            sent_cnt += 1u64
-        }
-        if evgen > 0u64 {
-            std.sys.Stdio.eprintln("warning: blind node evicted older blobs (eviction_gen=$evgen)")
-        }
-    }
     hx_write_out("synced (sent=$sent_cnt recv=$recv_cnt merged=$merged)\n")?
+}
+
+/// Syncs this vault with a blind node reached over blood-p2p at `relay_url`.
+pub fn ns_sync_node(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let pw_vec = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+    let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw_buf.zeroize()
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
+    let r = try { nl_sync_vault(mut link, sh, u, deadline)? }
+    let _ = nl_close(move link)
+    let st = match r { Result.Ok { value: v } => v, Result.Err { error } => fail error }
+    if st.evgen > 0u64 {
+        let ev = st.evgen
+        std.sys.Stdio.eprintln("warning: blind node evicted older blobs (eviction_gen=$ev)")
+    }
+    let sent = st.sent
+    let recv = st.recv
+    let merged = st.merged
+    hx_write_out("synced (sent=$sent recv=$recv merged=$merged)\n")?
 }
 
 pub fn ns_listen_cli(
@@ -665,7 +614,7 @@ pub fn ns_listen_cli(
 pub fn ns_sync_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
     let vault = vault_in.clone()
     let pw: Option<str> = Option.None
     let peer_opt: Option<str> = Option.None
@@ -674,7 +623,7 @@ pub fn ns_sync_cli(
     let udp_relay_opt: Option<str> = Option.None
     let relay_only: bool = false
     let peer_pk: Option<[u8; 32]> = Option.None
-    let node_pk: Option<[u8; 32]> = Option.None
+    let node_relay: str = NP_DEFAULT_RELAY
     let timeout_ms: u64 = NC_DEFAULT_SYNC_TIMEOUT_MS
     let i: u64 = 0u64
     while i < args.len() {
@@ -687,27 +636,23 @@ pub fn ns_sync_cli(
         else if a == "--udp-relay" { udp_relay_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--relay-only" { relay_only = true }
         else if a == "--peer-pk" { peer_pk = Option.Some { value: hx_decode_32(mn_next_arg(args, mut i)?)? } }
-        else if a == "--node-pk" { node_pk = Option.Some { value: hx_decode_32(mn_next_arg(args, mut i)?)? } }
+        else if a == "--node-relay" { node_relay = mn_next_arg(args, mut i)? }
         else if a == "--timeout-ms" { timeout_ms = hx_parse_u64(mn_next_arg(args, mut i)?)? }
         else { fail .Usage }
         i += 1u64
     }
     if relay_opt is Option.Some { value: raddr } {
-        if peer_opt is Option.Some { .. } || node_opt is Option.Some { .. } || node_pk is Option.Some { .. } || pw is Option.Some { .. } { fail .Usage }
+        if peer_opt is Option.Some { .. } || node_opt is Option.Some { .. } || pw is Option.Some { .. } { fail .Usage }
         nrw_sync_via_relay(vault, raddr, peer_pk, udp_relay_opt, relay_only, timeout_ms)?
         return ()
     }
     if udp_relay_opt is Option.Some { .. } || relay_only { fail .Usage }
     if peer_opt is Option.Some { value: p } {
-        if node_opt is Option.Some { .. } || node_pk is Option.Some { .. } { fail .Usage }
-        ns_sync(vault, pw, nc_parse_peer_addr(p)?, false, peer_pk, timeout_ms)?
+        if node_opt is Option.Some { .. } { fail .Usage }
+        ns_sync(vault, pw, nc_parse_peer_addr(p)?, peer_pk, timeout_ms)?
     } else if node_opt is Option.Some { value: n } {
         if peer_pk is Option.Some { .. } { fail .Usage }
-        if node_pk is Option.None {
-            std.sys.Stdio.eprintln("missing required flag: --node-pk <64-hex> when using --node")
-            fail .Usage
-        }
-        ns_sync(vault, pw, nc_parse_peer_addr(n)?, true, node_pk, timeout_ms)?
+        ns_sync_node(vault, pw, node_relay, hx_decode_32(n)?, timeout_ms)?
     } else {
         fail .Usage
     }

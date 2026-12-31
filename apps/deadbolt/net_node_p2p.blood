@@ -1,0 +1,369 @@
+/// `deadbolt node` over blood-p2p (prefix `np_`): the always-on node endpoint, the member
+/// dialer, and an in-process relay world used by tests. Each member opens one carrier
+/// stream to the node; frames on it are `net_node.blood` request/reply frames.
+namespace deadbolt
+
+priv const NP_MAX_SESSIONS: u64 = 2048u64
+priv const NP_IDLE_SLEEP_NS: u64 = 1_000_000u64
+
+pub struct np_NodeSess {
+    pub peer: [u8; 32],
+    pub stream: u16,
+    pub sess: nn_Session,
+}
+
+priv fn np_find_sess(sessions: [np_NodeSess], peer: [u8; 32], stream: u16) -> Option<u64> {
+    for i: u64 in 0..sessions.len() {
+        if sessions[i].stream == stream && sessions[i].peer == peer { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+/// Drains host events into the node server and queues one reply per request frame.
+pub fn np_node_service(
+    mut h: np_Host,
+    mut srv: nn_Server,
+    mut sessions: Vec<np_NodeSess>,
+    now_ns: u64,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } {
+    let evs = std.mem.take(mut h.events)
+    for ev in move evs {
+        if ev.kind == np_EvKind.Closed {
+            let i: u64 = 0u64
+            while i < sessions.len() {
+                if sessions[i].peer == ev.peer { let _ = try { sessions.remove(i)? } } else { i += 1u64 }
+            }
+            continue
+        }
+        if ev.kind != np_EvKind.Frame { continue }
+        let idx: u64 = match np_find_sess(sessions.view_of(), ev.peer, ev.stream) {
+            Option.Some { value: i } => i,
+            Option.None => {
+                let s = match try { nn_session_new(NN_LINK_CHUNK, NN_LINK_RBSR_MAX_BYTES)? } {
+                    Result.Ok { value: s } => s,
+                    Result.Err { .. } => continue,
+                }
+                if sessions.len() >= NP_MAX_SESSIONS { let _ = try { sessions.remove(0u64)? } }
+                sessions.push(np_NodeSess { peer: ev.peer, stream: ev.stream, sess: move s })
+                sessions.len() - 1u64
+            }
+        }
+        let reply = nn_handle_frame(mut srv, mut sessions[idx].sess, ev.bytes.view_of(), nc_now_secs())
+        let _ = np_send(mut h, ev.peer, ev.stream, reply.view_of(), now_ns)
+    }
+}
+
+/// Parses `wss://host[:port][/path]` or `ws://...` into `(host, port, path, tls)`.
+pub fn np_parse_relay(url: str) -> (str, u16, str, bool) fails { CliError } {
+    let tls_on: bool = std.text.starts_with(url, "wss://")
+    let rest: str = if tls_on { url[6u64..url.len()].clone() } else if std.text.starts_with(url, "ws://") { url[5u64..url.len()].clone() } else { fail .Usage }
+    let slash: u64 = rest.len()
+    for i: u64 in 0..rest.len() { if rest.byte(i) == 47u8 { slash = i; break } }
+    let hostport: str = rest[0u64..slash].clone()
+    let path: str = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/ws" }
+    let colon: Option<u64> = Option.None
+    for i: u64 in 0..hostport.len() { if hostport.byte(i) == 58u8 { colon = Option.Some { value: i } } }
+    let (host, port): (str, u16) = match colon {
+        Option.Some { value: c } => {
+            let p = hx_parse_u64(hostport[c + 1u64..hostport.len()])?
+            if p == 0u64 || p > 65535u64 { fail .Usage }
+            (hostport[0u64..c].clone(), p.to_u16())
+        }
+        Option.None => (hostport.clone(), if tls_on { 443u16 } else { 80u16 }),
+    }
+    if host.len() == 0u64 { fail .Usage }
+    (host, port, path, tls_on)
+}
+
+/// Reads every buffered relay frame into `h`, then runs timers. Fails when the socket closes.
+priv fn np_pump_in(mut ws: NwsConn, mut h: np_Host, now_ns: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let progress: bool = false
+    loop {
+        let Option.Some { value: f } = nws_recv_poll(mut ws)? else { break }
+        progress = true
+        if f.opcode == db_mesh.WsOpcode.Text {
+            if (try { std.text.from_utf8_slice(f.payload.view_of())? }) is Result.Ok { value: t } { np_on_text(mut h, t, now_ns) }
+        } else if f.opcode == db_mesh.WsOpcode.Binary {
+            np_on_bin(mut h, f.payload.view_of(), now_ns)
+        } else if f.opcode == db_mesh.WsOpcode.Ping {
+            nws_send_pong(mut ws, f.payload.view_of())?
+        } else if f.opcode == db_mesh.WsOpcode.Close {
+            fail .Net
+        }
+    }
+    np_tick(mut h, now_ns)
+    progress
+}
+
+priv fn np_flush_out(mut ws: NwsConn, mut h: np_Host) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    let texts = std.mem.take(mut h.out_text)
+    let bins = std.mem.take(mut h.out_bin)
+    let any = texts.len() > 0u64 || bins.len() > 0u64
+    for t in texts { nws_send_text(mut ws, t)? }
+    for b in bins { nws_send_binary(mut ws, b.view_of())? }
+    any
+}
+
+priv fn np_node_serve(
+    move ws: NwsConn,
+    mut h: np_Host,
+    mut srv: nn_Server,
+    mut sessions: Vec<np_NodeSess>,
+    start_ms: u64,
+    timeout_ms: Option<u64>,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } {
+    loop {
+        if nc_timed_out(start_ms, timeout_ms) { break }
+        let now = std.sys.Clock.now()
+        let step: Result<bool, CliError> = try {
+            let a = np_pump_in(mut ws, mut h, now)?
+            np_node_service(mut h, mut srv, mut sessions, now)
+            let b = np_flush_out(mut ws, mut h)?
+            .Ok(a || b)
+        } catch { e => .Err(e) }
+        match step {
+            Result.Ok { value: true } => (),
+            Result.Ok { value: false } => std.sys.Clock.sleep(std.time.Duration { ns: NP_IDLE_SLEEP_NS.to_i64() }),
+            Result.Err { .. } => break,
+        }
+    }
+    nws_close(move ws)
+}
+
+/// Runs the always-on blind node: one identity on the relay, accepting any member that
+/// speaks `NP_PROTOCOL`, reconnecting with backoff when the relay drops.
+pub fn np_node_run(
+    data_dir: str,
+    relay_url: str,
+    quota_bytes: u64,
+    move limits: nn_Limits,
+    timeout_ms: Option<u64>,
+    print_id: bool,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let (rhost, rport, rpath, rtls) = np_parse_relay(relay_url)?
+    let srv = nn_open(data_dir, quota_bytes, move limits)?
+    defer nn_server_wipe(mut srv)
+    let lock_fd = vo_lock_vault(srv.sh)?
+    defer vo_unlock_vault_quiet(move lock_fd)
+    let seed = nns_load_or_gen_key(srv.sh.root)?
+    defer db_crypto.wipe_bytes(mut seed)
+    let h = np_host_new(seed, true)
+    defer np_host_wipe(mut h)
+    let id_hex = hx_encode(h.pk)
+    hx_write_out("node_id: $id_hex\nrelay: $relay_url\n")?
+    if print_id { return }
+    let sessions: Vec<np_NodeSess> = []
+    let start_ms = nc_now_ms()
+    let backoff_ms: u64 = 250u64
+    loop {
+        if nc_timed_out(start_ms, timeout_ms) { break }
+        match try { nws_connect_ws(rhost, rport, rpath, rtls, 10_000u64)? } {
+            Result.Ok { value: ws } => {
+                backoff_ms = 250u64
+                np_node_serve(move ws, mut h, mut srv, mut sessions, start_ms, timeout_ms)
+                np_on_relay_lost(mut h, std.sys.Clock.now())
+                sessions = []
+            }
+            Result.Err { .. } => {
+                std.sys.Stdio.eprintln("node: relay unreachable, retrying in ${backoff_ms}ms")
+                std.sys.Clock.sleep(std.time.Duration { ns: (backoff_ms * 1_000_000u64).to_i64() })
+                backoff_ms = if backoff_ms >= 15_000u64 { 30_000u64 } else { backoff_ms * 2u64 }
+            }
+        }
+    }
+}
+
+/// A member's connection to a blind node. The member dials with a fresh, throwaway
+/// Ed25519 identity, so the node never learns which device (or vault) is talking to it.
+pub linear struct np_Client {
+    pub ws: NwsConn,
+    pub host: np_Host,
+    pub node: [u8; 32],
+    pub inbox: Vec<Vec<u8>>,
+}
+
+priv fn np_client_step(mut c: np_Client) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let now = std.sys.Clock.now()
+    let a = np_pump_in(mut c.ws, mut c.host, now)?
+    let evs = std.mem.take(mut c.host.events)
+    for ev in move evs {
+        if !(ev.peer == c.node) { continue }
+        if ev.kind == np_EvKind.Frame { c.inbox.push(move ev.bytes) }
+        else if ev.kind == np_EvKind.Closed { fail .Net }
+    }
+    let b = np_flush_out(mut c.ws, mut c.host)?
+    a || b
+}
+
+priv fn np_client_wait_ready(mut c: np_Client, deadline_ms: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    loop {
+        if np_peer_stream(c.host, c.node) is Option.Some { .. } { return }
+        if np_peer_closed(c.host, c.node) { fail .Net }
+        if nc_now_ms() >= deadline_ms { fail .Timeout }
+        if !np_client_step(mut c)? { std.sys.Clock.sleep(std.time.Duration { ns: NP_IDLE_SLEEP_NS.to_i64() }) }
+    }
+}
+
+pub fn np_client_connect(
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) -> np_Client needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let (rhost, rport, rpath, rtls) = np_parse_relay(relay_url)?
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let seed = nc_rand_32()?
+    let host = np_host_new(seed, false)
+    db_crypto.wipe_bytes(mut seed)
+    let ws = nws_connect_ws(rhost, rport, rpath, rtls, timeout_ms)?
+    let c = np_Client { ws: move ws, host: move host, node: node_pk, inbox: [] }
+    let r: Result<(), CliError> = try {
+        let _ = np_dial(mut c.host, node_pk, std.sys.Clock.now())?
+        np_client_wait_ready(mut c, deadline)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    match r {
+        Result.Ok { .. } => c,
+        Result.Err { error } => {
+            np_client_close(move c)
+            fail error
+        }
+    }
+}
+
+pub fn np_client_send(mut c: np_Client, frame: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let Option.Some { value: sid } = np_peer_stream(c.host, c.node) else { fail .Net }
+    if !np_send(mut c.host, c.node, sid, frame, std.sys.Clock.now()) { fail .Net }
+    let _ = np_flush_out(mut c.ws, mut c.host)?
+}
+
+pub fn np_client_recv(mut c: np_Client, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    loop {
+        if c.inbox.len() > 0u64 {
+            return match try { c.inbox.remove(0u64)? } { Result.Ok { value: f } => f, Result.Err { .. } => fail .Net }
+        }
+        if nc_now_ms() >= deadline_ms { fail .Timeout }
+        if !np_client_step(mut c)? { std.sys.Clock.sleep(std.time.Duration { ns: NP_IDLE_SLEEP_NS.to_i64() }) }
+    }
+}
+
+pub fn np_client_close(move c: np_Client) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+    let np_Client { ws, host, node, inbox: _ } = move c
+    if np_find_peer(host, node) is Option.Some { value: idx } {
+        let acts = p2p_conn.mn_close(mut host.peers[idx].conn, std.sys.Clock.now())
+        for a in move acts {
+            if a is p2p_conn.P2pAction.SendRelay { bytes } {
+                let f = std.bytes.Bytes.with_capacity(33u64 + bytes.len())
+                f.push_byte(0x01u8)
+                f.push_bytes(node)
+                f.push_bytes(bytes.view_of())
+                let _ = try { nws_send_binary(mut ws, f.view_of())? }
+            }
+        }
+    }
+    np_host_wipe(mut host)
+    nws_close(move ws)
+}
+
+/// In-process relay + node + member, all real `p2p_relay` / `p2p_conn` code with frames
+/// shuttled in memory. Used by tests and `deadbolt node --selftest`-style checks.
+pub struct np_World {
+    pub sig: p2p_relay.SigServer,
+    pub node: np_Host,
+    pub node_pid: p2p_core.PeerId,
+    pub srv: nn_Server,
+    pub sessions: Vec<np_NodeSess>,
+    pub cli: np_Host,
+    pub cli_pid: p2p_core.PeerId,
+    pub node_pk: [u8; 32],
+    pub inbox: Vec<Vec<u8>>,
+}
+
+priv fn np_world_route(mut w: np_World, move outs: Vec<p2p_relay.SigOut>, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    for o in move outs {
+        match move o {
+            p2p_relay.SigOut.SendJson { peer, json, .. } => {
+                if peer == w.node_pid { np_on_text(mut w.node, json, now_ns) } else if peer == w.cli_pid { np_on_text(mut w.cli, json, now_ns) }
+            }
+            p2p_relay.SigOut.SendBinary { peer, data } => {
+                if peer == w.node_pid { np_on_bin(mut w.node, data.view_of(), now_ns) } else if peer == w.cli_pid { np_on_bin(mut w.cli, data.view_of(), now_ns) }
+            }
+            _ => (),
+        }
+    }
+}
+
+/// One scheduling round; returns `true` if any frame moved.
+pub fn np_world_step(mut w: np_World) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let now = std.sys.Clock.now()
+    let moved: bool = false
+    for side in [0u8, 1u8] {
+        let pid = if side == 0u8 { w.node_pid } else { w.cli_pid }
+        let texts = if side == 0u8 { std.mem.take(mut w.node.out_text) } else { std.mem.take(mut w.cli.out_text) }
+        let bins = if side == 0u8 { std.mem.take(mut w.node.out_bin) } else { std.mem.take(mut w.cli.out_bin) }
+        for t in texts { moved = true; let o = p2p_relay.mr_sig_on_text(mut w.sig, pid, t, now); np_world_route(mut w, move o, now) }
+        for b in bins { moved = true; let o = p2p_relay.mr_sig_on_binary(mut w.sig, pid, b.view_of(), now); np_world_route(mut w, move o, now) }
+    }
+    np_tick(mut w.node, now)
+    np_tick(mut w.cli, now)
+    np_node_service(mut w.node, mut w.srv, mut w.sessions, now)
+    let evs = std.mem.take(mut w.cli.events)
+    for ev in move evs {
+        if !(ev.peer == w.node_pk) { continue }
+        if ev.kind == np_EvKind.Frame { w.inbox.push(move ev.bytes); moved = true }
+        else if ev.kind == np_EvKind.Closed { fail .Net }
+    }
+    moved
+}
+
+pub fn np_world_new(move srv: nn_Server, node_seed: [u8; 32]) -> np_World needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let cfg = p2p_relay.SigConfig {
+        max_peers: 16u64, max_queue_per_peer: 1024u64, rate_burst: 100000u32, rate_per_sec: 100000u32,
+        auth_timeout_ms: 10_000u64, idle_timeout_ms: 120_000u64,
+    }
+    let now = std.sys.Clock.now()
+    let sig = p2p_relay.mr_sig_new(cfg, nc_rand_32()?)
+    let (npid, nouts) = match p2p_relay.mr_sig_accept(mut sig, now) { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
+    let (cpid, couts) = match p2p_relay.mr_sig_accept(mut sig, now) { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
+    let cseed = nc_rand_32()?
+    let node = np_host_new(node_seed, true)
+    let w = np_World {
+        sig: move sig, node_pk: node.pk, node: move node, node_pid: npid, srv: move srv, sessions: [],
+        cli: np_host_new(cseed, false), cli_pid: cpid, inbox: [],
+    }
+    db_crypto.wipe_bytes(mut cseed)
+    np_world_route(mut w, move nouts, now)
+    np_world_route(mut w, move couts, now)
+    let _ = np_dial(mut w.cli, w.node_pk, now)?
+    let rounds: u64 = 0u64
+    loop {
+        if np_peer_stream(w.cli, w.node_pk) is Option.Some { .. } { break }
+        if np_peer_closed(w.cli, w.node_pk) { fail .Net }
+        rounds += 1u64
+        if rounds > 20000u64 { fail .Timeout }
+        if !np_world_step(mut w)? { std.sys.Clock.sleep(std.time.Duration { ns: NP_IDLE_SLEEP_NS.to_i64() }) }
+    }
+    w
+}
+
+pub fn np_world_send(mut w: np_World, frame: [u8]) needs { std.sys.Clock, crypto.Crypto } fails { CliError } {
+    let Option.Some { value: sid } = np_peer_stream(w.cli, w.node_pk) else { fail .Net }
+    if !np_send(mut w.cli, w.node_pk, sid, frame, std.sys.Clock.now()) { fail .Net }
+}
+
+pub fn np_world_recv(mut w: np_World, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+    loop {
+        if w.inbox.len() > 0u64 {
+            return match try { w.inbox.remove(0u64)? } { Result.Ok { value: f } => f, Result.Err { .. } => fail .Net }
+        }
+        if nc_now_ms() >= deadline_ms { fail .Timeout }
+        if !np_world_step(mut w)? { std.sys.Clock.sleep(std.time.Duration { ns: NP_IDLE_SLEEP_NS.to_i64() }) }
+    }
+}
+
+/// Tears the world down and hands the node server back (its data dir stays on disk).
+pub fn np_world_close(move w: np_World) -> nn_Server {
+    let np_World { sig: _, node, node_pid: _, srv, sessions: _, cli, cli_pid: _, node_pk: _, inbox: _ } = move w
+    np_host_wipe(mut node)
+    np_host_wipe(mut cli)
+    srv
+}

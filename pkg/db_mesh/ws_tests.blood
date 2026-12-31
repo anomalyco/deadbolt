@@ -176,11 +176,11 @@ test "wst_frame_rejections_and_close_throttle" {
     assert (try { let _ = ws_encode_frame(WsOpcode.Pong, ctrl_over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
     assert (try { let _ = ws_encode_frame(WsOpcode.Close, ctrl_over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
 
-    // FIN = 0 (fragmented), RSV != 0, unknown opcode (Text 0x1), wrong mask bit.
+    // FIN = 0 (fragmented), RSV != 0, unknown opcode (reserved 0x3), wrong mask bit.
     assert (try { let _ = ws_decode_frame([0x02u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
     assert (try { let _ = ws_decode_frame([0x92u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
     assert (try { let _ = ws_decode_frame([0xc2u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x81u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x83u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
     assert (try { let _ = ws_decode_frame([0x82u8, 0x00u8], true)?; false } catch { e => e == MeshError.InvalidFormat })
     assert (try { let _ = ws_decode_frame([0x82u8, 0x80u8, 0u8, 0u8, 0u8, 0u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
 

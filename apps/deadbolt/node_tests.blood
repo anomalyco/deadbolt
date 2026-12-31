@@ -1,0 +1,185 @@
+/// Blind node end-to-end proofs (prefix `ndt_`): device A writes and syncs to the node over
+/// the real blood-p2p stack (in-process relay), goes away, the node restarts from disk, and
+/// device B catches up from the node alone. Also pins blindness (no plaintext at rest on the
+/// node) and that the node cannot accept writes without the route's write key.
+namespace deadbolt
+
+/// Two enrolled admin devices (A at `$prefix-a`, B at `$prefix-b`) of one vault.
+priv fn ndt_setup(
+    prefix: str,
+) -> [u8; 32] needs { crypto.Crypto, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio.CaptureControl } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
+    let rec_entropy: [u8; 24] = [0x11u8; 24]
+    let rec_seed = db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, rec_entropy)?
+    let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)?
+    let rec_noise_sk = db_crypto.blake3_derive_key(VO_REC_NOISE_DOMAIN, rec_entropy)?
+    let rec_pk = db_crypto.ed25519_public(rec_seed)
+    let rec_kem_pk = db_crypto.x25519_public(rec_kem_sk)
+    let rec_noise_pk = db_crypto.x25519_public(rec_noise_sk)
+    let rec_key_id = db_vault.recovery_key_id(rec_entropy)?
+    let rec_id = db_vault.device_id_from_keys(
+        db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk, rec_noise_pk,
+    )?
+    let dev_a = w3ct_make_dev(0x50u8)?
+    let dev_b = w3ct_make_dev(0x60u8)?
+    let genesis_nonce: [u8; 32] = [0x71u8; 32]
+    let k_epoch: [u8; 32] = [0x82u8; 32]
+    let secret_key: [u8; 32] = [0x93u8; 32]
+    let vault_id = db_vault.vault_id_from_recovery(rec_pk, genesis_nonce)?
+    let members: Vec<db_vault.DeviceRecord> = [
+        db_vault.DeviceRecord { device_id: rec_id, role: db_vault.MemberRole.RecoveryRoot, ed_pk: rec_pk, kem_lr_pk: rec_kem_pk, noise_pk: rec_noise_pk, active: true },
+        db_vault.DeviceRecord { device_id: dev_a.id, role: db_vault.MemberRole.Admin, ed_pk: dev_a.ed_pk, kem_lr_pk: dev_a.kem_pk, noise_pk: dev_a.noise_pk, active: true },
+        db_vault.DeviceRecord { device_id: dev_b.id, role: db_vault.MemberRole.Admin, ed_pk: dev_b.ed_pk, kem_lr_pk: dev_b.kem_pk, noise_pk: dev_b.noise_pk, active: true },
+    ]
+    members.sort_by(|x: db_vault.DeviceRecord, y: db_vault.DeviceRecord| -> Ordering {
+        rp_cmp_bytes32_ord(x.device_id.bytes, y.device_id.bytes)
+    })
+    let key_cmt = db_vault.epoch_key_commitment(k_epoch)?
+    let manifest = db_vault.EpochManifest {
+        version: db_vault.VAULT_VERSION, vault_id: vault_id, genesis_nonce: genesis_nonce,
+        seq: 0u64, parents: [], members: members, key_cmt: key_cmt, wrapped_keys: [],
+        signer: rec_id, sig: [0u8; 64],
+    }
+    let eid = db_vault.epoch_id(manifest)?
+    for mi in 0..manifest.members.len() {
+        let m = manifest.members[mi]
+        let ikm: [u8; 32] = [0xb0u8 + mi.to_u8(); 32]
+        let w = db_vault.epoch_wrap_key_x25519(
+            vault_id, eid, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT, m.kem_lr_pk, k_epoch, ikm,
+        )?
+        manifest.wrapped_keys.push(w)
+    }
+    db_vault.epoch_sign(mut manifest, rec_seed)?
+    let mbytes = bt_encode_manifest(manifest)?
+    let mhash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(mbytes.view_of())? }
+    w3ct_init_vault_for("$prefix-a", dev_a, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
+    w3ct_init_vault_for("$prefix-b", dev_b, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", hx_encode(secret_key))
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    secret_key
+}
+
+priv fn ndt_limits() -> nn_Limits {
+    nn_Limits { max_routes: 8u64, max_total_bytes: 64u64 * 1024u64 * 1024u64, closed: false, allow_routes: [] }
+}
+
+priv fn ndt_titles(dir: str) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    assert mn_dispatch(["list", "--vault", dir.clone()]) == 0u8
+    let out = std.sys.Stdio.CaptureControl.stdout_text()?
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    out
+}
+
+priv fn ndt_sync(move link: nl_Link, dir: str, sk: [u8; 32]) -> (nl_SyncStats, nn_Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+    let r: Result<nl_SyncStats, CliError> = try {
+        let sh = vo_store_handle(dir)?
+        let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
+        defer vo_wipe_unlocked(mut u)
+        .Ok(nl_sync_vault(mut link, sh, u, nc_sat_add(nc_now_ms(), 60_000u64))?)
+    } catch { e => .Err(e) }
+    let srv_opt = nl_close(move link)
+    let st = match r { Result.Ok { value: v } => v, Result.Err { error } => fail error }
+    let Option.Some { value: srv } = move srv_opt else { fail .Corrupt }
+    (st, move srv)
+}
+
+priv fn ndt_bytes_contain(hay: [u8], needle: [u8]) -> bool {
+    if hay.len() < needle.len() { return false }
+    for i: u64 in 0..hay.len() - needle.len() + 1u64 {
+        if db_crypto.ct_eq(hay[i..i + needle.len()], needle) { return true }
+    }
+    false
+}
+
+/// True if any object or the route table in the node's data dir contains `needle`.
+priv fn ndt_node_contains(dir: str, needle: [u8]) -> bool needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(dir)?
+    let objs = try { db_store.store_list_objects(sh)? } catch { err => fail hx_map_store_err(err) }
+    for i: u64 in 0..objs.len() {
+        let b = try { db_store.store_get_object(sh, objs[i])? } catch { err => fail hx_map_store_err(err) }
+        if ndt_bytes_contain(b.view_of(), needle) { return true }
+    }
+    let routes = try { std.sys.Fs.read("$dir/routes.bin")? } catch { _ => fail .Io }
+    ndt_bytes_contain(routes.view_of(), needle)
+}
+
+test "ndt_device_b_catches_up_from_node_over_p2p" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        crypto.Unaudited,
+    } {
+        let sk = ndt_setup("/ndt")?
+        let _ = w2d_add("/ndt-a", "Bank of Blood", "alice", "hunter2-secret", "https://bank.example", "pin 4242")?
+        let _ = w2d_add("/ndt-a", "Mail", "alice@example.com", "mail-pass", "https://mail.example", "")?
+        assert !std.text.contains(ndt_titles("/ndt-b")?, "Bank of Blood")
+
+        // A pushes everything to the node over relay signaling + the p2p_conn carrier.
+        let node_seed: [u8; 32] = [0x42u8; 32]
+        let srv = nn_open("/ndt-node", 32u64 * 1024u64 * 1024u64, ndt_limits())?
+        let (st_a, srv_a) = ndt_sync(nl_mem_link(move srv, node_seed)?, "/ndt-a", sk)?
+        assert st_a.sent >= 2u64
+        assert st_a.recv == 0u64
+
+        // A is gone. The node restarts from disk and still holds only ciphertext.
+        nn_server_wipe(mut srv_a)
+        assert !ndt_node_contains("/ndt-node", b"Bank of Blood")?
+        assert !ndt_node_contains("/ndt-node", b"hunter2-secret")?
+        let srv2 = nn_open("/ndt-node", 32u64 * 1024u64 * 1024u64, ndt_limits())?
+        assert srv2.metas.len() == 1u64
+
+        // B (a different p2p identity) catches up from the node alone.
+        let (st_b, srv_b) = ndt_sync(nl_mem_link(move srv2, node_seed)?, "/ndt-b", sk)?
+        assert st_b.recv >= 2u64
+        assert st_b.merged >= 2u64
+        let titles = ndt_titles("/ndt-b")?
+        assert std.text.contains(titles, "Bank of Blood")
+        assert std.text.contains(titles, "Mail")
+
+        // Reconcile is idempotent on hashes: a second round moves nothing.
+        let (st_b2, srv_c) = ndt_sync(nl_loop_link(move srv_b)?, "/ndt-b", sk)?
+        assert st_b2.recv == 0u64
+        assert st_b2.sent == 0u64
+        nn_server_wipe(mut srv_c)
+    }
+}
+
+test "ndt_node_refuses_writes_without_route_key" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        crypto.Unaudited,
+    } {
+        let x_hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(b"x")? }
+        let deadline = nc_sat_add(nc_now_ms(), 10_000u64)
+        let srv = nn_open("/ndt-w", 1024u64 * 1024u64, ndt_limits())?
+        let link = nl_loop_link(move srv)?
+        let r: Result<(), CliError> = try {
+            let route = nl_derive_route([0x21u8; 32], db_vault.VaultId { bytes: [0x22u8; 32] }, db_vault.EpochId { bytes: [0x23u8; 32] })?
+            let at = nl_attach(mut link, route, deadline)?
+            // A push signed by anyone but the route's write key is refused.
+            let forged = nl_Route { write_sk: [0x99u8; 32], ..route }
+            let bad = try { nl_push_obj(mut link, forged.route_id, at.conn_nonce, forged.write_sk, mut at.msg_seq, x_hash, b"x", deadline)? }
+            assert bad is Result.Err { error: CliError.Auth }
+            // Re-registering the route under different keys is refused too.
+            let other = nl_derive_route([0x31u8; 32], db_vault.VaultId { bytes: [0x22u8; 32] }, db_vault.EpochId { bytes: [0x23u8; 32] })?
+            let hijack = try { nl_register_route(mut link, at.conn_nonce, other.write_sk, route.route_id, other.write_pk, other.admin_pk, deadline)? }
+            assert hijack is Result.Err { error: CliError.Auth }
+            .Ok(())
+        } catch { e => .Err(e) }
+        let back = nl_close(move link)
+        if move back is Option.Some { value: s } { nn_server_wipe(mut s) }
+        assert r is Result.Ok { .. }
+    }
+}

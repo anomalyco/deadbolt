@@ -110,47 +110,6 @@ pub fn nw_handshake_init(
     }
 }
 
-pub fn nw_register_route(
-    fd: std.os.Fd,
-    node: db_mesh.Endpoint,
-    mut dg: db_crypto.NoiseDatagram,
-    conn_nonce: [u8; 16],
-    write_sk: [u8; 32],
-    route_id: [u8; 32],
-    write_pk: [u8; 32],
-    admin_pk: [u8; 32],
-    deadline_ms: u64,
-) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
-    let sig_in = nc_node_reg_sig_input(conn_nonce, route_id, write_pk, admin_pk)
-    let sig = db_crypto.ed25519_sign(write_sk, sig_in.view_of())
-    let body = std.bytes.Bytes.with_capacity(NC_NODE_REG_LEN)
-    body.push_byte(NC_TAG_NODE_REG_ROUTE)
-    body.push_bytes(route_id)
-    body.push_bytes(write_pk)
-    body.push_bytes(admin_pk)
-    body.push_bytes(sig)
-    let rx = std.bytes.Bytes.new()
-    let sent: bool = false
-    let last_send: u64 = 0u64
-    loop {
-        let now = nc_now_ms()
-        if now >= deadline_ms { fail .Timeout }
-        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
-            nc_send_plain(fd, node, NC_TAG_NODE_FRAME, mut dg, body.view_of())?
-            sent = true
-            last_send = now
-        }
-        if nw_recv_dgram(fd, node, NC_TAG_NODE_FRAME, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
-            let pv: [u8] = pt.view_of()
-            nw_check_err(pv, 0u64, CliError.Auth)?
-            if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
-                if msg is db_sync.SyncMsg.Ack { msg_seq: 0u64, eviction_gen } { return eviction_gen }
-            }
-        }
-        nc_sleep_tick()
-    }
-}
-
 pub fn nw_hello(
     fd: std.os.Fd,
     peer: db_mesh.Endpoint,
@@ -185,35 +144,6 @@ pub fn nw_hello(
                         return (conn_nonce, eviction_gen)
                     }
                 }
-            }
-        }
-        nc_sleep_tick()
-    }
-}
-
-pub fn nw_pin_list(
-    fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
-    frame_tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    deadline_ms: u64,
-) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
-    let rx = std.bytes.Bytes.new()
-    let sent: bool = false
-    let last_send: u64 = 0u64
-    loop {
-        let now = nc_now_ms()
-        if now >= deadline_ms { fail .Timeout }
-        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
-            nc_send_sync(fd, peer, frame_tag, mut dg, db_sync.SyncMsg.PinListReq)?
-            sent = true
-            last_send = now
-        }
-        if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
-            let pv: [u8] = pt.view_of()
-            nw_check_err(pv, 0u64, CliError.Auth)?
-            if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
-                if msg is db_sync.SyncMsg.PinListResp { pins } { return pins }
             }
         }
         nc_sleep_tick()
@@ -490,48 +420,6 @@ pub fn nw_push_obj(
         if offset >= total { break }
     }
     max_evgen
-}
-
-pub fn nw_pin_set(
-    fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
-    frame_tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    route_id: [u8; 32],
-    conn_nonce: [u8; 16],
-    sign_sk: [u8; 32],
-    mut msg_seq: u64,
-    entry: db_sync.PinEntry,
-    deadline_ms: u64,
-) -> u64 needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
-    let op = db_sync.sync_pin_op(entry.kind)
-    let first_seq: u64 = msg_seq + 1u64
-    let rx_buf = std.bytes.Bytes.new()
-    let sent: bool = false
-    let last_send: u64 = 0u64
-    loop {
-        nw_check_deadline(deadline_ms)?
-        let now = nc_now_ms()
-        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
-            msg_seq += 1u64
-            let sig = db_sync.sync_sign_write(
-                sign_sk, op, route_id, conn_nonce, msg_seq, entry.hash, entry.seq, 0u64, [0u8; 32],
-            )
-            nc_send_sync(fd, peer, frame_tag, mut dg, db_sync.SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, sig: sig })?
-            sent = true
-            last_send = now
-        }
-        if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx_buf) is Option.Some { value: pt } {
-            let pv: [u8] = pt.view_of()
-            nw_check_err(pv, msg_seq, CliError.Auth)?
-            if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: ack } {
-                if ack is db_sync.SyncMsg.Ack { msg_seq: aseq, eviction_gen } {
-                    if aseq >= first_seq && aseq <= msg_seq { return eviction_gen }
-                }
-            }
-        }
-        nc_sleep_tick()
-    }
 }
 
 /// Active responder Noise datagram session (affine via `pair`; wiped on evict).

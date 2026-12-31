@@ -24,14 +24,16 @@ priv const WS_KEY_B64_LEN: u64 = 24u64
 priv const WS_THROTTLE_HDR_LEN: u64 = 9u64 // 'T'(1) + retry_after_ms(8)
 priv const WS_MAX_SHA1_INPUT: u64 = 1u64 << 61u32
 
+priv const WS_OP_TEXT: u8 = 0x01u8
 priv const WS_OP_BINARY: u8 = 0x02u8
 priv const WS_OP_CLOSE: u8 = 0x08u8
 priv const WS_OP_PING: u8 = 0x09u8
 priv const WS_OP_PONG: u8 = 0x0au8
 
-/// Supported RFC 6455 frame opcodes (text and continuation frames are rejected).
+/// Supported RFC 6455 frame opcodes (continuation frames are rejected).
 @derive(Copy, Eq, Show)
 pub enum WsOpcode {
+    Text,
     Binary,
     Close,
     Ping,
@@ -418,13 +420,14 @@ pub fn ws_parse_server_handshake(buf: [u8], expected_accept: str) -> Option<u64>
 
 priv fn ws_is_control(opcode: WsOpcode) -> bool {
     match opcode {
-        WsOpcode.Binary => false,
+        WsOpcode.Text | WsOpcode.Binary => false,
         WsOpcode.Close | WsOpcode.Ping | WsOpcode.Pong => true,
     }
 }
 
 priv fn ws_opcode_to_u8(opcode: WsOpcode) -> u8 {
     match opcode {
+        WsOpcode.Text => WS_OP_TEXT,
         WsOpcode.Binary => WS_OP_BINARY,
         WsOpcode.Close => WS_OP_CLOSE,
         WsOpcode.Ping => WS_OP_PING,
@@ -433,7 +436,9 @@ priv fn ws_opcode_to_u8(opcode: WsOpcode) -> u8 {
 }
 
 priv fn ws_opcode_from_u8(raw: u8) -> WsOpcode fails { MeshError } {
-    if raw == WS_OP_BINARY {
+    if raw == WS_OP_TEXT {
+        WsOpcode.Text
+    } else if raw == WS_OP_BINARY {
         WsOpcode.Binary
     } else if raw == WS_OP_CLOSE {
         WsOpcode.Close

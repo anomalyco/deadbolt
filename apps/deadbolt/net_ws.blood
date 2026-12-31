@@ -497,6 +497,11 @@ pub fn nws_send_binary(mut c: NwsConn, payload: [u8]) needs { std.sys.Clock, std
     nws_send_frame(mut c, db_mesh.WsOpcode.Binary, payload)?
 }
 
+/// Encodes `text` as a text WebSocket frame and flushes it.
+pub fn nws_send_text(mut c: NwsConn, text: str) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    nws_send_frame(mut c, db_mesh.WsOpcode.Text, std.bytes.of_str(text).view_of())?
+}
+
 /// Sends a WebSocket Ping frame.
 pub fn nws_send_ping(mut c: NwsConn) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     nws_send_frame(mut c, db_mesh.WsOpcode.Ping, b"")?

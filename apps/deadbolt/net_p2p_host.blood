@@ -1,0 +1,365 @@
+/// Sans-IO blood-p2p endpoint for Deadbolt (prefix `np_`): one Ed25519 identity on the
+/// signaling relay (`p2p-relay` JSON + binary `relay_data`), one `p2p_conn.P2pConn` per peer
+/// (relay carrier first, X25519+Ed25519 forward-secret, identity-pinned), and message
+/// frames on carrier streams. The host loop feeds relay text/binary in and drains
+/// `out_text` / `out_bin` / `events`; no sockets live here.
+namespace deadbolt
+
+pub const NP_DEFAULT_RELAY: str = "wss://p2p.anoma.ly/ws"
+/// ALPN-style protocol bound into both peers' identity signatures.
+pub const NP_PROTOCOL: str = "deadbolt-node/1"
+priv const NP_PING_NS: u64 = 25_000_000_000u64
+priv const NP_MAX_PEERS: u64 = 512u64
+priv const NP_IDLE_TIMEOUT_MS: u64 = 120_000u64
+
+@derive(Copy, Eq)
+pub enum np_EvKind { Connected, Frame, Closed }
+
+pub struct np_Ev {
+    pub peer: [u8; 32],
+    pub stream: u16,
+    pub kind: np_EvKind,
+    pub bytes: Vec<u8>,
+}
+
+pub struct np_Peer {
+    pub key: [u8; 32],
+    pub conn: p2p_conn.P2pConn,
+    pub initiator: bool,
+    pub offered: bool,
+    pub connected: bool,
+    pub closed: bool,
+    pub stream: Option<u16>,
+    pub pending_tx: Vec<(u16, Vec<u8>)>,
+}
+
+pub struct np_Host {
+    pub seed: [u8; 32],
+    pub pk: [u8; 32],
+    pub accept: bool,
+    pub authed: bool,
+    pub out_text: Vec<str>,
+    pub out_bin: Vec<Vec<u8>>,
+    pub peers: Vec<np_Peer>,
+    pub events: Vec<np_Ev>,
+    pub next_conn: u32,
+    pub last_ping_ns: u64,
+}
+
+pub fn np_host_new(seed: [u8; 32], accept: bool) -> np_Host needs { crypto.Crypto } {
+    np_Host {
+        seed: seed, pk: p2p_core.mc_ed25519_public(seed), accept: accept, authed: false,
+        out_text: [], out_bin: [], peers: [], events: [], next_conn: 1u32, last_ping_ns: 0u64,
+    }
+}
+
+pub fn np_host_wipe(mut h: np_Host) {
+    db_crypto.wipe_bytes(mut h.seed)
+    for i: u64 in 0..h.peers.len() { p2p_conn.mn_wipe(mut h.peers[i].conn) }
+    h.peers = []
+}
+
+pub fn np_find_peer(h: np_Host, key: [u8; 32]) -> Option<u64> {
+    for i: u64 in 0..h.peers.len() {
+        if h.peers[i].key == key { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+priv fn np_hex(b: [u8]) -> str { p2p_core.mc_hex_encode(b) }
+
+priv fn np_parse_key(s: str) -> Option<[u8; 32]> {
+    let v: Vec<u8> = p2p_core.mc_hex_decode(s) ?? return Option.None
+    if v.len() != 32u64 { return Option.None }
+    Option.Some { value: hx_copy_32(v.view_of(), 0u64) }
+}
+
+priv fn np_now_secs() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0 { return 0u64 }
+    (ts.ns / 1000000000).to_u64()
+}
+
+priv fn np_new_conn(mut h: np_Host, peer_key: [u8; 32], initiator: bool, now_ns: u64) -> p2p_conn.P2pConn needs { std.sys.Clock, std.sys.Random } fails { CliError } {
+    let ent = try { std.sys.Random.bytes(64)? } catch { _ => fail .Crypto }
+    defer hx_wipe_vec_mut(mut ent)
+    if ent.len() < 64u64 { fail .Crypto }
+    let conn_seed = hx_copy_32(ent.view_of(), 0u64)
+    defer db_crypto.wipe_bytes(mut conn_seed)
+    let ufrag = np_hex(ent.view_of()[32..36])
+    let pwd = np_hex(ent.view_of()[36..48])
+    let tie: u64 = 0u64
+    for i: u64 in 48u64..56u64 { tie = (tie << 8u64) | ent[i].to_u64() }
+    let cfg = p2p_conn.mn_config(p2p_core.ConnId { slot: h.next_conn, gen: 1u64 }, h.seed, initiator, ufrag, pwd, tie)
+    h.next_conn = if h.next_conn == std.u32.MAX { 1u32 } else { h.next_conn + 1u32 }
+    cfg.expected_peer_key = Option.Some { value: peer_key }
+    cfg.protocol = NP_PROTOCOL
+    cfg.idle_timeout_ms = NP_IDLE_TIMEOUT_MS
+    let c = p2p_conn.mn_new(cfg, conn_seed, np_now_secs(), now_ns)
+    db_crypto.wipe_bytes(mut cfg.ed25519_seed)
+    if p2p_conn.mn_phase(c) == p2p_conn.ConnPhase.Closed { fail .Crypto }
+    c
+}
+
+priv fn np_signal(mut h: np_Host, kind: str, to: [u8; 32], sdp_or_cand: str, protocol: bool) {
+    let m = p2p_relay.mr_sig_msg(kind)
+    m.to = Option.Some { value: np_hex(to) }
+    if kind == "candidate" {
+        m.candidate = Option.Some { value: sdp_or_cand.clone() }
+        m.sdp_mid = Option.Some { value: "0" }
+    } else {
+        m.sdp = Option.Some { value: sdp_or_cand.clone() }
+    }
+    if protocol { m.protocol = Option.Some { value: NP_PROTOCOL } }
+    h.out_text.push(std.json.encode(m))
+}
+
+priv fn np_flush_pending(mut h: np_Host, idx: u64, now_ns: u64) needs { crypto.Crypto } {
+    if !h.peers[idx].connected || h.peers[idx].closed { return }
+    while h.peers[idx].pending_tx.len() > 0u64 {
+        let (sid, bytes) = h.peers[idx].pending_tx[0u64].clone()
+        let (res, acts) = p2p_conn.mn_send(mut h.peers[idx].conn, sid, bytes.view_of(), now_ns)
+        np_apply(mut h, idx, move acts, now_ns)
+        if res == p2p_core.SendResult.WouldBlock || res == p2p_core.SendResult.Full { return }
+        let _ = try { h.peers[idx].pending_tx.remove(0u64)? }
+    }
+}
+
+priv fn np_apply(mut h: np_Host, idx: u64, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto } {
+    let key = h.peers[idx].key
+    for a in move acts {
+        match move a {
+            p2p_conn.P2pAction.SendRelay { bytes } => {
+                let f = std.bytes.Bytes.with_capacity(33u64 + bytes.len())
+                f.push_byte(0x01u8)
+                f.push_bytes(key)
+                f.push_bytes(bytes.view_of())
+                h.out_bin.push(f.into_vec())
+            }
+            p2p_conn.P2pAction.SendSignal { kind, sdp_or_cand } => {
+                // Offers and answers are sent from the SDP the call returns.
+                if kind != "offer" && kind != "answer" { np_signal(mut h, kind, key, sdp_or_cand, false) }
+            }
+            p2p_conn.P2pAction.SendUdp { .. } => (),
+            p2p_conn.P2pAction.Event { ev } => np_on_event(mut h, idx, move ev, now_ns),
+        }
+    }
+}
+
+priv fn np_on_event(mut h: np_Host, idx: u64, move ev: p2p_conn.ConnEvent, now_ns: u64) needs { crypto.Crypto } {
+    let key = h.peers[idx].key
+    match move ev {
+        p2p_conn.ConnEvent.Connected { .. } => {
+            if h.peers[idx].connected { return }
+            h.peers[idx].connected = true
+            if h.peers[idx].initiator && h.peers[idx].stream is Option.None {
+                if p2p_conn.mn_open_stream(mut h.peers[idx].conn) is Result.Ok { value: sid } {
+                    h.peers[idx].stream = Option.Some { value: sid }
+                }
+            }
+            h.events.push(np_Ev { peer: key, stream: 0u16, kind: np_EvKind.Connected, bytes: [] })
+            np_flush_pending(mut h, idx, now_ns)
+        }
+        p2p_conn.ConnEvent.Frame { stream_id, bytes } => {
+            h.events.push(np_Ev { peer: key, stream: stream_id, kind: np_EvKind.Frame, bytes: move bytes })
+        }
+        p2p_conn.ConnEvent.Closed { .. } => {
+            if h.peers[idx].closed { return }
+            h.peers[idx].closed = true
+            h.events.push(np_Ev { peer: key, stream: 0u16, kind: np_EvKind.Closed, bytes: [] })
+        }
+        _ => (),
+    }
+}
+
+priv fn np_offer(mut h: np_Host, idx: u64, now_ns: u64) needs { crypto.Crypto } {
+    if h.peers[idx].offered || !h.authed { return }
+    h.peers[idx].offered = true
+    let key = h.peers[idx].key
+    let (sdp, acts) = p2p_conn.mn_create_offer(mut h.peers[idx].conn, now_ns)
+    np_signal(mut h, "offer", key, sdp, true)
+    np_apply(mut h, idx, move acts, now_ns)
+    let eoc = p2p_conn.mn_on_remote_candidate(mut h.peers[idx].conn, "a=end-of-candidates", now_ns)
+    np_apply(mut h, idx, move eoc, now_ns)
+    let ra = p2p_conn.mn_set_relay_ready(mut h.peers[idx].conn, true, now_ns)
+    np_apply(mut h, idx, move ra, now_ns)
+}
+
+/// Starts (or reuses) an outbound connection to `peer_key`.
+pub fn np_dial(mut h: np_Host, peer_key: [u8; 32], now_ns: u64) -> u64 needs { std.sys.Clock, std.sys.Random, crypto.Crypto } fails { CliError } {
+    if np_find_peer(h, peer_key) is Option.Some { value: i } {
+        if !h.peers[i].closed { return i }
+        p2p_conn.mn_wipe(mut h.peers[i].conn)
+        let _ = try { h.peers.remove(i)? }
+    }
+    let c = np_new_conn(mut h, peer_key, true, now_ns)?
+    h.peers.push(np_Peer {
+        key: peer_key, conn: move c, initiator: true, offered: false, connected: false,
+        closed: false, stream: Option.None, pending_tx: [],
+    })
+    let idx = h.peers.len() - 1u64
+    np_offer(mut h, idx, now_ns)
+    idx
+}
+
+/// Queues `bytes` as one message on `stream` to `peer_key`.
+pub fn np_send(mut h: np_Host, peer_key: [u8; 32], stream: u16, bytes: [u8], now_ns: u64) -> bool needs { crypto.Crypto } {
+    let Option.Some { value: idx } = np_find_peer(h, peer_key) else { return false }
+    if h.peers[idx].closed { return false }
+    h.peers[idx].pending_tx.push((stream, std.slice.to_vec(bytes)))
+    np_flush_pending(mut h, idx, now_ns)
+    true
+}
+
+priv fn np_on_offer(mut h: np_Host, from: [u8; 32], sdp: str, protocol: Option<str>, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    let proto_ok = if protocol is Option.Some { value: p } { p == NP_PROTOCOL } else { false }
+    if !h.accept || !proto_ok || from == h.pk {
+        let m = p2p_relay.mr_sig_msg("reject")
+        m.to = Option.Some { value: np_hex(from) }
+        m.reason = Option.Some { value: 10u64 }
+        h.out_text.push(std.json.encode(m))
+        return
+    }
+    if np_find_peer(h, from) is Option.Some { value: i } {
+        p2p_conn.mn_wipe(mut h.peers[i].conn)
+        let _ = try { h.peers.remove(i)? }
+    }
+    if h.peers.len() >= NP_MAX_PEERS { return }
+    let c = match try { np_new_conn(mut h, from, false, now_ns)? } {
+        Result.Ok { value: c } => c,
+        Result.Err { .. } => return,
+    }
+    h.peers.push(np_Peer {
+        key: from, conn: move c, initiator: false, offered: true, connected: false,
+        closed: false, stream: Option.None, pending_tx: [],
+    })
+    let idx = h.peers.len() - 1u64
+    match p2p_conn.mn_on_offer(mut h.peers[idx].conn, sdp, now_ns) {
+        Result.Ok { value: pair } => {
+            let (ans, acts) = move pair
+            np_signal(mut h, "answer", from, ans, false)
+            np_apply(mut h, idx, move acts, now_ns)
+            let eoc = p2p_conn.mn_on_remote_candidate(mut h.peers[idx].conn, "a=end-of-candidates", now_ns)
+            np_apply(mut h, idx, move eoc, now_ns)
+            let ra = p2p_conn.mn_set_relay_ready(mut h.peers[idx].conn, true, now_ns)
+            np_apply(mut h, idx, move ra, now_ns)
+        }
+        Result.Err { .. } => {
+            h.peers[idx].closed = true
+        }
+    }
+}
+
+/// Feeds one signaling JSON text frame from the relay.
+pub fn np_on_text(mut h: np_Host, json: str, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    let m: p2p_relay.SigMsg = try { std.json.decode<p2p_relay.SigMsg>(json)? } catch { _ => return }
+    let from: Option<[u8; 32]> = match m.from_peer { Option.Some { value: f } => np_parse_key(f), Option.None => Option.None }
+    if m.kind == "challenge" {
+        let Option.Some { value: nhex } = m.nonce_hex else { return }
+        let nv = try { p2p_core.mc_hex_decode(nhex)? } catch { _ => return }
+        if nv.len() != 32u64 { return }
+        let sig = p2p_relay.mr_sig_sign_challenge(h.seed, hx_copy_32(nv.view_of(), 0u64))
+        let a = p2p_relay.mr_sig_msg("auth")
+        a.peer_key_hex = Option.Some { value: np_hex(h.pk) }
+        a.sig_hex = Option.Some { value: np_hex(sig) }
+        h.out_text.push(std.json.encode(a))
+    } else if m.kind == "authed" {
+        h.authed = true
+        h.last_ping_ns = now_ns
+        for i: u64 in 0..h.peers.len() {
+            if h.peers[i].closed { continue }
+            if h.peers[i].offered {
+                let ra = p2p_conn.mn_update_relay(mut h.peers[i].conn, true, now_ns)
+                np_apply(mut h, i, move ra, now_ns)
+            } else {
+                np_offer(mut h, i, now_ns)
+            }
+        }
+    } else if m.kind == "offer" {
+        let Option.Some { value: f } = from else { return }
+        let Option.Some { value: sdp } = m.sdp else { return }
+        np_on_offer(mut h, f, sdp, m.protocol, now_ns)
+    } else if m.kind == "answer" || m.kind == "ice_restart" {
+        let Option.Some { value: f } = from else { return }
+        let Option.Some { value: idx } = np_find_peer(h, f) else { return }
+        let Option.Some { value: sdp } = m.sdp else { return }
+        if m.kind == "answer" {
+            if p2p_conn.mn_on_answer(mut h.peers[idx].conn, sdp, now_ns) is Result.Ok { value: acts } {
+                np_apply(mut h, idx, move acts, now_ns)
+            }
+        } else if p2p_conn.mn_on_offer(mut h.peers[idx].conn, sdp, now_ns) is Result.Ok { value: pair } {
+            let (ans, acts) = move pair
+            np_signal(mut h, "answer", f, ans, false)
+            np_apply(mut h, idx, move acts, now_ns)
+        }
+    } else if m.kind == "candidate" {
+        let Option.Some { value: f } = from else { return }
+        let Option.Some { value: idx } = np_find_peer(h, f) else { return }
+        let Option.Some { value: line } = m.candidate else { return }
+        let acts = p2p_conn.mn_on_remote_candidate(mut h.peers[idx].conn, line, now_ns)
+        np_apply(mut h, idx, move acts, now_ns)
+    } else if m.kind == "reject" {
+        let Option.Some { value: f } = from else { return }
+        let Option.Some { value: idx } = np_find_peer(h, f) else { return }
+        let acts = p2p_conn.mn_abort(mut h.peers[idx].conn, p2p_conn.CloseReason.PolicyDenied)
+        np_apply(mut h, idx, move acts, now_ns)
+        if !h.peers[idx].closed {
+            h.peers[idx].closed = true
+            h.events.push(np_Ev { peer: f, stream: 0u16, kind: np_EvKind.Closed, bytes: [] })
+        }
+    }
+}
+
+/// Feeds one binary `relay_data` frame (`0x01 || src_pub[32] || payload`).
+pub fn np_on_bin(mut h: np_Host, data: [u8], now_ns: u64) needs { crypto.Crypto } {
+    if data.len() < 33u64 || data[0u64] != 0x01u8 { return }
+    let src = hx_copy_32(data, 1u64)
+    let Option.Some { value: idx } = np_find_peer(h, src) else { return }
+    let acts = p2p_conn.mn_on_relay_data(mut h.peers[idx].conn, data[33u64..data.len()], now_ns)
+    np_apply(mut h, idx, move acts, now_ns)
+}
+
+/// Relay socket dropped: park every carrier until the next `authed`.
+pub fn np_on_relay_lost(mut h: np_Host, now_ns: u64) needs { crypto.Crypto } {
+    h.authed = false
+    for i: u64 in 0..h.peers.len() {
+        if h.peers[i].closed { continue }
+        let acts = p2p_conn.mn_update_relay(mut h.peers[i].conn, false, now_ns)
+        np_apply(mut h, i, move acts, now_ns)
+    }
+}
+
+/// Drives per-connection timers, relay keepalive pings and closed-peer cleanup.
+pub fn np_tick(mut h: np_Host, now_ns: u64) needs { crypto.Crypto } {
+    for i: u64 in 0..h.peers.len() {
+        if h.peers[i].closed { continue }
+        if p2p_conn.mn_next_deadline_ns(h.peers[i].conn) is Option.Some { value: d } && d <= now_ns {
+            let acts = p2p_conn.mn_on_timer(mut h.peers[i].conn, now_ns)
+            np_apply(mut h, i, move acts, now_ns)
+        }
+        np_flush_pending(mut h, i, now_ns)
+    }
+    let i: u64 = 0u64
+    while i < h.peers.len() {
+        if h.peers[i].closed && h.peers[i].pending_tx.len() == 0u64 && !h.peers[i].initiator {
+            p2p_conn.mn_wipe(mut h.peers[i].conn)
+            let _ = try { h.peers.remove(i)? }
+        } else {
+            i += 1u64
+        }
+    }
+    if h.authed && now_ns >= h.last_ping_ns && now_ns - h.last_ping_ns >= NP_PING_NS {
+        h.last_ping_ns = now_ns
+        h.out_text.push(std.json.encode(p2p_relay.mr_sig_msg("ping")))
+    }
+}
+
+pub fn np_peer_stream(h: np_Host, peer_key: [u8; 32]) -> Option<u16> {
+    let Option.Some { value: idx } = np_find_peer(h, peer_key) else { return Option.None }
+    h.peers[idx].stream
+}
+
+pub fn np_peer_closed(h: np_Host, peer_key: [u8; 32]) -> bool {
+    let Option.Some { value: idx } = np_find_peer(h, peer_key) else { return true }
+    h.peers[idx].closed
+}
