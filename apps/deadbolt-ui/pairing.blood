@@ -120,12 +120,14 @@ priv layer DuiPairOutput: std.sys.Stdio needs { DuiPairBridge } {
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { let _ = into.len(); 0 }
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
         let line = std.text.from_utf8_slice(bytes) ?? ""
-        if line.starts_with("secret_key: ") {
-            DuiPairBridge.publish_secret(deadbolt.hx_trim_line(dui_slice_str(line, 12, line.len())))
-            return
+        for one in line.split("\n") {
+            if one.starts_with("secret_key: ") {
+                DuiPairBridge.publish_secret(deadbolt.hx_trim_line(dui_slice_str(one, 12, one.len())))
+                continue
+            }
+            let code = dui_pair_line_code(one)
+            if code.len() > 0 { DuiPairBridge.publish(code) }
         }
-        let code = dui_pair_line_code(line)
-        if code.len() > 0 { DuiPairBridge.publish(code) }
     }
     fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = bytes.len() }
     fn eprintln(s: str) { let _ = s.len() }

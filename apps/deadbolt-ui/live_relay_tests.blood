@@ -1,0 +1,81 @@
+/// Live relay check: joins a vault hosted by a CLI with its four-word code, syncs,
+/// writes an item and syncs back. Runs only when DEADBOLT_UI_LIVE_CODE is set: start
+/// `deadbolt pair host`, pass its code plus DEADBOLT_UI_LIVE_DIR, DEADBOLT_UI_LIVE_EXPECT
+/// and DEADBOLT_REGISTRY, and keep `deadbolt listen` running for the sync. CI never sets it.
+namespace deadbolt_ui
+
+priv fn duit_live_round(mut app: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net,
+    std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Dns, std.sys.Process,
+    std.tasks.Tasks, DuiPairBridge } {
+    let .Some(req) = dui_take_work(mut app) else { assert false; return }
+    let input = std.sync.Channel.new<DuiWork>(1)
+    let output = std.sync.Channel.new<DuiReply>(1)
+    scope {
+        let worker = fork { dui_worker(input, output) }
+        assert input.send(move req) is .Ok(_)
+        input.close()
+        let _ = std.tasks.Task.join(move worker)
+    }
+    input.release()
+    let reply = output.try_recv()
+    output.release()
+    let .Ok(done) = move reply else { assert false; return }
+    std.sys.Stdio.eprintln("live: job reply message='${done.message}' error='${done.error}'")
+    dui_apply_reply(mut app, move done)
+}
+
+test "duit_live_relay_join_sync_and_push" {
+    provide {
+        crypto.awslc.Sys, crypto.awslc.Live,
+        std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.SystemProcess,
+        std.tasks.PoolTasks, DuiPairMemory,
+    } {
+        let .Some(code) = std.sys.Env.var("DEADBOLT_UI_LIVE_CODE") else { return }
+        let dir = std.sys.Env.var("DEADBOLT_UI_LIVE_DIR") ?? ""
+        let expect = std.sys.Env.var("DEADBOLT_UI_LIVE_EXPECT") ?? ""
+        let registry = std.sys.Env.var("DEADBOLT_REGISTRY") ?? ""
+        assert dir.len() > 0 && registry.len() > 0
+        DuiPairBridge.configure(registry, .Some(""), .None)
+        let app = dui_empty_state()
+        defer dui_lock_state(mut app)
+        dui_on(mut app, Msg.OpenModal { modal: .JoinDevice })
+        duit_fill(mut app, .Name, "live")
+        duit_fill(mut app, .Path, dir)
+        duit_fill(mut app, .Code, code)
+        duit_fill(mut app, .Password, "live passphrase")
+        duit_fill(mut app, .Confirm, "live passphrase")
+        dui_on(mut app, Msg.JoinDevice)
+        assert app.live == .Join
+        duit_live_round(mut app)
+        assert app.modal == .Recovery && app.form.secret_key.len() == 64
+        std.sys.Stdio.eprintln("live: joined, secret key shown")
+        dui_on(mut app, Msg.SavedRecovery)
+        dui_on(mut app, Msg.OpenVault)
+        assert dui_drain_pending(mut app)
+        assert !app.locked && app.session is .Some(_)
+        std.sys.Stdio.eprintln("live: unlocked with ${app.devices.len()} devices, ${app.items.len()} items")
+        let found = false
+        for attempt in 0..6u64 {
+            dui_on(mut app, Msg.SyncNow)
+            assert app.live == .Sync
+            duit_live_round(mut app)
+            assert !app.locked
+            for it in app.items { if it.title == expect { found = true } }
+            if found { break }
+            std.sys.Stdio.eprintln("live: attempt $attempt not yet ('${app.sync.label}')")
+        }
+        std.sys.Stdio.eprintln("live: after sync ${app.items.len()} items, found '$expect' = $found, status '${app.sync.label}'")
+        assert found
+        let .Some(sess) = app.session else { assert false; return }
+        let _ = deadbolt.la_add_item(sess, "From desktop", "desk", "pw-from-desktop", "https://example.com", "", "login")?
+        for _ in 0..4u64 {
+            dui_on(mut app, Msg.SyncNow)
+            duit_live_round(mut app)
+            assert !app.locked
+            if app.sync.error == "" { break }
+        }
+        assert app.sync.error == ""
+        std.sys.Stdio.eprintln("live: pushed 'From desktop'")
+    }
+}

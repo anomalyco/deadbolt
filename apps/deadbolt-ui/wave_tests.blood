@@ -493,6 +493,8 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
                 assert DuiPairBridge.take() == "violin-garden-tiger-lamp"
                 std.sys.Stdio.write_out(b"pair code: orbit-maple-harbor-ribbon\n")?
                 assert DuiPairBridge.take() == "orbit-maple-harbor-ribbon"
+                std.sys.Stdio.write_out(b"paired\nsecret_key: abc123\n")?
+                assert DuiPairBridge.take_secret() == "abc123" && DuiPairBridge.take() == ""
                 std.sys.Stdio.write_out(b"sas: 123456\n")?
                 assert DuiPairBridge.take() == ""
             }
