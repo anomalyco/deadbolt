@@ -165,16 +165,18 @@ priv fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, lock: 
 
 priv fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = dui_pref_group(p, mut v, "locking", "Security")
-    let bio_label = if std.os.target() is .Windows { "Windows Hello" } else { "Touch ID" }
-    if s.touch.available && !s.is_demo {
-        dui_pref_toggle(p, mut v, "touch", bio_label, s.touch.enrolled, .ToggleTouchID)
-    } else {
-        let touch = dui_pref(p, mut v, "touch", bio_label)
-        dui_lbl(p, mut v, "state", if s.is_demo { "Unavailable in demo" } else { s.touch.status },
-            .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
-        v.end(move touch)
+    // Touch ID is the only biometric unlock shipped; Windows Hello is not wired yet.
+    if std.os.target() is .MacOs || s.is_demo {
+        if s.touch.available && !s.is_demo {
+            dui_pref_toggle(p, mut v, "touch", "Touch ID", s.touch.enrolled, .ToggleTouchID)
+        } else {
+            let touch = dui_pref(p, mut v, "touch", "Touch ID")
+            dui_lbl(p, mut v, "state", if s.is_demo { "Unavailable in demo" } else { s.touch.status },
+                .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
+            v.end(move touch)
+        }
+        dui_pref_rule(p, mut v, "touch_rule")
     }
-    dui_pref_rule(p, mut v, "touch_rule")
     let auto = dui_pref(p, mut v, "timer", "Auto-lock")
     dui_select(p, s, mut v, dui_lock_label(s.settings.auto_lock_mins), .AutoLock)
     v.end(move auto)
@@ -189,7 +191,7 @@ priv fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         v.end(move note)
     }
     dui_pref_rule(p, mut v, "screen_rule")
-    let lock = dui_pref(p, mut v, "lock", if std.os.target() is .Windows { "Ctrl+L" } else { "⌘L" })
+    let lock = dui_pref(p, mut v, "lock", if std.os.target() is .MacOs { "Lock now (⌘L)" } else { "Lock now (Ctrl+L)" })
     dui_btn(p, s, mut v, "now", "Lock vault", .Fixed(96.0), 28.0, .Secondary, .Lock)
     v.end(move lock)
     dui_pref_end(mut v, move group)

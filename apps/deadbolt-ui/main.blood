@@ -343,7 +343,7 @@ impl ui.App<Msg> for AppState {
                     if s.unlock_error.len() == 0u64 { s.unlock_error = "Vault failed to load." }
                 } else if s.pw_field.value.len() == 0u64 {
                     s.unlock_error = "Enter your passphrase to unlock."
-                } else if !s.is_demo && s.sk_field.value.len() == 0 {
+                } else if !s.is_demo && !s.sk_saved && s.sk_field.value.len() == 0 {
                     s.unlock_error = "Enter your secret key to unlock."
                 } else if s.is_demo {
                     dui_wipe_unlock_inputs(mut s)

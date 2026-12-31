@@ -67,8 +67,26 @@ test "duit_live_relay_join_sync_and_push" {
         }
         std.sys.Stdio.eprintln("live: after sync ${app.items.len()} items, found '$expect' = $found, status '${app.sync.label}'")
         assert found
-        let .Some(sess) = app.session else { assert false; return }
-        let _ = deadbolt.la_add_item(sess, "From desktop", "desk", "pw-from-desktop", "https://example.com", "", "login")?
+        // The joined device remembers its secret key: lock, then the passphrase alone unlocks.
+        assert app.sk_saved
+        dui_on(mut app, Msg.Lock)
+        assert app.locked && app.sk_saved
+        dui_on(mut app, Msg.PwChanged { change: duit_commit_change("live passphrase") })
+        dui_on(mut app, Msg.Unlock)
+        assert dui_drain_pending(mut app)
+        assert !app.locked && app.session is .Some(_)
+        std.sys.Stdio.eprintln("live: relocked and unlocked with the passphrase only")
+        dui_on(mut app, Msg.OpenModal { modal: Modal.NewItem })
+        dui_on(mut app, Msg.NewTitleChanged { change: duit_commit_change("From desktop") })
+        dui_on(mut app, Msg.NewUserChanged { change: duit_commit_change("desk") })
+        dui_on(mut app, Msg.NewPassChanged { change: duit_commit_change("pw-from-desktop") })
+        dui_on(mut app, Msg.NewUrlChanged { change: duit_commit_change("https://example.com") })
+        dui_on(mut app, Msg.SaveNewItem)
+        let _ = dui_drain_pending(mut app)
+        assert app.modal == Modal.None
+        let added = false
+        for it in app.items { if it.title == "From desktop" { added = true } }
+        assert added
         for _ in 0..4u64 {
             dui_on(mut app, Msg.SyncNow)
             duit_live_round(mut app)

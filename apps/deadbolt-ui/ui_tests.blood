@@ -419,6 +419,22 @@ test "duit_real_vault_unlock_verifies_bootstrap" {
             assert st.items.len() == 0u64
             assert st.detail is .None
             assert st.devices.len() == 0u64
+
+            // This device now remembers the secret key: the passphrase alone unlocks,
+            // also after a restart, and a wrong passphrase still fails.
+            assert st.sk_saved && dui_saved_sk("/real-vault") == sk_hex
+            let again = dui_load_state_from_vault("/real-vault")
+            assert again.sk_saved && again.locked
+            duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
+            duit_dispatch(mut w, mut again, Msg.Unlock)
+            assert again.locked && again.unlock_error == "Invalid password or secret key"
+            duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+            duit_dispatch(mut w, mut again, Msg.Unlock)
+            assert !again.locked && again.session is .Some(_)
+            assert duit_step_and_audit(mut w, again, mut sh) == 0u64
+            duit_dispatch(mut w, mut again, Msg.Lock)
+            dui_forget_sk("/real-vault")
+            assert dui_saved_sk("/real-vault") == ""
         }
     }
 }

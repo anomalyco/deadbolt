@@ -81,7 +81,7 @@ priv fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     if !s.load_failed {
         v.key(.Enter, ui.Mods {}, .Unlock)
         dui_unlock_input(p, s, mut v, "master", "pw", "Passphrase", s.pw_mask, dui_on_pw)
-        if !s.is_demo { dui_unlock_input(p, s, mut v, "device", "sk", "Secret key", s.sk_mask, dui_on_sk) }
+        if !s.is_demo && !s.sk_saved { dui_unlock_input(p, s, mut v, "device", "sk", "Secret key", s.sk_mask, dui_on_sk) }
     }
     if s.unlock_error.len() != 0 { dui_banner(p, mut v, "error", s.unlock_error, .Danger) }
     v.end(move inputs)
@@ -106,7 +106,7 @@ priv fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         }
         dui_btn(p, s, mut v, "quit", "Quit", .Fill, 36.0, .Secondary, .Quit)
     } else {
-        let empty = s.pw_field.value.len() == 0 || (!s.is_demo && s.sk_field.value.len() == 0)
+        let empty = s.pw_field.value.len() == 0 || (!s.is_demo && !s.sk_saved && s.sk_field.value.len() == 0)
         dui_btn(p, s, mut v, "unlock", "Unlock", .Fill, 36.0, if empty { .Inactive } else { .Primary }, .Unlock)
         if !s.is_demo && s.touch.enrolled {
             v.spacer("touch_gap", .Fill, .Fixed(8.0))
@@ -142,7 +142,8 @@ priv fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let mid = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     v.spacer("left", .Fill, .Fixed(1.0))
     let panel = v.open_col("panel", ui.Box { w: .Fixed(if welcome { 400.0 } else { 300.0 }), h: .Hug, gap: 0.0 })
-    if welcome { dui_welcome(p, s, mut v) } else { dui_unlock(p, s, mut v) }
+    // Setup dialogs replace the welcome choices rather than float over their edges.
+    if welcome { if s.modal == .None { dui_welcome(p, s, mut v) } } else { dui_unlock(p, s, mut v) }
     v.end(move panel)
     v.spacer("right", .Fill, .Fixed(1.0))
     v.end(move mid)

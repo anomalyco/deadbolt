@@ -113,9 +113,9 @@ priv fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     }
     v.end(move row)
     if s.draft.generated {
-        let actions = v.open_row("generator", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 6.0 })
-        dui_btn(p, s, mut v, "password", "Password", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: false })
-        dui_btn(p, s, mut v, "phrase", "Words", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: true })
+        let actions = dui_segments(p, mut v, "generator", .Fill)
+        dui_segment(p, s, mut v, "password", "Password", !s.gen.phrase, .GeneratePassword { phrase: false })
+        dui_segment(p, s, mut v, "phrase", "Words", s.gen.phrase, .GeneratePassword { phrase: true })
         v.end(move actions)
         let tune = v.open_row("generator_tune", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 6.0, align: .Center })
         dui_btn(p, s, mut v, "shorter", "−", .Fixed(28.0), 28.0, .Quiet, .GeneratorLength { more: false })

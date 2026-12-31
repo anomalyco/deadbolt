@@ -266,6 +266,7 @@ priv struct AppState {
     sk_field: ui.TextField,
     pw_mask: ui.TextField = ui.TextField {},
     sk_mask: ui.TextField = ui.TextField {},
+    sk_saved: bool = false,
     unlock_error: str,
     section: Section,
     search_field: ui.TextField,

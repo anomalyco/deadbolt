@@ -151,7 +151,7 @@ priv fn dui_code_words(code: str) -> str { code.replace("-", " ") }
 priv fn dui_set_pair_code(mut s: AppState, code: str) {
     s.pair_code_display = code.clone()
     s.pair_words = dui_code_words(code)
-    s.pair_cli = if code.len() == 0 { "" } else { "Terminal: deadbolt pair join $code" }
+    s.pair_cli = if code.len() == 0 { "" } else { "Terminal: deadbolt pair join --code $code" }
 }
 
 /// Enrolling a device hands it the vault's secret key and rotates the epoch,

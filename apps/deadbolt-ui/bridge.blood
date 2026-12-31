@@ -168,6 +168,7 @@ priv fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { crypto.Cry
     if loaded {
         dui_load_settings(mut state, vault_dir)
         state.touch.enrolled = deadbolt.la_touchid_has(vault_dir)
+        state.sk_saved = dui_saved_sk(vault_dir).len() > 0
     }
     state
 }
@@ -310,12 +311,21 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
         s.unlock_error = "Invalid password or secret key"
         return ()
     }
+    let typed = secret_key_hex.len() > 0
+    let key = if typed { secret_key_hex } else { dui_saved_sk(vault_dir) }
+    if key.len() == 0 {
+        s.sk_saved = false
+        s.locked = true
+        s.unlock_error = "Enter your secret key to unlock."
+        return ()
+    }
     let res: Result<deadbolt.LaSession, str> = try {
-        .Ok(deadbolt.la_unlock(vault_dir, password, secret_key_hex)?)
+        .Ok(deadbolt.la_unlock(vault_dir, password, key)?)
     } catch {
         e => .Err(deadbolt.la_err_text(e))
     }
     dui_finish_unlock(mut s, vault_dir, move res)
+    if typed && !s.locked { s.sk_saved = dui_remember_sk(vault_dir, key) }
 }
 
 priv fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)
