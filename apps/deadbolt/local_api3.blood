@@ -176,10 +176,11 @@ priv fn la_relay(relay_url: str) -> Option<str> {
     if r.len() == 0u64 { .None } else { .Some(r) }
 }
 
-/// One blood-p2p sync round with every other member, using the open session's keys.
-/// A newer epoch from a peer needs the passphrase, so it fails and the app unlocks again.
+/// One blood-p2p sync round with every other member, using the open session's keys. A newer
+/// epoch from a peer (another device joined or was revoked) is applied with the session's unlock
+/// key, and `sess` moves to it.
 pub fn la_sync_once(
-    sess: LaSession, relay_url: str, timeout_ms: u64,
+    mut sess: LaSession, relay_url: str, timeout_ms: u64,
 ) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     la_check_current_epoch(sh, sess.unlocked)?
@@ -192,12 +193,17 @@ pub fn la_sync_once(
     let res = provide { std.sys.Poll.Live, LaNoEnv } {
         try {
             let h = nh_open(relay, u.ed_seed, true, true)?
-            let r = try { nps_sync_loop(mut h, sess.vault_dir, sh, mut u, [], [0u8; 32], .None, eff_to)? }
+            let r = try { nps_sync_loop(mut h, sess.vault_dir, sh, mut u, [], [0u8; 32], sess.bootstrap_key.view_of(), .None, eff_to)? }
             nh_close(move h)
             match r { .Ok(st) => st.peers, .Err(e) => fail e }
         }
     }
-    vo_wipe_unlocked(mut u)
+    if u.bootstrap.current_epoch_id != sess.unlocked.bootstrap.current_epoch_id {
+        vo_wipe_unlocked(mut sess.unlocked)
+        sess.unlocked = move u
+    } else {
+        vo_wipe_unlocked(mut u)
+    }
     match res {
         .Ok(peers) => if peers == 0u64 { "Your other devices are offline" } else { "Synced" }
         .Err(e) => {
@@ -205,6 +211,24 @@ pub fn la_sync_once(
             fail e
         }
     }
+}
+
+/// Moves `sess` to the next epoch from a peer's sealed handoff manifest, with the session's
+/// unlock key (no passphrase). Fails `.Auth` when the session holds no key or this device was
+/// removed in that epoch.
+pub fn la_apply_handoff(mut sess: LaSession, next_epoch: db_vault.EpochId, sealed: [u8])
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
+    if sess.bootstrap_key.len() != 32u64 { fail .Auth }
+    let next = dv_apply_handoff_with_key(sess.vault_dir, sess.unlocked, next_epoch, sealed, hx_copy_32(sess.bootstrap_key.view_of(), 0u64))?
+    vo_wipe_unlocked(mut sess.unlocked)
+    sess.unlocked = move next
+}
+
+/// An independent copy of `sess` (its own key buffer) for a job that may move it to a new epoch.
+pub fn la_session_copy(sess: LaSession) -> LaSession {
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(sess.bootstrap_key.view_of())
+    LaSession { vault_dir: sess.vault_dir.clone(), unlocked: sess.unlocked.clone(), bootstrap_key: move key }
 }
 
 /// Hosts one four-word pairing over blood-p2p. The passphrase and secret key come from

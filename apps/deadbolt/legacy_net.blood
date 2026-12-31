@@ -271,7 +271,7 @@ priv fn lgn_loop(
         if sync_with is .Some(peer) {
             sync_with = .None
             let mut_u = u.clone()
-            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut mut_u, pw, sk, .Some(peer), LGN_SYNC_TIMEOUT_MS)? }
+            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut mut_u, pw, sk, [], .Some(peer), LGN_SYNC_TIMEOUT_MS)? }
             vo_wipe_unlocked(mut mut_u)
             match st {
                 .Ok(s) => { let (sn, rc) = (s.sent, s.recv); std.sys.Stdio.eprintln("synced with ${nps_short(peer)} (sent=$sn recv=$rc)") }
@@ -324,7 +324,7 @@ pub fn lgn_run(vault_dir: str, pw: [u8], sk_in: [u8; 32], relay_flag: Option<str
         if sync_peer is .Some(p) {
             sync_peer = .None
             let su = u.clone()
-            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut su, pw, sk, .Some(p), LGN_SYNC_TIMEOUT_MS)? }
+            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut su, pw, sk, [], .Some(p), LGN_SYNC_TIMEOUT_MS)? }
             vo_wipe_unlocked(mut su)
             match st {
                 .Ok(s) => { let (sn, rc) = (s.sent, s.recv); std.sys.Stdio.eprintln("synced the merge with ${nps_short(p)} (sent=$sn recv=$rc)") }

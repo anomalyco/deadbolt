@@ -296,6 +296,7 @@ priv fn nps_sync_loop(
     mut u: UnlockedVault,
     pw: [u8],
     sk: [u8; 32],
+    unlock_key: [u8],
     peer_opt: Option<[u8; 32]>,
     timeout_ms: u64,
 ) -> NpsStats needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
@@ -348,12 +349,15 @@ priv fn nps_sync_loop(
             .Failed { why } => std.sys.Stdio.eprintln("link $who: $why"),
             .Handoff { next_epoch, sealed } => {
                 if hops >= NPS_MAX_HOPS { fail CliError.Vault }
-                if pw.len() == 0u64 {
+                if pw.len() == 0u64 && unlock_key.len() != 32u64 {
                     std.sys.Stdio.eprintln("link $who: this device missed a vault change; run `deadbolt sync` to catch up")
                     continue
                 }
                 hops += 1u64
-                let next = try { dv_apply_handoff(vault_dir, u, next_epoch, sealed.view_of(), pw, sk)? } catch {
+                let next = try {
+                    if pw.len() > 0u64 { dv_apply_handoff(vault_dir, u, next_epoch, sealed.view_of(), pw, sk)? }
+                    else { dv_apply_handoff_with_key(vault_dir, u, next_epoch, sealed.view_of(), hx_copy_32(unlock_key, 0u64))? }
+                } catch {
                     e => {
                         if e == CliError.Auth || e == CliError.Vault || e == CliError.NotFound {
                             std.sys.Stdio.eprintln("error: this device was removed from the vault")
@@ -402,7 +406,7 @@ pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 3
     defer vo_wipe_unlocked(mut u)
     let relay = nh_relay_url(relay_flag)
     let h = nh_open(relay, u.ed_seed, use_udp, false)?
-    let res = try { nps_sync_loop(mut h, vault_dir, sh, mut u, pw_buf.view_of(), sk, peer_opt, timeout_ms)? }
+    let res = try { nps_sync_loop(mut h, vault_dir, sh, mut u, pw_buf.view_of(), sk, [], peer_opt, timeout_ms)? }
     nh_close(move h)
     let st = match res { .Ok(v) => v, .Err(e) => fail e }
     if st.alone {

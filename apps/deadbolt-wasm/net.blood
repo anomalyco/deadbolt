@@ -50,6 +50,12 @@ pub struct DbwNet {
     pub rtc_id: u64,
     /// Messages the last sync moved over a direct DataChannel.
     pub direct: u64,
+    /// Messages the current sync link sent through the relay, and `peer_not_found` errors still
+    /// owed for an earlier offline peer (the relay answers every message to an offline peer).
+    pub sig_out: u64,
+    pub sig_stale: u64,
+    /// Epoch handoffs applied in this sync (bounded like the CLI's).
+    pub hops: u64,
 }
 
 pub fn dbw_net_new() -> DbwNet {
@@ -59,7 +65,7 @@ pub fn dbw_net_new() -> DbwNet {
         links: Vec.new(), joiner: Vec.new(), client: Vec.new(), peers: Vec.new(), peer_ok: 0u64, peer_fail: 0u64,
         sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_name: "Browser", pair_pw: Vec.new(), lookups: Vec.new(),
         join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64, pair_done: false,
-        rtc: false, rtc_id: 0u64, direct: 0u64,
+        rtc: false, rtc_id: 0u64, direct: 0u64, sig_out: 0u64, sig_stale: 0u64, hops: 0u64,
     }
 }
 
@@ -114,8 +120,8 @@ priv fn dbw_net_take_link_out(mut n: DbwNet, i: u64) {
         let outs = db_p2p.dp_link_take_out(mut n.links[i])
         for o in outs {
             match o {
-                .WsText { text } => dbw_act_ws_text(mut n, text),
-                .WsBinary { bytes } => dbw_act_ws_bin(mut n, bytes.view_of()),
+                .WsText { text } => { if i == 0u64 { n.sig_out += 1u64 }; dbw_act_ws_text(mut n, text) },
+                .WsBinary { bytes } => { if i == 0u64 { n.sig_out += 1u64 }; dbw_act_ws_bin(mut n, bytes.view_of()) },
                 .Udp { .. } => (),
             }
         }
@@ -241,6 +247,7 @@ pub fn dbw_net_event(mut dev: DbwDevice, req: std.json.Value) -> str
         if dev.net.ws == DbwWs.Connecting { dev.net.ws = DbwWs.Open }
     } else if kind == "ws_close" {
         dev.net.ws = DbwWs.Down
+        dev.net.sig_stale = 0u64
         dev.net.ws_retry_ms = dev.now_ms + DBW_NET_RETRY_MS
         if dev.net.links.len() > 0u64 { db_p2p.dp_link_set_relay(mut dev.net.links[0], false, now_ns) }
     } else if kind == "ws_text" {
@@ -289,7 +296,7 @@ priv fn dbw_net_on_rtc(mut dev: DbwDevice, ev: std.json.Value) needs { crypto.Cr
     }
 }
 
-priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { DbwErr } {
     let now_ns = dbw_now_ns(dev)
     match db_p2p.dp_sig_parse(text) {
         .Challenge { nonce } => {
@@ -320,6 +327,17 @@ priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.s
         },
         .Ping => dbw_act_ws_text(mut dev.net, db_p2p.dp_sig_pong()),
         .Error { code, message } => {
+            if code == "peer_not_found" {
+                // The peer being synced is offline: move on now instead of waiting out its timeout.
+                if dev.net.sig_stale > 0u64 { dev.net.sig_stale -= 1u64; return }
+                if dev.net.task == DbwTask.Sync && dev.net.links.len() > 0u64 {
+                    dev.net.sig_stale = if dev.net.sig_out > 0u64 { dev.net.sig_out - 1u64 } else { 0u64 }
+                    dev.net.peer_fail += 1u64
+                    dev.net.last_error = "a peer device is offline"
+                    dbw_sync_next_peer(mut dev)?
+                }
+                return
+            }
             if !(dev.net.task == DbwTask.PairLookup && code == "not_found") { dev.net.last_error = "relay: $code $message" }
         },
         _ => (),
@@ -494,6 +512,7 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
     }
     dev.net.peer_ok = 0u64
     dev.net.peer_fail = 0u64
+    dev.net.hops = 0u64
     dev.net.sent = 0u64
     dev.net.recv = 0u64
     dev.net.merged = 0u64
@@ -511,6 +530,7 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
 
 priv fn dbw_sync_start_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr } {
     let peer: [u8; 32] = dev.net.peers[0]
+    dev.net.sig_out = 0u64
     dbw_net_dial(mut dev, peer, db_p2p.DP_PROTO_SYNC)?
     let u = dev.sess[0].unlocked
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
@@ -591,10 +611,18 @@ priv fn dbw_sync_apply(mut dev: DbwDevice, move step: db_p2p.ScStep) needs { std
                 dev.net.peer_ok += 1u64
                 dbw_sync_next_peer(mut dev)?
             },
-            .Handoff { .. } => {
-                dev.net.peer_fail += 1u64
-                dev.net.last_error = "this device was removed from the vault or is behind an epoch change; pair again"
-                dbw_sync_next_peer(mut dev)?
+            .Handoff { next_epoch, sealed } => {
+                // Another device joined or was revoked since this one last synced: move to the
+                // peer's epoch with the session's unlock key, then sync with the same peer again.
+                let applied = dev.net.hops < 8u64 && (try { deadbolt.la_apply_handoff(mut dev.sess[0], next_epoch, sealed.view_of())? }) is .Ok(_)
+                if applied {
+                    dev.net.hops += 1u64
+                    dbw_sync_start_peer(mut dev)?
+                } else {
+                    dev.net.peer_fail += 1u64
+                    dev.net.last_error = "this device was removed from the vault or is behind an epoch change; pair again"
+                    dbw_sync_next_peer(mut dev)?
+                }
             },
             .Failed { code } => {
                 dev.net.peer_fail += 1u64

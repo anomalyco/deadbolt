@@ -385,6 +385,20 @@ pub fn dv_apply_handoff(
     pw: [u8],
     sk: [u8; 32],
 ) -> UnlockedVault needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
+    let boot = vo_read_bootstrap(vo_store_handle(vault_dir)?.root)?
+    let k_unlock = vo_derive_unlock_key(pw, boot.salt, boot.kdf, sk)?
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    dv_apply_handoff_with_key(vault_dir, u, next_epoch, sealed_manifest, k_unlock)?
+}
+
+/// `dv_apply_handoff` with the derived unlock key a session already holds (no password, no KDF).
+pub fn dv_apply_handoff_with_key(
+    vault_dir: str,
+    u: UnlockedVault,
+    next_epoch: db_vault.EpochId,
+    sealed_manifest: [u8],
+    k_unlock: [u8; 32],
+) -> UnlockedVault needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let lock_fd = vo_lock_vault(sh)?
     let refreshed: UnlockedVault = {
@@ -431,9 +445,8 @@ pub fn dv_apply_handoff(
         defer db_crypto.wipe_bytes(mut k_next)
 
         let (child_bytes, child_hash) = dv_encode_manifest_hash(child)?
-        let sk_local: [u8; 32] = sk
-        defer db_crypto.wipe_bytes(mut sk_local)
-        let boot_bytes = vo_reseal_bootstrap(boot, u, next_epoch, child_hash, k_next, pw, sk_local)?
+        let key_local: [u8; 32] = k_unlock
+        let boot_bytes = vo_reseal_bootstrap_with_key(boot, u, next_epoch, child_hash, k_next, mut key_local)?
         defer hx_wipe_vec_mut(mut boot_bytes)
         let new_head = dv_bump_head_epoch(prev_head, next_epoch, boot.device_id, u.ed_seed)?
 

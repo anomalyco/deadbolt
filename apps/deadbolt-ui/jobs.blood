@@ -100,7 +100,11 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .Sync => {
             let .Some(sess) = req.session else { fail .Auth }
-            reply.message = deadbolt.la_sync_once(sess, req.relay, 15_000u64)?
+            // The sync may move the session to a newer epoch: hand back the copy it updated.
+            let own = deadbolt.la_session_copy(sess)
+            let r = try { deadbolt.la_sync_once(mut own, req.relay, 15_000u64)? }
+            reply.session = .Some(move own)
+            reply.message = match r { .Ok(m) => m, .Err(e) => fail e }
         }
         .Listen => {
             let .Some(sess) = req.session else { fail .Auth }
