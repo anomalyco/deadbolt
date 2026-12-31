@@ -200,30 +200,9 @@ pub fn nps_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
 
 // ---------------------------------------------------------------- sync
 
-priv fn nps_wait_connected(mut h: NpHost, peer: [u8; 32], deadline: u64) -> bool
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto }
-    fails { CliError } {
-    while np_now_ns() < deadline {
-        np_pump(mut h, 20u64)?
-        while np_take_sig(mut h) is .Some(sig) {
-            if sig is .Error { .. } { return false }
-        }
-        while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
-        if np_peer_connected(h, peer) { return true }
-        if np_peer_closed(h, peer) is .Some(_) { return false }
-    }
-    false
-}
-
 priv fn nps_sync_one(mut h: NpHost, sh: db_store.StoreHandle, u: UnlockedVault, peer: [u8; 32], timeout_ms: u64) -> NpsOutcome
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
     fails { CliError } {
-    np_dial(mut h, peer, db_p2p.DP_PROTO_SYNC)?
-    let conn_dl = np_now_ns().saturating_add(NPS_CONNECT_MS * 1_000_000u64)
-    if !nps_wait_connected(mut h, peer, conn_dl)? {
-        np_drop(mut h, peer)
-        return .Offline
-    }
     let mode = np_peer_mode(h, peer)
     let who = nps_short(peer)
     std.sys.Stdio.eprintln("link $who: connected ($mode)")
@@ -302,9 +281,30 @@ priv fn nps_sync_loop(
     let sent_total: u64 = 0u64
     let recv_total: u64 = 0u64
     let hops: u64 = 0u64
-    let t: u64 = 0u64
-    while t < targets.len() {
-        let peer = targets[t]
+    for t in 0u64..targets.len() { np_dial(mut h, targets[t], db_p2p.DP_PROTO_SYNC)? }
+    let pending: Vec<[u8; 32]> = targets.clone()
+    let conn_dl = np_now_ns().saturating_add(NPS_CONNECT_MS * 1_000_000u64)
+    while !pending.is_empty() && np_now_ns() < conn_dl {
+        np_pump(mut h, 20u64)?
+        while np_take_sig(mut h) is .Some(_) {}
+        while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
+        let pick: Option<u64> = .None
+        let i: u64 = pending.len()
+        while i > 0u64 {
+            i -= 1u64
+            if np_peer_connected(h, pending[i]) { pick = .Some(i) }
+            else if np_peer_closed(h, pending[i]) is .Some(_) {
+                let who = nps_short(pending[i])
+                std.sys.Stdio.eprintln("link $who: unreachable")
+                np_drop(mut h, pending[i])
+                let _ = try { pending.swap_remove(i)? }
+                pick = .None
+                break
+            }
+        }
+        let .Some(pi) = pick else { continue }
+        let peer = pending[pi]
+        let _ = try { pending.swap_remove(pi)? }
         let who = nps_short(peer)
         match move nps_sync_one(mut h, sh, u, peer, timeout_ms)? {
             .Done { sent, recv, rejected } => {
@@ -313,16 +313,9 @@ priv fn nps_sync_loop(
                 recv_total += recv
                 let extra = if rejected > 0u64 { " rejected=$rejected" } else { "" }
                 std.sys.Stdio.eprintln("link $who: sent=$sent recv=$recv$extra")
-                t += 1u64
             }
-            .Offline => {
-                std.sys.Stdio.eprintln("link $who: offline")
-                t += 1u64
-            }
-            .Failed { why } => {
-                std.sys.Stdio.eprintln("link $who: $why")
-                t += 1u64
-            }
+            .Offline => std.sys.Stdio.eprintln("link $who: offline"),
+            .Failed { why } => std.sys.Stdio.eprintln("link $who: $why"),
             .Handoff { next_epoch, sealed } => {
                 if hops >= NPS_MAX_HOPS { fail CliError.Vault }
                 hops += 1u64
@@ -337,8 +330,17 @@ priv fn nps_sync_loop(
                 vo_wipe_unlocked(mut u)
                 u = move next
                 std.sys.Stdio.eprintln("link $who: caught up to a newer vault epoch")
+                np_dial(mut h, peer, db_p2p.DP_PROTO_SYNC)?
+                pending.push(peer)
+                let again = np_now_ns().saturating_add(NPS_CONNECT_MS * 1_000_000u64)
+                if again > conn_dl { conn_dl = again }
             }
         }
+    }
+    for i in 0u64..pending.len() {
+        let who = nps_short(pending[i])
+        std.sys.Stdio.eprintln("link $who: offline")
+        np_drop(mut h, pending[i])
     }
     let merged = nm_merge_deltas(sh, u)?
     hx_write_out("synced (peers=$reached sent=$sent_total recv=$recv_total merged=$merged)\n")?
