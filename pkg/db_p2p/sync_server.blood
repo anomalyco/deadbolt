@@ -89,8 +89,11 @@ priv fn dp_ss_on_msg(mut s: SyncServer, msg: db_sync.SyncMsg) -> SsStep needs { 
             s.last_seq = 0u64
             s.in_buf.zeroize()
             s.in_total = 0u64
+            // A stale peer (possibly revoked) must not learn the current route_id (P8): it gets a
+            // zero route, which still sends it to HANDOFF.
+            let reply_route: [u8; 32] = if r.current { cur.route_id } else { [0u8; 32] }
             let hello = db_sync.SyncMsg.Hello {
-                version: db_sync.SYNC_VERSION, role: .Member, route_id: cur.route_id, conn_nonce: s.conn_nonce, eviction_gen: 0u64,
+                version: db_sync.SYNC_VERSION, role: .Member, route_id: reply_route, conn_nonce: s.conn_nonce, eviction_gen: 0u64,
             }
             dp_ss_step([dp_frame_msg(hello)?], .None)
         }

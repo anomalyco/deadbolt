@@ -123,3 +123,27 @@ test "stale-epoch client gets the handoff manifest" {
         assert got_handoff
     }
 }
+test "stale-epoch hello never reveals the current route_id" {
+    provide { crypto.Unaudited } {
+        let old_route: [u8; 32] = [1u8; 32]
+        let new_route: [u8; 32] = [2u8; 32]
+        let e0 = db_vault.EpochId { bytes: [10u8; 32] }
+        let e1 = db_vault.EpochId { bytes: [11u8; 32] }
+        let ho = db_sync.ho_new()
+        db_sync.ho_put(mut ho, e0, e1, [1u8, 2u8, 3u8])?
+        let routes: Vec<SsRoute> = [SsRoute { route_id: new_route, epoch_id: e1, current: true }, SsRoute { route_id: old_route, epoch_id: e0, current: false }]
+        let srv = dp_ss_new(routes.view_of(), [0u8; 32], [0u8; 16], [], ho, false)
+        let cli = dp_sc_new(old_route, e0, [5u8; 32], [])
+        let st = dp_ss_on_frame(mut srv, dp_sc_hello(cli)?.view_of())
+        assert st.send.len() == 1u64
+        let saw_hello = false
+        if dp_frame_decode(st.send[0].view_of())? is .Msg { msg } {
+            if msg is db_sync.SyncMsg.Hello { route_id, .. } {
+                assert !(route_id == new_route)
+                assert !(route_id == old_route)
+                saw_hello = true
+            }
+        }
+        assert saw_hello
+    }
+}
