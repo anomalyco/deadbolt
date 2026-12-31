@@ -1,31 +1,52 @@
-/// Release manifest parsing, SHA-256 + Ed25519 artifact verification, and
-/// atomic self-update installation (Wave 10D, prefix `up_`).
+/// Self-update against the Anomaly release service (`anoma.ly/release`, protocol v1):
+/// channel manifests, per-target size + SHA-256 verification, macOS code-signing checks,
+/// and atomic installation of `deadbolt`, a sibling `deadbolt-ui`, or Deadbolt.app (prefix `up_`).
 namespace deadbolt
 
-/// Current CLI release version reported during update checks.
-pub const UP_CURRENT_VERSION: str = "0.1.0-alpha"
-/// Default HTTPS base URL hosting release channel manifests.
-pub const UP_DEFAULT_BASE_URL: str = "https://anoma.ly/release/blood-deadbolt"
+/// Release-service app namespace holding the `cli` and `desktop` artifacts.
+pub const UP_DEFAULT_BASE_URL: str = "https://anoma.ly/release/deadbolt"
+/// Developer ID team every signed macOS release carries.
+pub const UP_TEAM_ID: str = "5NZ4Q7NXJ4"
+pub const UP_APP_ID: str = "anomaly.blood-deadbolt"
+pub const UP_CLI_ID: str = "anomaly.blood-deadbolt.cli"
 
-priv const UP_MAX_MANIFEST_BYTES: u64 = 65_536u64
-priv const UP_MAX_ARTIFACT_BYTES: u64 = 67_108_864u64
+priv const UP_MAX_MANIFEST_BYTES: u64 = 262_144u64
+priv const UP_MAX_ARTIFACT_BYTES: u64 = 268_435_456u64
 priv const UP_MAX_JSON_DEPTH: u64 = 8u64
 priv const UP_MAX_URL_LEN: u64 = 2048u64
 priv const UP_MAX_TOKEN_LEN: u64 = 64u64
 priv const UP_HTTP_TIMEOUT_MS: u64 = 15_000u64
-priv const UP_DOWNLOAD_TIMEOUT_MS: u64 = 120_000u64
+priv const UP_DOWNLOAD_TIMEOUT_MS: u64 = 600_000u64
+priv const UP_TOOL_TIMEOUT_NS: u64 = 300_000_000_000u64
 priv const UP_MODE_EXEC: u32 = 493u32 // 0o755
-priv const UP_SIG_DOMAIN: str = "deadbolt.v1.update:"
 
-/// Validated release manifest describing one update artifact.
+/// One downloadable file of a release: an absolute HTTPS URL, its size, and its SHA-256.
 @derive(Eq)
-pub struct UpManifest {
+pub struct UpTarget {
+    pub url: str,
+    pub size: u64,
+    pub sha256_hex: str,
+}
+
+/// The current release of one artifact on one channel, narrowed to the target this host wants.
+@derive(Eq)
+pub struct UpRelease {
     pub version: str,
     pub channel: str,
-    pub url: str,
-    pub sha256_hex: str,
-    pub size: u64,
-    pub sig_hex: str,
+    pub rollout_percent: u64,
+    pub required: bool,
+    pub target: Option<UpTarget>,
+}
+
+/// What the client rules say to do with a release.
+@derive(Eq)
+pub enum UpDecision {
+    UpToDate,
+    NoTarget,
+    Deferred,
+    Update,
+    Switch,
+    Required,
 }
 
 priv fn up_is_token_byte(b: u8) -> bool {
@@ -37,12 +58,11 @@ priv fn up_is_token_byte(b: u8) -> bool {
 
 priv fn up_valid_channel(s: str) -> bool {
     if s.len() == 0u64 || s.len() > UP_MAX_TOKEN_LEN { return false }
-    if s == "." || s == ".." { return false }
     let i: u64 = 0u64
     while i < s.len() {
         let b: u8 = s.byte(i)
-        if !up_is_token_byte(b) { return false }
-        if i + 1u64 < s.len() && b == 46u8 && s.byte(i + 1u64) == 46u8 { return false }
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8
+        if !ok { return false }
         i += 1u64
     }
     true
@@ -52,8 +72,7 @@ priv fn up_valid_version(s: str) -> bool {
     if s.len() == 0u64 || s.len() > UP_MAX_TOKEN_LEN { return false }
     let i: u64 = 0u64
     while i < s.len() {
-        let b: u8 = s.byte(i)
-        if b <= 32u8 || b == 127u8 || b == 58u8 || b == 47u8 || b == 92u8 { return false }
+        if !up_is_token_byte(s.byte(i)) { return false }
         i += 1u64
     }
     true
@@ -64,9 +83,7 @@ priv fn up_is_hex(s: str, want_len: u64) -> bool {
     let i: u64 = 0u64
     while i < want_len {
         let b: u8 = s.byte(i)
-        let ok: bool = (b >= 48u8 && b <= 57u8)
-            || (b >= 97u8 && b <= 102u8)
-            || (b >= 65u8 && b <= 70u8)
+        let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
         if !ok { return false }
         i += 1u64
     }
@@ -87,174 +104,134 @@ priv fn up_req_u64(v: std.json.Value, key: str) -> u64 fails { CliError } {
     }
 }
 
-priv fn up_opt_sig(v: std.json.Value) -> str fails { CliError } {
-    match bo_get_opt(v, "sig_hex") {
-        Option.None => "",
-        Option.Some { value: .Null } => "",
-        Option.Some { value: .Str { value: s } } => s,
-        _ => fail .Corrupt,
-    }
+/// `https://host[:port]` of an absolute HTTPS URL.
+priv fn up_origin(url: str) -> str fails { CliError } {
+    if !url.starts_with("https://") { fail .Corrupt }
+    let rest: str = url[8u64..url.len()].clone()
+    let end: u64 = rest.find("/") catch { NotFound => rest.len() }
+    if end == 0u64 { fail .Corrupt }
+    "https://${rest[0u64..end].clone()}"
 }
 
-/// Parses and validates a JSON update manifest.
-/// Requires an `https://` artifact URL, a 64-hex SHA-256 digest,
-/// `0 < size <= 67_108_864`, and an optional 128-hex Ed25519 signature.
-pub fn up_parse_manifest(json_bytes: [u8]) -> UpManifest fails { CliError } {
-    if json_bytes.len() == 0u64 || json_bytes.len() > UP_MAX_MANIFEST_BYTES { fail .Corrupt }
-    let v: std.json.Value = try {
-        std.json.decode_value_bytes(json_bytes, UP_MAX_JSON_DEPTH)?
-    } catch {
-        _ => fail .Corrupt
+/// Resolves a manifest's absolute-path file reference (`/release/<app>/files/<sha>/<name>`)
+/// against the manifest's own URL, keeping its host (RFC 3986).
+pub fn up_resolve_url(manifest_url: str, reference: str) -> str fails { CliError } {
+    if !reference.starts_with("/") || reference.starts_with("//") { fail .Corrupt }
+    if reference.len() > UP_MAX_URL_LEN || reference.contains("\\") || reference.contains("/../") { fail .Corrupt }
+    let i: u64 = 0u64
+    while i < reference.len() {
+        let b = reference.byte(i)
+        if b <= 32u8 || b >= 127u8 || b == 35u8 || b == 63u8 { fail .Corrupt }
+        i += 1u64
     }
-    if !bo_obj_ok(v) { fail .Corrupt }
-    let version: str = up_req_str(v, "version")?
-    let channel: str = up_req_str(v, "channel")?
-    let url: str = up_req_str(v, "url")?
-    let sha256_hex: str = up_req_str(v, "sha256_hex")?
-    let size: u64 = up_req_u64(v, "size")?
-    let sig_hex: str = up_opt_sig(v)?
-    if !up_valid_version(version) || !up_valid_channel(channel) { fail .Corrupt }
-    if url.len() > UP_MAX_URL_LEN || !url.starts_with("https://") { fail .Corrupt }
+    let url = "${up_origin(manifest_url)?}$reference"
     let (use_tls, _, _, _) = try { hc_parse_url(url)? } catch { _ => fail .Corrupt }
     if !use_tls { fail .Corrupt }
-    if !up_is_hex(sha256_hex, 64u64) { fail .Corrupt }
-    if size == 0u64 || size > UP_MAX_ARTIFACT_BYTES { fail .Corrupt }
-    if sig_hex.len() != 0u64 && !up_is_hex(sig_hex, 128u64) { fail .Corrupt }
-    UpManifest {
-        version: version,
-        channel: channel,
-        url: url,
-        sha256_hex: sha256_hex,
-        size: size,
-        sig_hex: sig_hex,
-    }
+    url
 }
 
-priv fn up_parse_u64_strict(s: str) -> Option<u64> {
-    if s.len() == 0u64 || (s.len() > 1u64 && s.byte(0u64) == 48u8) { return Option.None }
-    let v: u64 = 0u64
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b: u8 = s.byte(i)
-        if b < 48u8 || b > 57u8 { return Option.None }
-        let d: u64 = (b - 48u8).to_u64()
-        if v > (std.u64.MAX - d) / 10u64 { return Option.None }
-        v = v * 10u64 + d
-        i += 1u64
+/// Parses a protocol-v1 manifest for `artifact` on `channel`, checking its identity and picking
+/// `target_name` (`.None` when the release has no build for it).
+pub fn up_parse_manifest(json_bytes: [u8], manifest_url: str, artifact: str, channel: str, target_name: str) -> UpRelease
+    fails { CliError } {
+    if json_bytes.len() == 0u64 || json_bytes.len() > UP_MAX_MANIFEST_BYTES { fail .Corrupt }
+    let v: std.json.Value = try { std.json.decode_value_bytes(json_bytes, UP_MAX_JSON_DEPTH)? } catch { _ => fail .Corrupt }
+    if !bo_obj_ok(v) { fail .Corrupt }
+    if up_req_u64(v, "schema")? != 1u64 { fail .Corrupt }
+    if up_req_str(v, "app")? != "deadbolt" || up_req_str(v, "artifact")? != artifact || up_req_str(v, "channel")? != channel {
+        fail .Corrupt
     }
-    Option.Some { value: v }
-}
-
-priv fn up_split_byte(s: str, sep: u8) -> Vec<str> {
-    let out: Vec<str> = []
-    let start: u64 = 0u64
-    let i: u64 = 0u64
-    while i <= s.len() {
-        if i == s.len() || s.byte(i) == sep {
-            out.push(s[start..i].clone())
-            start = i + 1u64
+    let Option.Some { value: rel } = bo_get_opt(v, "release") else { fail .Corrupt }
+    if !bo_obj_ok(rel) { fail .Corrupt }
+    let version = up_req_str(rel, "version")?
+    if !up_valid_version(version) { fail .Corrupt }
+    let rollout: u64 = match bo_get_opt(rel, "rollout_percent") {
+        Option.None => 100u64,
+        Option.Some { .. } => up_req_u64(rel, "rollout_percent")?,
+    }
+    if rollout > 100u64 { fail .Corrupt }
+    let required: bool = match bo_get_opt(rel, "required") {
+        Option.None => false,
+        Option.Some { value: .Bool { value: b } } => b,
+        _ => fail .Corrupt,
+    }
+    let Option.Some { value: targets } = bo_get_opt(rel, "targets") else { fail .Corrupt }
+    if !(targets is .Object { .. }) { fail .Corrupt }
+    let target: Option<UpTarget> = match bo_get_opt(targets, target_name) {
+        Option.None => Option.None,
+        Option.Some { value: t } => {
+            if !(t is .Object { .. }) { fail .Corrupt }
+            let url = up_resolve_url(manifest_url, up_req_str(t, "url")?)?
+            let size = up_req_u64(t, "size")?
+            let sha = up_req_str(t, "sha256")?
+            if size == 0u64 || size > UP_MAX_ARTIFACT_BYTES || !up_is_hex(sha, 64u64) { fail .Corrupt }
+            Option.Some { value: UpTarget { url: url, size: size, sha256_hex: sha } }
         }
-        i += 1u64
     }
-    out
+    UpRelease { version: version, channel: channel.clone(), rollout_percent: rollout, required: required, target: target }
 }
 
-priv fn up_parse_semver(s: str) -> Option<(u64, u64, u64, str)> {
-    let end: u64 = s.len()
-    let i: u64 = 0u64
-    while i < s.len() {
-        if s.byte(i) == 43u8 { end = i; break } // ignore +build metadata
-        i += 1u64
-    }
-    let dash: u64 = end
-    let j: u64 = 0u64
-    while j < end {
-        if s.byte(j) == 45u8 { dash = j; break }
-        j += 1u64
-    }
-    let parts = up_split_byte(s[0u64..dash].clone(), 46u8)
-    if parts.len() != 3u64 { return Option.None }
-    let maj = up_parse_u64_strict(parts[0u64]) ?? return Option.None
-    let min = up_parse_u64_strict(parts[1u64]) ?? return Option.None
-    let pat = up_parse_u64_strict(parts[2u64]) ?? return Option.None
-    let pre: str = if dash < end { s[dash + 1u64..end].clone() } else { "" }
-    if dash < end && pre.len() == 0u64 { return Option.None }
-    Option.Some { value: (maj, min, pat, pre) }
+/// The protocol's client rules: equality (never ordering) of versions, then switch, required,
+/// and rollout (`bucket` in 0..100, drawn once per install).
+pub fn up_decide(rel: UpRelease, running_version: str, build_channel: str, bucket: u64) -> UpDecision {
+    if rel.target is Option.None { return .NoTarget }
+    let same_channel = build_channel == rel.channel
+    if same_channel && rel.version == running_version { return .UpToDate }
+    if !same_channel { return .Switch }
+    if rel.required { return .Required }
+    if bucket < rel.rollout_percent { .Update } else { .Deferred }
 }
 
-priv fn up_cmp_str_ascii(a: str, b: str) -> i32 {
-    let lim: u64 = if a.len() < b.len() { a.len() } else { b.len() }
-    let i: u64 = 0u64
-    while i < lim {
-        if a.byte(i) < b.byte(i) { return -1i32 }
-        if a.byte(i) > b.byte(i) { return 1i32 }
-        i += 1u64
+/// This host's release-service target, e.g. `linux-x64`, `macos-arm64`, `windows-x64`
+/// (static Linux builds add `-musl`).
+pub fn up_host_target() -> str {
+    let os: str = match std.os.target() {
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Linux => "linux",
+        .Wasm => "wasm",
     }
-    if a.len() < b.len() { -1i32 } else if a.len() > b.len() { 1i32 } else { 0i32 }
+    let arch: str = if std.os.host_cpu() is .Aarch64 { "arm64" } else { "x64" }
+    let variant: str = if BUILD_VARIANT.len() > 0u64 { "-$BUILD_VARIANT" } else { "" }
+    "$os-$arch$variant"
 }
 
-/// Compares two SemVer 2.0.0 strings (`MAJOR.MINOR.PATCH[-pre][+build]`), returning
-/// `-1`, `0`, or `1`, or `.None` when either string is not valid SemVer.
-pub fn up_cmp_version(a: str, b: str) -> Option<i32> {
-    let (a0, a1, a2, apre) = up_parse_semver(a) ?? return Option.None
-    let (b0, b1, b2, bpre) = up_parse_semver(b) ?? return Option.None
-    if a0 != b0 { return Option.Some { value: if a0 < b0 { -1i32 } else { 1i32 } } }
-    if a1 != b1 { return Option.Some { value: if a1 < b1 { -1i32 } else { 1i32 } } }
-    if a2 != b2 { return Option.Some { value: if a2 < b2 { -1i32 } else { 1i32 } } }
-    if apre.len() == 0u64 && bpre.len() == 0u64 { return Option.Some { value: 0i32 } }
-    if apre.len() == 0u64 { return Option.Some { value: 1i32 } }
-    if bpre.len() == 0u64 { return Option.Some { value: -1i32 } }
-    let ap = up_split_byte(apre, 46u8)
-    let bp = up_split_byte(bpre, 46u8)
-    for k: u64 in 0..ap.len() { if ap[k].len() == 0u64 { return Option.None } }
-    for k: u64 in 0..bp.len() { if bp[k].len() == 0u64 { return Option.None } }
-    let lim: u64 = if ap.len() < bp.len() { ap.len() } else { bp.len() }
-    let i: u64 = 0u64
-    while i < lim {
-        let an = up_parse_u64_strict(ap[i])
-        let bn = up_parse_u64_strict(bp[i])
-        match (an, bn) {
-            (Option.Some { value: av }, Option.Some { value: bv }) => {
-                if av != bv { return Option.Some { value: if av < bv { -1i32 } else { 1i32 } } }
-            }
-            (Option.Some { .. }, Option.None) => return Option.Some { value: -1i32 },
-            (Option.None, Option.Some { .. }) => return Option.Some { value: 1i32 },
-            (Option.None, Option.None) => {
-                let c = up_cmp_str_ascii(ap[i], bp[i])
-                if c != 0i32 { return Option.Some { value: c } }
-            }
-        }
-        i += 1u64
-    }
-    if ap.len() < bp.len() { Option.Some { value: -1i32 } }
-    else if ap.len() > bp.len() { Option.Some { value: 1i32 } }
-    else { Option.Some { value: 0i32 } }
-}
-
-/// Verifies `bytes` length, SHA-256 digest, and mandatory Ed25519 signature under
-/// `pinned_ed_pk` over `"deadbolt.v1.update:" || version || ":" || sha256_hex`.
-/// Fails closed with `.Crypto` when `pinned_ed_pk` is `.None`.
-pub fn up_verify_artifact(bytes: [u8], manifest: UpManifest, pinned_ed_pk: Option<[u8; 32]>) fails { CliError } {
-    if !up_valid_version(manifest.version) { fail .Corrupt }
-    if manifest.size == 0u64 || manifest.size > UP_MAX_ARTIFACT_BYTES { fail .Corrupt }
-    if bytes.len() != manifest.size { fail .Corrupt }
-    let want: [u8; 32] = try { hx_decode_32(manifest.sha256_hex)? } catch { _ => fail .Corrupt }
+/// Checks `bytes` against the target's size and SHA-256.
+pub fn up_verify_bytes(bytes: [u8], target: UpTarget) fails { CliError } {
+    if bytes.len() != target.size { fail .Corrupt }
+    let want: [u8; 32] = try { hx_decode_32(target.sha256_hex)? } catch { _ => fail .Corrupt }
     let got: [u8; 32] = [0u8; 32]
     tls.hash_into(tls.HashAlg.Sha256, bytes, mut got)
     if !db_crypto.ct_eq(got, want) { fail .Corrupt }
-    let Option.Some { value: pk } = pinned_ed_pk else { fail .Crypto }
-    if !up_is_hex(manifest.sig_hex, 128u64) { fail .Crypto }
-    let sig_vec: Vec<u8> = try { hx_decode(manifest.sig_hex)? } catch { _ => fail .Crypto }
-    if sig_vec.len() != 64u64 { fail .Crypto }
-    let sig: [u8; 64] = hx_copy_64(sig_vec.view_of(), 0u64)
-    let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + manifest.version.len() + 1u64 + manifest.sha256_hex.len())
-    msg.push_str(UP_SIG_DOMAIN)
-    msg.push_str(manifest.version)
-    msg.push_byte(58u8)
-    msg.push_str(manifest.sha256_hex)
-    if !db_crypto.ed25519_verify(pk, msg.view_of(), sig) { fail .Crypto }
 }
 
+/// The code requirement a signed macOS release must meet: Deadbolt's Developer ID team and
+/// `identifier`, plus notarization for the app bundle (bare executables cannot be stapled).
+pub fn up_requirement(identifier: str, notarized: bool) -> str {
+    let base = "anchor apple generic and identifier \"$identifier\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$UP_TEAM_ID\""
+    if notarized { "$base and notarized" } else { base }
+}
+
+/// Where a package manager owns `exe`, the command that updates it instead.
+pub fn up_managed_command(exe: str, channel: str) -> Option<str> {
+    if exe.contains("/Cellar/") { return Option.Some { value: "brew upgrade anomalyco/tap/deadbolt" } }
+    if exe.contains("/Caskroom/") { return Option.Some { value: "brew upgrade --cask anomalyco/tap/deadbolt" } }
+    if exe.contains("/node_modules/") || exe.contains("\\node_modules\\") {
+        let tag = if channel == "stable" { "latest" } else { channel.clone() }
+        return Option.Some { value: "npm install -g @deadbolt/cli@$tag" }
+    }
+    if exe.starts_with("/nix/store/") { return Option.Some { value: "your Nix profile (nix profile upgrade)" } }
+    if exe.starts_with("/usr/") && !exe.starts_with("/usr/local/") { return Option.Some { value: "your system package manager" } }
+    Option.None
+}
+
+/// `/x/Deadbolt.app` when `exe` is `/x/Deadbolt.app/Contents/Helpers/deadbolt` or `.../MacOS/Deadbolt`.
+pub fn up_app_bundle_of(exe: str) -> Option<str> {
+    let at: u64 = exe.find(".app/Contents/") catch { NotFound => return Option.None }
+    let bundle: str = exe[0u64..at + 4u64].clone()
+    let tail: str = exe[at + 4u64..exe.len()].clone()
+    if tail == "/Contents/Helpers/deadbolt" || tail == "/Contents/MacOS/Deadbolt" { Option.Some { value: bundle } } else { Option.None }
+}
 priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
     let first: Result<std.os.Fd, std.sys.IoError> = try {
         Result.Ok {
@@ -367,17 +344,143 @@ priv fn up_self_exe() -> Option<str> needs { std.sys.Fs, std.sys.Process } fails
     }
 }
 
-/// Checks `base_url` (or `UP_DEFAULT_BASE_URL` if empty) for the latest
-/// release on `channel` (default `"stable"`), printing status and — unless
-/// `check_only` is `true` — downloading, verifying, and atomically installing.
+/// The install's rollout bucket (0..100), drawn once and kept beside the vault registry; an
+/// install with no registry location draws a fresh one per check.
+priv fn up_rollout_bucket() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+    let path: Option<str> = match try vr_default_path() {
+        .Ok(reg) => .Some(hx_join_path(hx_parent_dir(reg), "rollout-bucket")),
+        .Err(CliError.NotFound) => .None,
+        .Err(e) => fail e,
+    }
+    if path is .Some(p) {
+        if bt_stat_opt(std.path.OsPath.from_str(p))? is .Some(_) {
+            let raw = bt_read_file_bounded(p, 8u64)?
+            if (try std.text.from_utf8(raw)) is .Ok(text) {
+                let parsed: Option<u64> = try std.num.parse_u64(text.trim())
+                if parsed is .Some(n) && n < 100u64 { return n }
+            }
+        }
+    }
+    let r = hx_rand_bytes(1u64)?
+    let n: u64 = r[0u64].to_u64() % 100u64
+    if path is .Some(p) {
+        try {
+            std.sys.Fs.make_dir_all(hx_parent_dir(p))?
+            std.sys.write_text(p, "$n\n")?
+        } catch { err => fail bt_map_io(err) }
+    }
+    n
+}
+
+priv fn up_fetch(base: str, artifact: str, channel: str, target_name: str) -> UpRelease
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } fails { CliError } {
+    let url = "${hx_trim_url_slash(base)}/$artifact/$channel.json"
+    let resp = hc_get(url, UP_MAX_MANIFEST_BYTES, UP_HTTP_TIMEOUT_MS)?
+    if resp.status == 404u16 { fail .NotFound }
+    if resp.status != 200u16 { fail .Net }
+    up_parse_manifest(resp.body.view_of(), url, artifact, channel, target_name)?
+}
+
+priv fn up_download(target: UpTarget) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } fails { CliError } {
+    let art = hc_get(target.url, target.size, UP_DOWNLOAD_TIMEOUT_MS)?
+    if art.status != 200u16 { fail .Net }
+    up_verify_bytes(art.body.view_of(), target)?
+    art.body
+}
+
+priv fn up_tool(program: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Inherit
+    std.sys.timeout(mut cmd, UP_TOOL_TIMEOUT_NS)
+    let out = match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => o,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("update: could not run $program: ${std.text.show(e)}")
+            return false
+        }
+    }
+    !out.timed_out && (out.status is .Code { code: 0u8 })
+}
+
+/// Signed release builds on macOS only accept replacements signed by Deadbolt's Developer ID.
+priv fn up_must_codesign() -> bool { std.os.target() is .MacOs && BUILD_CHANNEL.len() > 0u64 }
+
+/// Writes `bytes` to a scratch file beside `target_path` and requires `codesign` to accept it.
+priv fn up_codesign_bytes(target_path: str, bytes: [u8], identifier: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("deadbolt-check")
+    let check = hx_join_path(hx_parent_dir(target_path), ".deadbolt.$pid.$nonce.check")
+    let check_os = std.path.OsPath.from_str(check)
+    let fd = up_open_stage_exec(check_os)?
+    defer bt_remove_quiet(check_os)
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        try { std.sys.Fs.write_all(fd, bytes)? } catch { err => fail bt_map_io(err) }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    if !up_tool("/usr/bin/codesign", ["--verify", "--strict", "-R=${up_requirement(identifier, false)}", check.clone()]) {
+        std.sys.Stdio.eprintln("update: the download is not signed by Deadbolt's Developer ID ($identifier)")
+        fail .Crypto
+    }
+}
+
+/// Replaces Deadbolt.app at `bundle` with the verified `zip` (root `Deadbolt.app`), keeping the
+/// old bundle until the new one is in place and putting it back on any failure.
+priv fn up_replace_app(bundle: str, zip: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { CliError } {
+    let parent = hx_parent_dir(bundle)
+    let (pid, nonce) = std.sys.Fs.temp_seed("deadbolt-app")
+    let stage = hx_join_path(parent, ".Deadbolt.app.$pid.$nonce.update")
+    try { std.sys.Fs.create_dir_mode(stage, 448u32)? } catch { err => fail bt_map_io(err) }
+    defer { let _ = try { std.sys.Fs.remove_tree(stage)? } }
+    let zip_path = hx_join_path(stage, "Deadbolt.app.zip")
+    try { std.sys.Fs.write(zip_path, zip.to_vec())? } catch { err => fail bt_map_io(err) }
+    let unpacked = hx_join_path(stage, "new")
+    if !up_tool("/usr/bin/ditto", ["-x", "-k", zip_path.clone(), unpacked.clone()]) { fail .Corrupt }
+    let fresh = hx_join_path(unpacked, "Deadbolt.app")
+    if bt_stat_opt(std.path.OsPath.from_str(fresh))? is .None { fail .Corrupt }
+    if up_must_codesign() || BUILD_CHANNEL.len() > 0u64 {
+        if !up_tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=${up_requirement(UP_APP_ID, true)}", fresh.clone()]) {
+            std.sys.Stdio.eprintln("update: the new Deadbolt.app is not signed and notarized by Deadbolt's Developer ID")
+            fail .Crypto
+        }
+    }
+    let aside = hx_join_path(stage, "old.app")
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(bundle), std.path.OsPath.from_str(aside))? } catch { err => fail bt_map_io(err) }
+    let moved: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.rename_os(std.path.OsPath.from_str(fresh), std.path.OsPath.from_str(bundle))?
+        .Ok(())
+    } catch { err => .Err(err) }
+    if moved is .Err(err) {
+        try { std.sys.Fs.rename_os(std.path.OsPath.from_str(aside), std.path.OsPath.from_str(bundle))? } catch {
+            e2 => std.sys.Stdio.eprintln("update: could not restore the old Deadbolt.app (${std.text.show(e2)}); it is at ${hx_sanitize_display(aside)}")
+        }
+        fail bt_map_io(err)
+    }
+    let _ = up_tool("/usr/bin/xattr", ["-dr", "com.apple.quarantine", bundle.clone()])
+}
+
+/// Resolves the effective channel: `--channel`, else the build's; source builds must name one.
+priv fn up_channel(channel: str) -> str needs { std.sys.Stdio } fails { CliError } {
+    let eff: str = if channel.len() > 0u64 { channel.clone() } else { BUILD_CHANNEL }
+    if eff.len() == 0u64 {
+        std.sys.Stdio.eprintln("update: this build has no release channel; pass --channel dev|stable")
+        fail .Usage
+    }
+    if !up_valid_channel(eff) { fail .Usage }
+    eff
+}
+
+/// Checks `base_url` (or `UP_DEFAULT_BASE_URL`) for `channel`'s current release and, unless
+/// `check_only`, downloads, verifies, and installs it over the running install.
 pub fn up_run(
     check_only: bool,
     channel: str,
     base_url: str,
-    pinned_ed_pk: Option<[u8; 32]>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
-    up_run_to(check_only, channel, base_url, pinned_ed_pk, Option.None)?
+    up_run_to(check_only, channel, base_url, Option.None)?
 }
 
 /// Like `up_run`, installing to `target_opt` when supplied instead of `std.sys.Process.self_path()`.
@@ -385,46 +488,13 @@ pub fn up_run_to(
     check_only: bool,
     channel: str,
     base_url: str,
-    pinned_ed_pk: Option<[u8; 32]>,
     target_opt: Option<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
-    let eff_ch: str = if channel.len() == 0u64 { "stable" } else { channel.clone() }
-    if !up_valid_channel(eff_ch) { fail .Usage }
-    let eff_base: str = if base_url.len() == 0u64 { UP_DEFAULT_BASE_URL } else { base_url.clone() }
-    let trimmed: str = hx_trim_url_slash(eff_base)
-    let manifest_url: str = "$trimmed/$eff_ch.json"
-    let resp = hc_get(manifest_url, UP_MAX_MANIFEST_BYTES, UP_HTTP_TIMEOUT_MS)?
-    if resp.status == 404u16 { fail .NotFound }
-    if resp.status != 200u16 { fail .Net }
-    let manifest = up_parse_manifest(resp.body.view_of())?
-    if manifest.channel != eff_ch { fail .Corrupt }
-    let safe_ver: str = hx_sanitize_display(manifest.version)
-    let cmp: i32 = match up_cmp_version(manifest.version, UP_CURRENT_VERSION) {
-        Option.Some { value } => value,
-        Option.None => fail .Corrupt,
-    }
-    if cmp == 0i32 {
-        hx_write_out("up to date ($UP_CURRENT_VERSION)\n")?
-        return ()
-    }
-    if cmp < 0i32 {
-        std.sys.Stdio.eprintln("update: refusing downgrade ($UP_CURRENT_VERSION -> $safe_ver)")
-        fail .Corrupt
-    }
-    if check_only {
-        hx_write_out("update available: $UP_CURRENT_VERSION -> $safe_ver\n")?
-        return ()
-    }
-    if pinned_ed_pk is Option.None {
-        std.sys.Stdio.eprintln("update: refusing unverified install; pass --pubkey <64-hex>")
-        fail .Usage
-    }
-    let target: str = match target_opt {
-        Option.Some { value: t } => {
-            if t.len() == 0u64 { fail .Usage }
-            t
-        }
+    let eff_ch = up_channel(channel)?
+    let base: str = if base_url.len() == 0u64 { UP_DEFAULT_BASE_URL } else { base_url.clone() }
+    let exe: str = match target_opt {
+        Option.Some { value: t } => { if t.len() == 0u64 { fail .Usage }; t }
         Option.None => match up_self_exe()? {
             Option.Some { value: t } => t,
             Option.None => {
@@ -433,10 +503,58 @@ pub fn up_run_to(
             }
         },
     }
-    let art = hc_get(manifest.url, manifest.size, UP_DOWNLOAD_TIMEOUT_MS)?
-    if art.status != 200u16 { fail .Net }
-    up_verify_artifact(art.body.view_of(), manifest, pinned_ed_pk)?
-    up_install_atomic(target, art.body.view_of())?
-    let safe_target: str = hx_sanitize_display(target)
-    hx_write_out("updated to $safe_ver ($safe_target)\n")?
+    let host = up_host_target()
+    let bundle_opt: Option<str> = if std.os.target() is .MacOs { up_app_bundle_of(exe) } else { Option.None }
+    let artifact: str = if bundle_opt is .Some(_) { "desktop" } else { "cli" }
+    let target_name: str = if bundle_opt is .Some(_) { host.clone() } else { "$host-bin" }
+    let rel = up_fetch(base, artifact, eff_ch, target_name)?
+    let safe_ver = hx_sanitize_display(rel.version)
+    let decision = up_decide(rel, VERSION, BUILD_CHANNEL, up_rollout_bucket()?)
+    match decision {
+        .UpToDate => { hx_write_out("up to date ($VERSION, $eff_ch)\n")?; return () }
+        .NoTarget => {
+            std.sys.Stdio.eprintln("update: the $eff_ch release $safe_ver has no build for $target_name")
+            fail .NotFound
+        }
+        .Deferred => { hx_write_out("update $safe_ver is rolling out; not yet for this install\n")?; return () }
+        _ => (),
+    }
+    if check_only {
+        hx_write_out("update available: $VERSION -> $safe_ver ($eff_ch)\n")?
+        return ()
+    }
+    if up_managed_command(exe, eff_ch) is .Some(cmd) {
+        std.sys.Stdio.eprintln("update: deadbolt $safe_ver is out; this install is managed by $cmd")
+        fail .Usage
+    }
+    let Option.Some { value: target } = rel.target else { fail .NotFound }
+    let bytes = up_download(target)?
+    if bundle_opt is .Some(bundle) {
+        up_replace_app(bundle, bytes.view_of())?
+        hx_write_out("updated Deadbolt.app to $safe_ver (${hx_sanitize_display(bundle)}); reopen it to finish\n")?
+        return ()
+    }
+    if up_must_codesign() { up_codesign_bytes(exe, bytes.view_of(), UP_CLI_ID)? }
+    up_install_atomic(exe, bytes.view_of())?
+    hx_write_out("updated to $safe_ver (${hx_sanitize_display(exe)})\n")?
+    up_update_sibling_ui(base, eff_ch, exe, rel.version)?
+}
+
+/// Brings a `deadbolt-ui` beside `deadbolt` (Linux and Windows installs) to the same release.
+priv fn up_update_sibling_ui(base: str, channel: str, exe: str, version: str)
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+    fails { CliError } {
+    if std.os.target() is .MacOs { return () }
+    let name: str = if std.os.target() is .Windows { "deadbolt-ui.exe" } else { "deadbolt-ui" }
+    let ui = hx_join_path(hx_parent_dir(exe), name)
+    if bt_stat_opt(std.path.OsPath.from_str(ui))? is .None { return () }
+    let rel = up_fetch(base, "desktop", channel, "${up_host_target()}-bin")?
+    if rel.version != version {
+        std.sys.Stdio.eprintln("update: the desktop app's $channel release is not ${hx_sanitize_display(version)} yet; left ${hx_sanitize_display(ui)} as is")
+        return ()
+    }
+    let Option.Some { value: target } = rel.target else { return () }
+    let bytes = up_download(target)?
+    up_install_atomic(ui, bytes.view_of())?
+    hx_write_out("updated ${hx_sanitize_display(ui)}\n")?
 }

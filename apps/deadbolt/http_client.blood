@@ -299,7 +299,8 @@ priv fn hc_request_ex(
     req.push_str("$method $path HTTP/1.1\r\nHost: ")
     if (use_tls && port == 443u16) || (!use_tls && port == 80u16) { req.push_str(host) }
     else { req.push_str("$host:$port") }
-    req.push_str("\r\nUser-Agent: blood-deadbolt/0.1\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
+    let ua_channel: str = if BUILD_CHANNEL.len() == 0u64 { "source" } else { BUILD_CHANNEL }
+    req.push_str("\r\nUser-Agent: deadbolt/$ua_channel/$VERSION/cli\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
     if auth_bearer is Option.Some { value: tok } { req.push_str("Authorization: Bearer $tok\r\n") }
     if if_none_match is Option.Some { value: inm } { req.push_str("If-None-Match: $inm\r\n") }
     if content_type is Option.Some { value: ct } { req.push_str("Content-Type: $ct\r\n") }

@@ -1,5 +1,5 @@
-/// Unit tests for release manifests, verification, atomic install, and HTTP
-/// URL/client handling (prefix `up_`).
+/// Unit tests for release-service manifests, client decisions, verification, atomic install,
+/// and HTTP URL/client handling (prefix `up_`).
 namespace deadbolt
 
 priv fn up_t_sha256_hex(data: [u8]) -> str {
@@ -8,39 +8,19 @@ priv fn up_t_sha256_hex(data: [u8]) -> str {
     hx_encode(digest)
 }
 
-priv fn up_t_sign_hex(seed: [u8; 32], version: str, sha_hex: str) -> str {
-    let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + version.len() + 1u64 + sha_hex.len())
-    msg.push_str(UP_SIG_DOMAIN)
-    msg.push_str(version)
-    msg.push_byte(58u8)
-    msg.push_str(sha_hex)
-    let sig: [u8; 64] = db_crypto.ed25519_sign(seed, msg.view_of())
-    hx_encode(sig)
+priv const UP_T_URL: str = "https://anoma.ly/release/deadbolt/cli/stable.json"
+
+priv fn up_t_manifest(artifact: str, channel: str, version: str, extra: str, targets: str) -> Vec<u8> {
+    std.bytes.of_str("{\"schema\":1,\"app\":\"deadbolt\",\"artifact\":\"$artifact\",\"channel\":\"$channel\",\"sequence\":7,\"published_at\":\"2026-12-31T00:00:00Z\",\"release\":{\"version\":\"$version\"$extra,\"targets\":{$targets},\"distributions\":[{\"kind\":\"direct\"}],\"revoked_versions\":[]}}")
 }
 
-priv fn up_t_manifest_json(ver: str, ch: str, url: str, sha: str, size: u64, sig: Option<str>) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(256u64)
-    b.push_str("{\"version\":")
-    b.push_str(std.json.encode<str>(ver))
-    b.push_str(",\"channel\":")
-    b.push_str(std.json.encode<str>(ch))
-    b.push_str(",\"url\":")
-    b.push_str(std.json.encode<str>(url))
-    b.push_str(",\"sha256_hex\":")
-    b.push_str(std.json.encode<str>(sha))
-    b.push_str(",\"size\":")
-    b.push_u64(size)
-    if sig is Option.Some { value: s } {
-        b.push_str(",\"sig_hex\":")
-        b.push_str(std.json.encode<str>(s))
-    }
-    b.push_str("}")
-    b.into_vec()
+priv fn up_t_target(name: str, sha: str, size: u64) -> str {
+    "\"$name\":{\"url\":\"/release/deadbolt/files/$sha/deadbolt\",\"size\":$size,\"sha256\":\"$sha\"}"
 }
 
 test "up_hc_parse_url_policy" {
-    let (tls1, h1, p1, path1) = hc_parse_url("https://anoma.ly/release/blood-deadbolt/stable.json")?
-    assert tls1 && h1 == "anoma.ly" && p1 == 443u16 && path1 == "/release/blood-deadbolt/stable.json"
+    let (tls1, h1, p1, path1) = hc_parse_url("https://anoma.ly/release/deadbolt/cli/stable.json")?
+    assert tls1 && h1 == "anoma.ly" && p1 == 443u16 && path1 == "/release/deadbolt/cli/stable.json"
 
     let (tls2, h2, p2, path2) = hc_parse_url("http://127.0.0.1:8080")?
     assert !tls2 && h2 == "127.0.0.1" && p2 == 8080u16 && path2 == "/"
@@ -61,113 +41,92 @@ test "up_hc_parse_url_policy" {
     assert try { let _ = hc_parse_url("https://anoma.ly:70000/x")?; false } catch { e => e == CliError.Usage }
 }
 
-test "up_manifest_parse_valid_and_invalid" {
-    let payload: [u8] = b"deadbolt-binary-bytes"
-    let sha: str = up_t_sha256_hex(payload)
-    let raw_ok = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/r/db", sha, payload.len(), Option.None)
-    let m = up_parse_manifest(raw_ok.view_of())?
-    assert m.version == "0.2.0"
-    assert m.channel == "stable"
-    assert m.url == "https://anoma.ly/r/db"
-    assert m.sha256_hex == sha
-    assert m.size == payload.len()
-    assert m.sig_hex == ""
-
-    // Valid optional 128-hex signature.
-    let sig_hex: str = "$sha$sha"
-    let raw_sig = up_t_manifest_json("0.2.0", "dev", "https://anoma.ly/r/db", sha, 67_108_864u64, Option.Some { value: sig_hex })
-    let ms = up_parse_manifest(raw_sig.view_of())?
-    assert ms.sig_hex.len() == 128u64 && ms.size == 67_108_864u64
-
-    // Plain http:// rejected (even loopback).
-    let bad_http = up_t_manifest_json("0.2.0", "stable", "http://127.0.0.1/db", sha, 10u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_http.view_of())?; false } catch { e => e == CliError.Corrupt }
-
-    // Bad sha256 rejected (short and non-hex).
-    let bad_sha1 = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", "abcd", 10u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_sha1.view_of())?; false } catch { e => e == CliError.Corrupt }
-    let bad_sha_str: str = "z${sha[1u64..64u64]}"
-    let bad_sha2 = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", bad_sha_str, 10u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_sha2.view_of())?; false } catch { e => e == CliError.Corrupt }
-
-    // Zero and oversized size rejected.
-    let bad_zero = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 0u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_zero.view_of())?; false } catch { e => e == CliError.Corrupt }
-    let bad_huge = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 67_108_865u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_huge.view_of())?; false } catch { e => e == CliError.Corrupt }
-
-    // Bad sig_hex length, bad channel, colon in version rejected.
-    let bad_sig = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 10u64, Option.Some { value: sha.clone() })
-    assert try { let _ = up_parse_manifest(bad_sig.view_of())?; false } catch { e => e == CliError.Corrupt }
-    let bad_ch = up_t_manifest_json("0.2.0", "../evil", "https://anoma.ly/db", sha, 10u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_ch.view_of())?; false } catch { e => e == CliError.Corrupt }
-    let bad_ver = up_t_manifest_json("0.2:0", "stable", "https://anoma.ly/db", sha, 10u64, Option.None)
-    assert try { let _ = up_parse_manifest(bad_ver.view_of())?; false } catch { e => e == CliError.Corrupt }
+test "up_resolve_url_keeps_manifest_host" {
+    assert up_resolve_url(UP_T_URL, "/release/deadbolt/files/ab/deadbolt")? == "https://anoma.ly/release/deadbolt/files/ab/deadbolt"
+    assert up_resolve_url("https://anoma.ly:8443/r/x.json", "/f")? == "https://anoma.ly:8443/f"
+    for bad in ["files/ab/x", "//evil.com/x", "https://evil.com/x", "/a/../b", "/a b", "/a?x", "/a#x", "/a\\b"] {
+        assert try { let _ = up_resolve_url(UP_T_URL, bad)?; false } catch { e => e == CliError.Corrupt }
+    }
+    assert try { let _ = up_resolve_url("http://anoma.ly/x.json", "/f")?; false } catch { e => e == CliError.Corrupt }
 }
 
-test "up_verify_artifact_hash_size_and_ed25519" {
-    let payload: Vec<u8> = std.bytes.of_str("ELF-deadbolt-v0.2.0-release")
-    let sha: str = up_t_sha256_hex(payload.view_of())
-    let seed: [u8; 32] = [0x42u8; 32]
-    let pk: [u8; 32] = db_crypto.ed25519_public(seed)
-    let sig_hex: str = up_t_sign_hex(seed, "0.2.0", sha)
-    let manifest = UpManifest {
-        version: "0.2.0",
-        channel: "stable",
-        url: "https://anoma.ly/r/db",
-        sha256_hex: sha,
-        size: payload.len(),
-        sig_hex: sig_hex.clone(),
+test "up_manifest_parse_valid_and_invalid" {
+    let sha: str = up_t_sha256_hex(b"deadbolt-binary-bytes")
+    let ok = up_t_manifest("cli", "stable", "1.2.3", ",\"rollout_percent\":25,\"required\":true", up_t_target("linux-x64-bin", sha, 21u64))
+    let rel = up_parse_manifest(ok.view_of(), UP_T_URL, "cli", "stable", "linux-x64-bin")?
+    assert rel.version == "1.2.3" && rel.channel == "stable" && rel.rollout_percent == 25u64 && rel.required
+    assert rel.target == Option.Some { value: UpTarget { url: "https://anoma.ly/release/deadbolt/files/$sha/deadbolt", size: 21u64, sha256_hex: sha.clone() } }
+
+    // Missing target is not an error; defaults are full rollout, not required.
+    let other = up_parse_manifest(up_t_manifest("cli", "stable", "1.2.3", "", "").view_of(), UP_T_URL, "cli", "stable", "linux-x64-bin")?
+    assert other.target is Option.None && other.rollout_percent == 100u64 && !other.required
+
+    // Identity mismatches and bad fields are rejected.
+    let t = up_t_target("linux-x64-bin", sha, 21u64)
+    let bads: Vec<Vec<u8>> = [
+        up_t_manifest("desktop", "stable", "1.2.3", "", t.clone()),
+        up_t_manifest("cli", "dev", "1.2.3", "", t.clone()),
+        up_t_manifest("cli", "stable", "1.2:3", "", t.clone()),
+        up_t_manifest("cli", "stable", "1.2.3", ",\"rollout_percent\":101", t.clone()),
+        up_t_manifest("cli", "stable", "1.2.3", ",\"required\":1", t.clone()),
+        up_t_manifest("cli", "stable", "1.2.3", "", up_t_target("linux-x64-bin", "abcd", 21u64)),
+        up_t_manifest("cli", "stable", "1.2.3", "", up_t_target("linux-x64-bin", sha.replace("a", "A"), 21u64)),
+        up_t_manifest("cli", "stable", "1.2.3", "", up_t_target("linux-x64-bin", sha, 0u64)),
+        std.bytes.of_str("{\"schema\":2}"),
+        std.bytes.of_str("not json"),
+    ]
+    for b in bads {
+        assert try { let _ = up_parse_manifest(b.view_of(), UP_T_URL, "cli", "stable", "linux-x64-bin")?; false } catch { e => e == CliError.Corrupt }
     }
+}
 
-    // Missing pinned public key fails closed; valid signed artifact passes.
-    assert try { up_verify_artifact(payload.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Crypto }
-    up_verify_artifact(payload.view_of(), manifest, Option.Some { value: pk })?
+test "up_decide_follows_protocol_rules" {
+    let tgt = Option.Some { value: UpTarget { url: "https://anoma.ly/f", size: 1u64, sha256_hex: up_t_sha256_hex(b"x") } }
+    let rel = UpRelease { version: "0.0.0-dev-9", channel: "dev", rollout_percent: 50u64, required: false, target: tgt }
+    assert up_decide(rel, "0.0.0-dev-9", "dev", 0u64) == UpDecision.UpToDate
+    // Versions are display text: an older release is still taken (rollback).
+    assert up_decide(rel, "0.0.0-dev-10", "dev", 0u64) == UpDecision.Update
+    assert up_decide(rel, "0.0.0-dev-8", "dev", 49u64) == UpDecision.Update
+    assert up_decide(rel, "0.0.0-dev-8", "dev", 50u64) == UpDecision.Deferred
+    assert up_decide(rel, "0.0.0-dev-9", "stable", 99u64) == UpDecision.Switch
+    assert up_decide(rel, "0.0.0-dev-9", "", 99u64) == UpDecision.Switch
+    let req = rel.clone()
+    req.required = true
+    req.rollout_percent = 0u64
+    assert up_decide(req, "0.0.0-dev-8", "dev", 99u64) == UpDecision.Required
+    let none = rel.clone()
+    none.target = Option.None
+    assert up_decide(none, "0.0.0-dev-9", "dev", 0u64) == UpDecision.NoTarget
+}
 
-    // Wrong size rejected.
+test "up_paths_targets_and_requirements" {
+    assert up_managed_command("/opt/homebrew/Cellar/deadbolt/1.0/bin/deadbolt", "stable") == Option.Some { value: "brew upgrade anomalyco/tap/deadbolt" }
+    assert up_managed_command("/home/a/.npm/lib/node_modules/@deadbolt/cli-linux-x64/bin/deadbolt", "stable") == Option.Some { value: "npm install -g @deadbolt/cli@latest" }
+    assert up_managed_command("/home/a/.npm/lib/node_modules/@deadbolt/cli/bin/deadbolt", "dev") == Option.Some { value: "npm install -g @deadbolt/cli@dev" }
+    assert up_managed_command("/usr/bin/deadbolt", "stable") is Option.Some { .. }
+    assert up_managed_command("/usr/local/bin/deadbolt", "stable") is Option.None
+    assert up_managed_command("/home/a/.local/bin/deadbolt", "stable") is Option.None
+    assert up_app_bundle_of("/Applications/Deadbolt.app/Contents/Helpers/deadbolt") == Option.Some { value: "/Applications/Deadbolt.app" }
+    assert up_app_bundle_of("/Applications/Deadbolt.app/Contents/MacOS/Deadbolt") == Option.Some { value: "/Applications/Deadbolt.app" }
+    assert up_app_bundle_of("/Applications/Deadbolt.app/Contents/Resources/x") is Option.None
+    assert up_app_bundle_of("/home/a/.local/bin/deadbolt") is Option.None
+    let host = up_host_target()
+    assert host.ends_with("-x64") || host.ends_with("-arm64")
+    assert host.starts_with("linux-") || host.starts_with("macos-") || host.starts_with("windows-")
+    assert up_requirement(UP_APP_ID, true).ends_with("leaf[subject.OU] = \"5NZ4Q7NXJ4\" and notarized")
+    assert up_requirement(UP_CLI_ID, false).contains("identifier \"anomaly.blood-deadbolt.cli\"")
+}
+
+test "up_verify_bytes_size_and_sha256" {
+    let payload: Vec<u8> = std.bytes.of_str("ELF-deadbolt-release")
+    let t = UpTarget { url: "https://anoma.ly/f", size: payload.len(), sha256_hex: up_t_sha256_hex(payload.view_of()) }
+    up_verify_bytes(payload.view_of(), t)?
     let short = std.slice.to_vec(payload.view_of()[0u64..payload.len() - 1u64])
-    assert try { up_verify_artifact(short.view_of(), manifest, Option.Some { value: pk })?; false } catch { e => e == CliError.Corrupt }
-
-    // 1-bit tamper rejected.
+    assert try { up_verify_bytes(short.view_of(), t)?; false } catch { e => e == CliError.Corrupt }
     let tampered = payload.clone()
     tampered[5u64] = tampered[5u64] ^ 0x01u8
-    assert try { up_verify_artifact(tampered.view_of(), manifest, Option.Some { value: pk })?; false } catch { e => e == CliError.Corrupt }
-
-    // Wrong public key rejected.
-    let wrong_pk: [u8; 32] = db_crypto.ed25519_public([0x99u8; 32])
-    assert try { up_verify_artifact(payload.view_of(), manifest, Option.Some { value: wrong_pk })?; false } catch { e => e == CliError.Crypto }
-
-    // Missing or tampered signature rejected when pk is pinned.
-    let no_sig = manifest.clone()
-    no_sig.sig_hex = ""
-    assert try { up_verify_artifact(payload.view_of(), no_sig, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
-
-    let bad_sig = manifest.clone()
-    let flip: str = if sig_hex.byte(0u64) == 48u8 { "1" } else { "0" }
-    bad_sig.sig_hex = "$flip${sig_hex[1u64..128u64]}"
-    assert try { up_verify_artifact(payload.view_of(), bad_sig, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
-
-    // Version swap invalidates signature.
-    let swap_ver = manifest.clone()
-    swap_ver.version = "0.2.1"
-    assert try { up_verify_artifact(payload.view_of(), swap_ver, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
+    assert try { up_verify_bytes(tampered.view_of(), t)?; false } catch { e => e == CliError.Corrupt }
 }
-
-test "up_cmp_version_semver_ordering" {
-    assert up_cmp_version("0.1.0-alpha", "0.1.0-alpha") == Option.Some { value: 0i32 }
-    assert up_cmp_version("0.1.0+build.5", "0.1.0+build.9") == Option.Some { value: 0i32 }
-    assert up_cmp_version("0.1.0", "0.1.0-alpha") == Option.Some { value: 1i32 }
-    assert up_cmp_version("0.1.0-alpha", "0.1.0") == Option.Some { value: -1i32 }
-    assert up_cmp_version("0.1.0-alpha.2", "0.1.0-alpha.10") == Option.Some { value: -1i32 }
-    assert up_cmp_version("0.1.0-alpha.1", "0.1.0-alpha.beta") == Option.Some { value: -1i32 }
-    assert up_cmp_version("0.2.0", "0.1.9") == Option.Some { value: 1i32 }
-    assert up_cmp_version("0.0.9", "0.1.0-alpha") == Option.Some { value: -1i32 }
-    assert up_cmp_version("1.0.0", "0.99.99") == Option.Some { value: 1i32 }
-    assert up_cmp_version("01.0.0", "1.0.0") is Option.None
-    assert up_cmp_version("1.0", "1.0.0") is Option.None
-    assert up_cmp_version("1.0.0-", "1.0.0") is Option.None
-}
-
 test "up_install_atomic_replaces_cleanly" {
     provide { std.sys.Fs = std.sys.MemFs } {
         std.sys.Fs.create_dir_mode("/up_bin", 448u32)?

@@ -120,7 +120,7 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 ./.build/deadbolt send --vault ./my-vault --item "$ID"    # zero-knowledge #fragment burn-after-read link
 ./.build/deadbolt passkey --vault ./my-vault [--create ...] # WebAuthn ES256 passkeys
 ./.build/deadbolt settings get|set <key> [value]          # persistent settings.dbv
-./.build/deadbolt update                                  # SHA-256 + Ed25519 verified atomic self-update
+./.build/deadbolt update                                  # atomic self-update from anoma.ly/release (size + SHA-256, Developer ID on macOS)
 ```
 
 > **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.

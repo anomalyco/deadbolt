@@ -53,7 +53,7 @@ priv fn tl_usage() -> str {
       build-enclave                               Build, sign, and hash .build/deadbolt-enclave (macOS)
       package-app [--icon NAME] [--version V] [--channel C] [--cli PATH] [bin] [out.app]
                                                   Package and sign Deadbolt.app (macOS)
-      stamp-version VERSION [CHANNEL]             Stamp a release version and channel into the CLI and extension
+      stamp-version VERSION [CHANNEL [VARIANT]]   Stamp a release version and channel into the CLI and extension
       deploy-relay [wrangler args...]             Stage deadbolt.wasm, verify relay-cf, and run wrangler deploy
       help                                        Show this message
     """

@@ -375,11 +375,10 @@ pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.
 /// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX] [--target PATH]`.
 pub fn fo_update_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let check_only: bool = false
     let ch_opt: Option<str> = Option.None
     let url_opt: Option<str> = Option.None
-    let pk_opt: Option<str> = Option.None
     let tgt_opt: Option<str> = Option.None
     let i: u64 = 0u64
     while i < args.len() {
@@ -394,8 +393,6 @@ pub fn fo_update_cli(
             ch_opt = Option.Some { value: fo_take_once(args, mut i, ch_opt is Option.Some { .. })? }
         } else if a == "--url" {
             url_opt = Option.Some { value: fo_take_once(args, mut i, url_opt is Option.Some { .. })? }
-        } else if a == "--pubkey" {
-            pk_opt = Option.Some { value: fo_take_once(args, mut i, pk_opt is Option.Some { .. })? }
         } else if a == "--target" {
             tgt_opt = Option.Some { value: fo_take_once(args, mut i, tgt_opt is Option.Some { .. })? }
         } else {
@@ -414,13 +411,9 @@ pub fn fo_update_cli(
         Option.Some { value } => { if value.len() == 0u64 { fail .Usage }; value }
         Option.None => "",
     }
-    let pubkey: Option<[u8; 32]> = match pk_opt {
-        Option.Some { value } => Option.Some { value: hx_decode_32(aks_trim_ws(value))? },
-        Option.None => Option.None,
-    }
     let target_opt: Option<str> = match tgt_opt {
         Option.Some { value } => { if value.len() == 0u64 { fail .Usage }; Option.Some { value: value } }
         Option.None => Option.None,
     }
-    up_run_to(check_only, channel, base_url, pubkey, target_opt)?
+    up_run_to(check_only, channel, base_url, target_opt)?
 }
