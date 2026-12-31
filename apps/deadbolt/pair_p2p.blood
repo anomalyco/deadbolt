@@ -124,23 +124,6 @@ pub fn pp_pair_host(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, us
     if res is .Err(e) { fail e }
 }
 
-/// True if `host_pub` is an active Admin (or recovery root) in the bundle's latest manifest.
-priv fn pp_bundle_host_ok(bundle: [u8], host_pub: [u8; 32]) -> bool {
-    let res = try { po_decode_bundle(bundle)? }
-    let .Ok(b) = res else { return false }
-    let w = b
-    defer po_wipe_bundle(mut w)
-    if w.chain.len() == 0u64 { return false }
-    let mres = try { bt_decode_manifest(w.chain[w.chain.len() - 1u64].view_of())? }
-    let .Ok(m) = mres else { return false }
-    for i in 0u64..m.members.len() {
-        let r = m.members[i]
-        if r.active && db_crypto.ct_eq(r.ed_pk, host_pub)
-            && (r.role == db_vault.MemberRole.Admin || r.role == db_vault.MemberRole.RecoveryRoot) { return true }
-    }
-    false
-}
-
 priv fn pp_lookup(mut h: NhHost, code: str, deadline: u64) -> ([u8; 32], [u8; 32])
     needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto }
     fails { CliError } {
@@ -223,14 +206,15 @@ priv fn pp_join_loop(
                 .Bundle { bytes } => {
                     let b = bytes
                     defer hx_wipe_vec_mut(mut b)
-                    if !pp_bundle_host_ok(b.view_of(), host_pub) {
-                        std.sys.Stdio.eprintln("error: the host is not an admin of the vault it sent")
-                        fail CliError.Auth
+                    let sk_hex = try { ja_join_bundle(vault_dir, b.view_of(), host_pub, ed_seed, kem_sk, noise_sk, pw)? } catch {
+                        e => {
+                            if e == CliError.Auth { std.sys.Stdio.eprintln("error: the host is not an admin of the vault it sent") }
+                            fail e
+                        }
                     }
-                    let eseq = po_join_apply_bundle(vault_dir, b.view_of(), ed_seed, kem_sk, noise_sk, pw)?
                     let _ = nh_peer_send(mut h, host_pub, db_p2p.dp_pair_commit_frame().view_of())
                     nh_peer_finish(mut h, host_pub, 3000u64)
-                    hx_write_out("paired (epoch_seq=$eseq)\n")?
+                    hx_write_out("paired\nsecret_key: $sk_hex\n")?
                     return ()
                 }
             }
