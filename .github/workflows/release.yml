@@ -1,0 +1,707 @@
+name: Release
+
+# Builds, signs, and publishes Deadbolt (the CLI, the desktop app, and the
+# Chrome extension) for every platform from one commit to the Anomaly release
+# service (https://anoma.ly/release; docs/RELEASING.md):
+#
+# - build jobs run repository code (blood, bun, swift-free Blood builds). They
+#   have no environment, no secrets and no id-token, and make unsigned files.
+# - sign and publish jobs run in the `release` environment. They check out only
+#   .github/release/ and run only those scripts and SHA-pinned actions, on
+#   artifacts they treat as data. Signing credentials come from AWS Secrets
+#   Manager through GitHub OIDC (role github/deadbolt-release), step-scoped:
+#   the AWS session is only a step output passed to with-secrets.sh. The
+#   release service and npm take the job's OIDC token; there are no tokens.
+# - every artifact carries a SHA256SUMS whose digest the job that made it
+#   reports as an output; every job that downloads it checks it
+#   (.github/release/verify-artifacts.sh).
+#
+# Channels:
+# - check: a dispatch builds, signs, and verifies everything as
+#   0.0.0-check-<run> (no channel stamped, so its updater stays off) and
+#   publishes nothing.
+# - dev: a dispatch from dev publishes 0.0.0-dev-<run>[.<attempt>] on the dev
+#   channel (release service, npm dist-tag dev).
+# - stable: a pushed v<X.Y.Z> tag (or a dispatch from one) publishes X.Y.Z on
+#   stable, npm `latest`, the GitHub release, and Homebrew.
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: check (build, sign and verify; publish nothing), dev (from dev), or stable (from a v* tag)
+        type: choice
+        options: [check, dev, stable]
+        default: check
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'stable' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEADBOLT_TEAM_ID: 5NZ4Q7NXJ4
+  RELEASE: https://anoma.ly/release
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      channel: ${{ steps.plan.outputs.channel }}
+      release-channel: ${{ steps.plan.outputs.release-channel }}
+      version: ${{ steps.plan.outputs.version }}
+      notes-url: ${{ steps.plan.outputs.notes-url }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          channel=stable
+          [ "$EVENT" != workflow_dispatch ] || channel=$INPUT_CHANNEL
+          tag=""
+          notes="https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          case "$channel" in
+            check)
+              version="0.0.0-check-$GITHUB_RUN_NUMBER" release_channel=""
+              ;;
+            dev)
+              [ "$REF_TYPE:$REF_NAME" = branch:dev ] || die "The dev channel runs from dev, not $REF_TYPE $REF_NAME."
+              version="0.0.0-dev-$GITHUB_RUN_NUMBER" release_channel=dev
+              [ "${GITHUB_RUN_ATTEMPT:-1}" = 1 ] || version="$version.$GITHUB_RUN_ATTEMPT"
+              ;;
+            stable)
+              [ "$REF_TYPE" = tag ] || die "Stable releases run from a v<X.Y.Z> tag, not $REF_TYPE $REF_NAME."
+              [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Tag $REF_NAME is not v<X.Y.Z>."
+              version=${REF_NAME#v} release_channel=stable tag=$REF_NAME
+              notes="https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+              ;;
+            *) die "Unknown channel $channel." ;;
+          esac
+          {
+            echo "sha=$GITHUB_SHA"
+            echo "channel=$channel"
+            echo "release-channel=$release_channel"
+            echo "version=$version"
+            echo "notes-url=$notes"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $GITHUB_SHA ($channel) as $version." >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- Build: repository code; no environment, secrets, or id-token --------
+
+  # deadbolt and deadbolt-ui (glibc 2.34+), and a static musl deadbolt for
+  # Alpine, containers and older glibc.
+  build-linux-x64:
+    name: Build Linux x64
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+      ARCH: x64
+      TRIPLE: x86_64
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps: &linux-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfontconfig-dev libfreetype-dev musl-tools musl-dev
+      - name: Install pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p .build/gnu .build/musl
+          blood --no-color run tools.main -- stamp-version "$V" "$CH"
+          blood --no-color build deadbolt_cli.main --release -o .build/gnu/deadbolt
+          blood --no-color build deadbolt_ui.main --release -o .build/gnu/deadbolt-ui
+          blood --no-color run tools.main -- stamp-version "$V" "$CH" musl
+          blood --no-color build deadbolt_cli.main --release --target "$TRIPLE-unknown-linux-musl" -o .build/musl/deadbolt
+      - name: Check
+        run: |
+          set -euo pipefail
+          want="deadbolt $V"
+          [ -z "$CH" ] || want="$want ($CH)"
+          for bin in .build/gnu/deadbolt .build/musl/deadbolt; do
+            [ "$("$bin" version)" = "$want" ] || { echo "::error::$bin version is '$("$bin" version)', expected '$want'."; exit 1; }
+          done
+          .build/gnu/deadbolt selftest
+          # glibc builds run on glibc 2.34 or newer; the musl build is static.
+          for bin in .build/gnu/deadbolt .build/gnu/deadbolt-ui; do
+            newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            [ "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -1)" = GLIBC_2.34 ] ||
+              { echo "::error::$bin needs $newest, newer than glibc 2.34."; exit 1; }
+          done
+          for lib in $(readelf -dW .build/gnu/deadbolt | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
+            case "$lib" in libc.so.6 | libm.so.6 | ld-linux-*) ;; *) echo "::error::deadbolt needs $lib."; exit 1 ;; esac
+          done
+          if readelf -lW .build/musl/deadbolt | grep -q 'Requesting program interpreter' || readelf -dW .build/musl/deadbolt | grep -q '(NEEDED)'; then
+            echo "::error::The musl deadbolt is not static."; exit 1
+          fi
+      - id: pack
+        name: Package
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          tar -czf "$dist/deadbolt-$V-linux-$ARCH.tar.gz" -C .build/gnu deadbolt deadbolt-ui
+          tar -czf "$dist/deadbolt-$V-linux-$ARCH-musl.tar.gz" -C .build/musl deadbolt
+          cp .build/gnu/deadbolt "$dist/deadbolt-$V-linux-$ARCH"
+          cp .build/gnu/deadbolt-ui "$dist/deadbolt-ui-$V-linux-$ARCH"
+          cp .build/musl/deadbolt "$dist/deadbolt-$V-linux-$ARCH-musl"
+          echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
+          ls -l "$dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-linux-${{ env.ARCH }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux-arm64:
+    name: Build Linux arm64
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+      ARCH: arm64
+      TRIPLE: aarch64
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps: *linux-steps
+
+  build-windows:
+    name: Build Windows x64
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - name: Keep LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Add Windows Defender exclusions
+        shell: pwsh
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { Write-Host "skipped ${p}" }
+          }
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
+          bin="$(bash scripts/install-toolchain.sh)"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+          llvm='C:\Program Files\LLVM\bin'
+          for tool in clang.exe lld-link.exe llvm-readobj.exe; do
+            test -f "$(cygpath -u "$llvm")/$tool" || { echo "missing LLVM tool: $tool" >&2; exit 1; }
+          done
+          echo "$llvm" >> "$GITHUB_PATH"
+          echo "BLOOD_CC=$llvm\clang.exe" >> "$GITHUB_ENV"
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build\win | Out-Null
+          if ($env:CH) { blood --no-color run tools.main -- stamp-version "$env:V" "$env:CH" }
+          else { blood --no-color run tools.main -- stamp-version "$env:V" }
+          if ($LASTEXITCODE -ne 0) { throw "stamp-version failed" }
+          blood --no-color build deadbolt_cli.main --release -o .build\win\deadbolt.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt.exe build failed" }
+          blood --no-color build deadbolt_ui.main --release -o .build\win\deadbolt-ui.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt-ui.exe build failed" }
+          $want = "deadbolt $env:V"
+          if ($env:CH) { $want = "$want ($env:CH)" }
+          $got = (.\.build\win\deadbolt.exe version | Out-String).Trim()
+          if ($got -ne $want) { throw "deadbolt.exe version is '$got', expected '$want'" }
+          .\.build\win\deadbolt.exe selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+          $uiSub = (llvm-readobj --file-headers .build\win\deadbolt-ui.exe | Select-String 'Subsystem:').Line
+          if ($uiSub -notmatch 'WINDOWS_GUI') { throw "expected WINDOWS_GUI for deadbolt-ui.exe" }
+      - id: pack
+        name: Package
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          dist="$(cygpath -u "$RUNNER_TEMP")/dist"
+          mkdir -p "$dist"
+          (cd .build/win && 7z a -tzip -mx=9 "$(cygpath -w "$dist/deadbolt-$V-windows-x64.zip")" deadbolt.exe deadbolt-ui.exe > /dev/null)
+          cp .build/win/deadbolt.exe "$dist/deadbolt-$V-windows-x64.exe"
+          cp .build/win/deadbolt-ui.exe "$dist/deadbolt-ui-$V-windows-x64.exe"
+          echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
+          ls -l "$dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-windows-x64
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # Universal Deadbolt.app (deadbolt-ui, with deadbolt and deadbolt-enclave in
+  # Contents/Helpers) and the thin per-architecture CLI, all ad hoc signed.
+  build-macos:
+    name: Build macOS
+    needs: plan
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Install pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          set -euo pipefail
+          blood --no-color run tools.main -- stamp-version "$V" "$CH"
+          for arch in arm64 x64; do
+            target=()
+            [ "$arch" = arm64 ] || target=(--target x86_64-apple-darwin)
+            mkdir -p ".build/$arch"
+            for pair in deadbolt_cli=deadbolt deadbolt_ui=deadbolt-ui deadbolt_enclave=deadbolt-enclave; do
+              blood --no-color build "${pair%%=*}.main" --release ${target[@]+"${target[@]}"} -o ".build/$arch/${pair#*=}"
+            done
+          done
+          mkdir -p .build/universal
+          for bin in deadbolt deadbolt-ui deadbolt-enclave; do
+            lipo -create ".build/arm64/$bin" ".build/x64/$bin" -output ".build/universal/$bin"
+          done
+          cp .build/universal/deadbolt-enclave .build/deadbolt-enclave
+          blood --no-color run tools.main -- package-app --version "$V" --channel "$CH" \
+            --cli .build/universal/deadbolt .build/universal/deadbolt-ui .build/Deadbolt.app
+      - name: Check
+        run: |
+          set -euo pipefail
+          want="deadbolt $V"
+          [ -z "$CH" ] || want="$want ($CH)"
+          for bin in .build/arm64/deadbolt .build/Deadbolt.app/Contents/Helpers/deadbolt; do
+            [ "$("$bin" version)" = "$want" ] || { echo "::error::$bin version is '$("$bin" version)', expected '$want'."; exit 1; }
+          done
+          .build/arm64/deadbolt selftest
+          [ "$(lipo -archs .build/x64/deadbolt)" = x86_64 ] && [ "$(lipo -archs .build/arm64/deadbolt)" = arm64 ]
+          codesign --verify --deep --strict .build/Deadbolt.app
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' .build/Deadbolt.app/Contents/Info.plist)" = "$V" ]
+      - id: pack
+        name: Package
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          dist="$RUNNER_TEMP/dist"
+          for arch in arm64 x64; do
+            mkdir -p "$dist/cli/darwin-$arch"
+            cp ".build/$arch/deadbolt" ".build/$arch/deadbolt-enclave" "$dist/cli/darwin-$arch/"
+            codesign --force --sign - "$dist/cli/darwin-$arch/deadbolt" "$dist/cli/darwin-$arch/deadbolt-enclave"
+          done
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent .build/Deadbolt.app "$dist/Deadbolt.app.zip"
+          echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
+          find "$dist" -type f | xargs ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-macos
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Chrome Web Store zip: the extension's manifest (version stamped), its
+  # pages, icons and built dist/ (the deadbolt_wasm core and the bundled glue).
+  build-extension:
+    name: Build extension
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Install pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          set -euo pipefail
+          blood --no-color run tools.main -- stamp-version "$V" "$CH"
+          mkdir -p extension/dist
+          blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm
+          cd extension
+          if jq -e '.scripts["build:js"]' package.json > /dev/null 2>&1; then bun run build:js; fi
+      - id: pack
+        name: Package
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          zip="$dist/deadbolt-extension-$V.zip"
+          (cd extension && zip -X -r -q "$zip" . \
+            -x 'src/*' 'node_modules/*' '*.ts' 'tsconfig*.json' 'package.json' 'bun.lock' 'bun.lockb' 'README.md' '*.test.*' '.*')
+          check=$(mktemp -d)
+          unzip -q "$zip" -d "$check"
+          jq -e --arg n "$V" '.manifest_version == 3 and (.version_name // .version) == $n' "$check/manifest.json" > /dev/null ||
+            { echo "::error::The extension manifest is not stamped $V."; exit 1; }
+          [ -s "$check/dist/deadbolt.wasm" ] || { echo "::error::The extension has no dist/deadbolt.wasm."; exit 1; }
+          echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
+          unzip -l "$zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-extension
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- Sign: release environment; only .github/release/ is checked out -----
+
+  sign-macos:
+    name: Sign macOS
+    needs: [plan, build-macos]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - &checkout-release
+        name: Check out the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-macos
+          path: ${{ runner.temp }}/in
+      - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "build-macos=${{ needs.build-macos.outputs.digest }}"
+      - name: Require the Apple notary identifiers
+        env:
+          KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          [ -n "$KEY_ID" ] && [ -n "$ISSUER" ] || { echo "::error::Set APPLE_NOTARY_KEY_ID and APPLE_NOTARY_ISSUER_ID on the release environment."; exit 1; }
+      - &aws-credentials
+        id: aws
+        name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::604439173067:role/github/deadbolt-release
+          role-session-name: deadbolt-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          output-env-credentials: false
+          output-credentials: true
+      - name: Import the certificate and notary key
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          bash .github/release/with-secrets.sh \
+            APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE \
+            APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY \
+            -- bash .github/release/macos-credentials.sh "$RUNNER_TEMP/credentials"
+      - name: Sign, notarize, and staple
+        env:
+          DEADBOLT_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          DEADBOLT_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash .github/release/sign-macos.sh "$RUNNER_TEMP/in/build-macos" "$RUNNER_TEMP/out"
+      - name: Remove the credentials
+        if: always()
+        run: bash .github/release/macos-credentials.sh --cleanup "$RUNNER_TEMP/credentials"
+      - id: pack
+        run: |
+          . .github/release/lib.sh
+          echo "digest=$(write_sums "$RUNNER_TEMP/out")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sign-macos
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- Verify: what a user's Mac checks, on the signed files; no secrets ---
+
+  verify-macos:
+    name: Verify macOS
+    needs: [plan, sign-macos]
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      CH: ${{ needs.plan.outputs.release-channel }}
+    steps:
+      - *checkout-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sign-macos
+          path: ${{ runner.temp }}/in
+      - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "sign-macos=${{ needs.sign-macos.outputs.digest }}"
+      - name: Gatekeeper, staples, identities, and a launch
+        run: |
+          . .github/release/lib.sh
+          v=$DEADBOLT_VERSION
+          dir="$RUNNER_TEMP/in/sign-macos"
+          check=$(mktemp -d)
+          trap 'hdiutil detach -quiet "$check/dmg" 2>/dev/null || true; rm -rf "$check"' EXIT
+          want="deadbolt $v"
+          [ -z "$CH" ] || want="$want ($CH)"
+          xcrun stapler validate "$dir/Deadbolt-$v-macos-universal.dmg"
+          spctl -a -t open --context context:primary-signature -v "$dir/Deadbolt-$v-macos-universal.dmg" 2>&1 | tee "$check/dmg.txt"
+          grep -q 'source=Notarized Developer ID' "$check/dmg.txt" || die "The DMG fails Gatekeeper."
+          /usr/bin/ditto -x -k "$dir/Deadbolt-$v-macos-universal.zip" "$check/zip"
+          app="$check/zip/Deadbolt.app"
+          codesign --verify --deep --strict --verbose=2 -R="=$(developer_id_requirement "$DEADBOLT_APP_ID") and notarized" "$app"
+          check_developer_id "$DEADBOLT_CLI_ID" "$app/Contents/Helpers/deadbolt"
+          check_developer_id "$DEADBOLT_ENCLAVE_ID" "$app/Contents/Helpers/deadbolt-enclave"
+          xcrun stapler validate "$app"
+          spctl -a -vv --type execute "$app" 2>&1 | tee "$check/app.txt"
+          grep -q 'source=Notarized Developer ID' "$check/app.txt" || die "Deadbolt.app fails Gatekeeper."
+          [ "$("$app/Contents/Helpers/deadbolt" version)" = "$want" ] || die "The app's deadbolt is not $want."
+          mkdir -p "$check/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$check/dmg" "$dir/Deadbolt-$v-macos-universal.dmg"
+          [ "$(readlink "$check/dmg/Applications")" = /Applications ] || die "The DMG has no Applications link."
+          diff -qr "$check/dmg/Deadbolt.app" "$app"
+          for arch in arm64 x64; do
+            mkdir -p "$check/cli-$arch"
+            tar -xzf "$dir/deadbolt-$v-darwin-$arch.tar.gz" -C "$check/cli-$arch"
+            check_developer_id "$DEADBOLT_CLI_ID" "$check/cli-$arch/deadbolt"
+            check_developer_id "$DEADBOLT_ENCLAVE_ID" "$check/cli-$arch/deadbolt-enclave"
+            cmp "$check/cli-$arch/deadbolt" "$dir/deadbolt-$v-darwin-$arch"
+          done
+          [ "$("$check/cli-arm64/deadbolt" version)" = "$want" ] || die "The arm64 CLI is not $want."
+          "$check/cli-arm64/deadbolt" selftest
+
+  # The npm packages, packed from the verified release files (no secrets).
+  build-npm:
+    name: Build npm packages
+    needs: [plan, build-linux-x64, build-linux-arm64, build-windows, build-extension, sign-macos, verify-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      DEADBOLT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - *checkout-release
+      - &setup-node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.11.0"
+      - &download-all
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{build-linux-*,build-windows-x64,build-extension,sign-macos}"
+          path: ${{ runner.temp }}/in
+      - &verify-all
+        name: Verify artifacts
+        run: |
+          bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" \
+            "build-linux-x64=${{ needs.build-linux-x64.outputs.digest }}" \
+            "build-linux-arm64=${{ needs.build-linux-arm64.outputs.digest }}" \
+            "build-windows-x64=${{ needs.build-windows.outputs.digest }}" \
+            "build-extension=${{ needs.build-extension.outputs.digest }}" \
+            "sign-macos=${{ needs.sign-macos.outputs.digest }}"
+      - &assemble
+        name: Gather the release files
+        run: bash .github/release/assemble.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/dist"
+      - id: pack
+        name: Pack and check
+        run: |
+          set -euo pipefail
+          . .github/release/lib.sh
+          v=$DEADBOLT_VERSION
+          bash .github/release/package-npm.sh "$v" "$RUNNER_TEMP/dist" "$RUNNER_TEMP/npm"
+          want="deadbolt $v"
+          [ -z "$DEADBOLT_RELEASE_CHANNEL" ] || want="$want ($DEADBOLT_RELEASE_CHANNEL)"
+          prefix=$(mktemp -d)
+          npm install --global --prefix "$prefix" --no-fund --no-audit --ignore-scripts \
+            "$RUNNER_TEMP/npm/deadbolt-cli-linux-x64-$v.tgz" "$RUNNER_TEMP/npm/deadbolt-cli-$v.tgz"
+          [ "$("$prefix/bin/deadbolt" version)" = "$want" ] || die "The npm install does not run $want."
+          echo "digest=$(write_sums "$RUNNER_TEMP/npm")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-npm
+          path: ${{ runner.temp }}/npm
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- Publish: release environment; only .github/release/ is checked out --
+
+  publish:
+    needs: [plan, build-linux-x64, build-linux-arm64, build-windows, build-extension, sign-macos, verify-macos, build-npm]
+    if: needs.plan.outputs.channel != 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      DEADBOLT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    steps:
+      - *checkout-release
+      - *download-all
+      - *verify-all
+      - *assemble
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/*.tar.gz
+            ${{ runner.temp }}/dist/*.zip
+            ${{ runner.temp }}/dist/*.dmg
+            ${{ runner.temp }}/dist/*.exe
+      - name: Publish
+        env:
+          NOTES_URL: ${{ needs.plan.outputs.notes-url }}
+        run: |
+          for artifact in cli desktop extension; do
+            bash .github/release/release-service.sh publish "$artifact" "$RUNNER_TEMP/dist" "$NOTES_URL"
+          done
+          for manifest in "$RUNNER_TEMP"/dist/manifest-*.json; do
+            { echo "### $(basename "$manifest")"; echo '```json'; cat "$manifest"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  publish-npm:
+    name: Publish to npm
+    needs: [plan, build-npm, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      DEADBOLT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    steps:
+      - *checkout-release
+      - *setup-node
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-npm
+          path: ${{ runner.temp }}/in
+      - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "build-npm=${{ needs.build-npm.outputs.digest }}"
+      - run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm"
+      - name: Record the npm distribution
+        run: bash .github/release/release-service.sh distribution cli npm "$DEADBOLT_VERSION"
+
+  github:
+    name: GitHub release
+    needs: [plan, build-linux-x64, build-linux-arm64, build-windows, build-extension, sign-macos, publish]
+    if: needs.plan.outputs.release-channel == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      DEADBOLT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - *checkout-release
+      - *download-all
+      - name: Verify artifacts
+        run: |
+          bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" \
+            "build-linux-x64=${{ needs.build-linux-x64.outputs.digest }}" \
+            "build-linux-arm64=${{ needs.build-linux-arm64.outputs.digest }}" \
+            "build-windows-x64=${{ needs.build-windows.outputs.digest }}" \
+            "build-extension=${{ needs.build-extension.outputs.digest }}" \
+            "sign-macos=${{ needs.sign-macos.outputs.digest }}"
+      - *assemble
+      - name: Create the release
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/dist/*
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --latest \
+              --title "Deadbolt $DEADBOLT_VERSION" --generate-notes "$RUNNER_TEMP"/dist/*
+          fi
+
+  homebrew:
+    name: Homebrew
+    needs: [plan, publish]
+    if: needs.plan.outputs.release-channel == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEADBOLT_VERSION: ${{ needs.plan.outputs.version }}
+      DEADBOLT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
+    steps:
+      - *checkout-release
+      - name: Fetch the published manifests
+        run: |
+          curl -fsS --retry 3 "$RELEASE/deadbolt/cli/stable.json" -o "$RUNNER_TEMP/cli.json"
+          curl -fsS --retry 3 "$RELEASE/deadbolt/desktop/stable.json" -o "$RUNNER_TEMP/desktop.json"
+      - *aws-credentials
+      - name: Push to anomalyco/homebrew-tap
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          bash .github/release/with-secrets.sh \
+            HOMEBREW_TAP_KEY=shared/HOMEBREW_TAP_DEPLOY_KEY \
+            -- bash .github/release/push-homebrew.sh "$RUNNER_TEMP/cli.json" "$RUNNER_TEMP/desktop.json"
+      - name: Record the brew distributions
+        run: |
+          bash .github/release/release-service.sh distribution cli brew "$DEADBOLT_VERSION"
+          bash .github/release/release-service.sh distribution desktop brew "$DEADBOLT_VERSION"
