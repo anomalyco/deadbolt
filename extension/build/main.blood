@@ -21,7 +21,7 @@ pub fn manifest() -> str {
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "permissions": ["storage", "activeTab", "scripting", "tabs"],
+  "permissions": ["storage", "activeTab", "scripting", "tabs", "alarms", "idle"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "blood-mv3-sw.js" },
   "content_scripts": [

@@ -26,3 +26,24 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove(KEY(tabId)).catch(() => {}); });
+
+// Auto-lock: an extension page that writes session keys `bw.lock_at` (epoch ms) and `bw.lock_keys`
+// (comma-separated session keys) gets those keys removed at that time, or as soon as the OS
+// screen locks, even while no extension page is open.
+const LOCK_ALARM = "bw.lock";
+const lockNow = () => chrome.storage.session.get("bw.lock_keys")
+  .then((got) => {
+    const keys = String(got["bw.lock_keys"] || "").split(",").filter(Boolean);
+    return chrome.storage.session.remove([...keys, "bw.lock_at", "bw.lock_keys"]);
+  })
+  .then(() => chrome.alarms.clear(LOCK_ALARM))
+  .catch(() => {});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "session" || !changes["bw.lock_at"]) return;
+  const when = changes["bw.lock_at"].newValue;
+  if (typeof when === "number") chrome.alarms.create(LOCK_ALARM, { when: Math.max(when, Date.now() + 1000) });
+  else chrome.alarms.clear(LOCK_ALARM).catch(() => {});
+});
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === LOCK_ALARM) lockNow(); });
+if (chrome.idle) chrome.idle.onStateChanged.addListener((state) => { if (state === "locked") lockNow(); });

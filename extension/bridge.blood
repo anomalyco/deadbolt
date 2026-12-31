@@ -8,6 +8,8 @@ pub const KEY_VAULT_NAME: str = "vault_name"
 pub const KEY_SECRET: str = "secret_key"
 pub const KEY_UNLOCK: str = "unlock_key"
 pub const KEY_SEEN: str = "seen"
+pub const KEY_LOCK_AT: str = "bw.lock_at"
+pub const KEY_LOCK_KEYS: str = "bw.lock_keys"
 
 pub fn capture_key(tab_id: i64) -> str { "bw.capture.${tab_id}" }
 

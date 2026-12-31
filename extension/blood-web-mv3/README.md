@@ -15,6 +15,8 @@ matching, when to fill) is made in Blood. These files are meant to move into
   filled password field are forwarded to the service worker as a capture.
 - `blood-mv3-sw.js`: service worker. Keeps the latest capture per tab in
   `chrome.storage.session` (origin taken from the sender, never from the page) and badges the tab.
+  Auto-lock: session keys named in `bw.lock_keys` are removed at `bw.lock_at` (epoch ms, via
+  `chrome.alarms`) or when the OS screen locks (`chrome.idle`).
 
 Upstream gap: blood-web has no named generic capability, so the popup bridge rides the audio
 capability slot (`Cmds.audio` / `Subs.audio_msg`, `window.__bw_caps.audio`). The fix upstream is a

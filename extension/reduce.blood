@@ -46,6 +46,10 @@ priv fn save_session(s: State, mut c: web.Cmds<Msg>) {
     let j = Jo.new()
     j.s(KEY_UNLOCK, s.key)
     j.i(KEY_SEEN, s.now_ms)
+    // The service worker removes these keys at `bw.lock_at` (or when the OS locks), so the
+    // unlock key never outlives the timeout while the popup is closed.
+    j.i(KEY_LOCK_AT, s.now_ms + LOCK_AFTER_MS)
+    j.s(KEY_LOCK_KEYS, "${KEY_UNLOCK},${KEY_SEEN}")
     ask_set(mut c, "session", j.done(), "save.session")
 }
 
