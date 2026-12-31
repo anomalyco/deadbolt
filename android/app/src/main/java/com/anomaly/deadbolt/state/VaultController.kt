@@ -34,6 +34,8 @@ class VaultController(internal val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val biometrics = BiometricKeyStore(app)
     val dataDir: String = java.io.File(app.filesDir, "deadbolt2").absolutePath
+    /** The old (Rust) Deadbolt app's store: same app id, so the same files dir. Only ever read. */
+    val legacyDir: String = java.io.File(app.filesDir, "deadbolt").absolutePath
 
     private val _state = MutableStateFlow(VaultUiState())
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
@@ -67,10 +69,12 @@ class VaultController(internal val app: Application) {
         val initialized = withContext(Dispatchers.IO) { runCatching { MobileSession.isInitialized(dataDir) }.getOrDefault(false) }
         val enrolled = initialized && withContext(Dispatchers.IO) { biometrics.isEnrolled() }
         val availability = withContext(Dispatchers.IO) { biometrics.availability() }
+        val legacy = withContext(Dispatchers.IO) { runCatching { MobileSession.legacyDetect(legacyDir) }.getOrDefault(false) }
         _state.update {
             it.copy(
                 phase = if (initialized) Phase.Locked else Phase.Onboarding,
                 initialized = initialized,
+                legacyStore = legacy,
                 biometricEnrolled = enrolled,
                 biometricAvailability = availability,
             )
@@ -106,6 +110,40 @@ class VaultController(internal val app: Application) {
         itemsOps.refreshNow()
         _state.update { it.copy(message = "Joined " + joined.name) }
         syncOps.syncNow()
+    }
+
+    /**
+     * First run with the old app's store here: its passphrase sets this device up and brings
+     * every old vault over. Other devices that brought the same vault over merge later.
+     */
+    fun setupFromLegacy(deviceName: String, passphrase: String) = launchAction {
+        val (s, imported) = try {
+            withContext(Dispatchers.IO) { MobileSession.legacySetup(dataDir, legacyDir, passphrase, deviceName) }
+        } catch (e: MobileException.WrongPassphrase) {
+            _state.update { it.copy(error = OnboardingSteps.LEGACY_WRONG) }
+            return@launchAction
+        }
+        syncOps.legacyPending = syncOps.legacyPending + imported.vaults.map { it.id }
+        session = s
+        finishUnlock(s)
+        _state.update { it.copy(message = OnboardingSteps.legacySummary(imported.vaults.map { v -> v.name }, imported.skipped.size)) }
+    }
+
+    /** Settings: brings the old app's vaults into this device, skipping ones brought over before. */
+    fun importLegacy(passphrase: String, onDone: () -> Unit) = launchAction {
+        val s = session ?: return@launchAction
+        val imported = try {
+            withContext(Dispatchers.IO) { s.legacyImport(legacyDir, passphrase) }
+        } catch (e: MobileException.WrongPassphrase) {
+            _state.update { it.copy(error = OnboardingSteps.LEGACY_WRONG) }
+            return@launchAction
+        }
+        syncOps.legacyPending = syncOps.legacyPending + imported.vaults.map { it.id }
+        refreshVaultsNow(s, select = imported.vaults.firstOrNull()?.id)
+        itemsOps.refreshNow()
+        _state.update { it.copy(message = OnboardingSteps.legacySummary(imported.vaults.map { v -> v.name }, imported.skipped.size)) }
+        syncOps.startLegacyMerge()
+        onDone()
     }
 
     /** Creates another vault while unlocked. */
@@ -153,6 +191,7 @@ class VaultController(internal val app: Application) {
         }
         itemsOps.refreshNow()
         syncOps.syncInBackground()
+        syncOps.startLegacyMerge()
         pendingOtpRawUri?.let { raw ->
             pendingOtpRawUri = null
             itemsOps.handleIncomingOtpUri(raw)

@@ -45,6 +45,15 @@ data class MobileVaultInfo(
     val members: Int = 1,
 )
 
+/** What the old Deadbolt app's store brought over. */
+data class MobileLegacyImport(
+    val vaults: List<MobileVaultInfo>,
+    /** Old vaults this device had been removed from, brought over from what it last had. */
+    val removed: List<String>,
+    /** Old vaults brought over before (skipped). */
+    val skipped: List<String>,
+)
+
 data class MobileVaultCreated(val vault: MobileVaultInfo, val recoveryKit: String)
 
 /** A running pairing: its code shows up in [MobileSession.pairingCode] once the relay has it. */

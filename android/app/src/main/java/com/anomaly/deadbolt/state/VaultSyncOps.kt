@@ -1,5 +1,6 @@
 package com.anomaly.deadbolt.state
 
+import android.content.Context
 import com.anomaly.deadbolt.core.MobileException
 import com.anomaly.deadbolt.core.MobilePairing
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,46 @@ internal class VaultSyncOps(private val c: VaultController) {
     private var listenJob: Job? = null
     private var listening: MobilePairing? = null
     private var foreground = true
+    private var legacyJob: Job? = null
+    private val legacyPrefs by lazy { c.app.getSharedPreferences("legacy_merge", Context.MODE_PRIVATE) }
+
+    /** Vaults brought over from the old app that haven't met another device's copy yet. */
+    var legacyPending: Set<String>
+        get() = legacyPrefs.getStringSet("pending", null)?.toSet().orEmpty()
+        set(ids) {
+            legacyPrefs.edit().putStringSet("pending", ids).apply()
+        }
+
+    /**
+     * While unlocked and open, looks for other devices that brought over the same old vaults
+     * ([legacyPending]) and merges with them. A merged vault takes the other device's id and
+     * stops being looked for; so does one this device no longer holds.
+     */
+    fun startLegacyMerge() {
+        val s = c.session ?: return
+        if (!foreground || legacyJob?.isActive == true || legacyPending.isEmpty()) return
+        legacyJob = c.scope.launch {
+            while (c.session === s && foreground) {
+                val held = c.current.vaults.map { it.id }.toSet()
+                if (held.isEmpty()) break
+                val ids = legacyPending.intersect(held)
+                if (ids.size != legacyPending.size) legacyPending = ids
+                if (ids.isEmpty()) break
+                var failed = false
+                for (id in ids) {
+                    val result = withContext(Dispatchers.IO) { runCatching { s.legacyListen(id, timeoutMs = LEGACY_WINDOW_MS) } }
+                    if (c.session !== s || !foreground) return@launch
+                    val joined = result.getOrElse { failed = true; null } ?: continue
+                    legacyPending = legacyPending - id
+                    c.refreshVaultsNow(s, select = joined.id.takeIf { c.current.selectedVaultId == id })
+                    c.itemsOps.refreshNow()
+                    c.update { it.copy(message = "Merged ${joined.name} with your other device") }
+                    restartListening()
+                }
+                if (failed) delay(LISTEN_BACKOFF_MS)
+            }
+        }
+    }
 
     /** A quiet round after unlock: no error toast when other devices are offline. */
     fun syncInBackground() = sync(quiet = true)
@@ -152,7 +193,14 @@ internal class VaultSyncOps(private val c: VaultController) {
 
     fun onForeground(active: Boolean) {
         foreground = active
-        if (active) restartListening() else c.scope.launch { stopListening() }
+        if (active) {
+            restartListening()
+            startLegacyMerge()
+        } else {
+            legacyJob?.cancel()
+            legacyJob = null
+            c.scope.launch { stopListening() }
+        }
     }
 
     fun stop() {
@@ -160,6 +208,8 @@ internal class VaultSyncOps(private val c: VaultController) {
         listening?.let { p -> if (s0 != null) c.scope.launch(Dispatchers.IO) { s0.cancelPairing(p) } }
         listenJob?.cancel()
         listenJob = null
+        legacyJob?.cancel()
+        legacyJob = null
         syncJob?.cancel()
         syncJob = null
         val s = c.session
@@ -174,5 +224,8 @@ internal class VaultSyncOps(private val c: VaultController) {
     private companion object {
         const val LISTEN_WINDOW_MS = 60_000L
         const val LISTEN_BACKOFF_MS = 15_000L
+
+        // Short: a window keeps running in the core after a lock, until it ends.
+        const val LEGACY_WINDOW_MS = 20_000L
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
@@ -45,6 +46,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anomaly.deadbolt.core.MobileVaultInfo
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
+import com.anomaly.deadbolt.state.OnboardingSteps
 import com.anomaly.deadbolt.state.PairingCode
 import com.anomaly.deadbolt.state.PairingUi
 import com.anomaly.deadbolt.state.VaultController
@@ -69,6 +71,7 @@ fun SettingsScreen(
 ) {
     var importing by remember { mutableStateOf(false) }
     var joining by remember { mutableStateOf(false) }
+    var legacy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<MobileVaultInfo?>(null) }
 
     LazyColumn(
@@ -157,6 +160,16 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { importing = true },
                 )
+                if (state.legacyStore) {
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton(
+                        text = "Bring over old Deadbolt vault…",
+                        icon = Icons.Rounded.History,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { legacy = true },
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 AutofillRow(state, activity)
             }
@@ -200,6 +213,9 @@ fun SettingsScreen(
         controller.joinVault(code, name)
         joining = false
     }, onDismiss = { joining = false })
+    if (legacy) LegacyImportDialog(busy = state.busy, onImport = { passphrase ->
+        controller.importLegacy(passphrase) { legacy = false }
+    }, onDismiss = { legacy = false })
     if (importing) ImportScreen(state = state, controller = controller, onDismiss = { importing = false })
 }
 
@@ -316,6 +332,36 @@ private fun PairingDialog(pairing: PairingUi, onCancel: () -> Unit) {
         },
         confirmButton = {},
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel", color = TextMuted) } },
+    )
+}
+
+/** The old Deadbolt app's passphrase, to bring its vaults over to this device. */
+@Composable
+private fun LegacyImportDialog(busy: Boolean, onImport: (String) -> Unit, onDismiss: () -> Unit) {
+    var passphrase by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = { Text("Bring over old vault", color = TextPrimary) },
+        text = {
+            Column {
+                Text(OnboardingSteps.LEGACY_PROMPT, color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                DeadboltTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = "Old passphrase",
+                    isPassword = true,
+                    enabled = !busy,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onImport(passphrase) }, enabled = passphrase.isNotEmpty() && !busy) {
+                Text("Import", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel", color = TextMuted) } },
     )
 }
 

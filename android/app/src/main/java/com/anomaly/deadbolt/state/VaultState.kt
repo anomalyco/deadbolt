@@ -13,6 +13,8 @@ data class VaultUiState(
     val error: String? = null,
     val message: String? = null,
     val initialized: Boolean = false,
+    /** The old Deadbolt app's store is here (the app kept its id, so its files dir). */
+    val legacyStore: Boolean = false,
     val vaults: List<MobileVaultInfo> = emptyList(),
     val selectedVaultId: String? = null,
     val items: List<MobileItemSummary> = emptyList(),

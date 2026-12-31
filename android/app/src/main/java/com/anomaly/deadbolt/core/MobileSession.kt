@@ -227,6 +227,25 @@ class MobileSession private constructor(
         }
     }
 
+    // ------------------------------------------------------- the old Deadbolt app
+
+    /** Brings the old app's vaults (its store in [legacyDir]) into this device, skipping ones brought over before. */
+    @Synchronized
+    fun legacyImport(legacyDir: String, passphrase: String): MobileLegacyImport =
+        legacyResult(call("legacy_import", "legacy_dir" to legacyDir, "legacy_shared_dir" to "", "passphrase" to passphrase) as JSONObject)
+
+    /**
+     * Looks for other devices that brought over the same old vault as [vaultId] and merges
+     * with them. Blocks up to [timeoutMs]; run it off the main thread. Returns the vault when
+     * this device joined the other copy (its id is the other device's from then on), else null.
+     */
+    fun legacyListen(vaultId: String, relay: String = "", timeoutMs: Long = 60_000): MobileVaultInfo? {
+        val res = call("legacy_listen", "vault" to vaultId, "relay" to relay, "timeout_ms" to timeoutMs) as JSONObject
+        if (!res.optBoolean("joined", false)) return null
+        synchronized(this) { items.remove(vaultId) }
+        return ItemMapping.vault(res.getJSONObject("vault"), 0)
+    }
+
     // ------------------------------------------------------------------- state
 
     /** The passphrase this session was opened with, for sealing biometric unlock. Wipe after use. */
@@ -289,6 +308,46 @@ class MobileSession private constructor(
                 ),
             ) as JSONObject
             return MobileSession(res.getString("session"), passphrase)
+        }
+
+        /** True when the old (Rust) Deadbolt app's store is in [legacyDir]. */
+        fun legacyDetect(legacyDir: String): Boolean =
+            Core.mobile("legacy_detect", mapOf("legacy_dir" to legacyDir)) as Boolean
+
+        /**
+         * First run with the old app's store in [legacyDir]: checks its [passphrase]
+         * ([MobileException.WrongPassphrase] leaves the device not set up), sets this device up
+         * under it and brings every old vault over. The old store is only read.
+         */
+        fun legacySetup(
+            dataDir: String,
+            legacyDir: String,
+            passphrase: String,
+            deviceName: String,
+            fastKdf: Boolean = false,
+        ): Pair<MobileSession, MobileLegacyImport> {
+            val res = Core.mobile(
+                "legacy_setup",
+                mapOf(
+                    "private_dir" to privateDir(dataDir),
+                    "shared_dir" to sharedDir(dataDir),
+                    "legacy_dir" to legacyDir,
+                    "legacy_shared_dir" to "",
+                    "passphrase" to passphrase,
+                    "device_name" to deviceName.trim().ifBlank { "Android device" },
+                    "fast_kdf" to fastKdf,
+                ),
+            ) as JSONObject
+            return MobileSession(res.getString("session"), passphrase) to legacyResult(res)
+        }
+
+        private fun legacyResult(res: JSONObject): MobileLegacyImport {
+            fun list(key: String): List<Any> = res.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.get(it) } }.orEmpty()
+            return MobileLegacyImport(
+                vaults = list("vaults").map { ItemMapping.vault(it as JSONObject, 0) },
+                removed = list("removed").map { it.toString() },
+                skipped = list("skipped").map { it.toString() },
+            )
         }
 
         /** Opens this device's keyring, and with it every vault, with [passphrase]. */

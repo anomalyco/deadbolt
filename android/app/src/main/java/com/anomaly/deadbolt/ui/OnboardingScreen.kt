@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Icon
@@ -66,7 +67,7 @@ fun OnboardingScreen(
     state: VaultUiState,
     @Suppress("UNUSED_PARAMETER") activity: FragmentActivity,
 ) {
-    var step by rememberSaveable { mutableStateOf(OnboardingStep.Welcome) }
+    var step by rememberSaveable { mutableStateOf(if (state.legacyStore) OnboardingStep.Legacy else OnboardingStep.Welcome) }
     var passphrase by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -126,6 +127,25 @@ fun OnboardingScreen(
                     notice = null
                     step = OnboardingStep.Join
                 },
+                onLegacy = if (state.legacyStore) {
+                    {
+                        notice = null
+                        step = OnboardingStep.Legacy
+                    }
+                } else {
+                    null
+                },
+            )
+            OnboardingStep.Legacy -> LegacyPane(
+                state = state,
+                passphrase = passphrase,
+                onPassphrase = { passphrase = it },
+                notice = notice,
+                onSubmit = {
+                    notice = null
+                    controller.setupFromLegacy(deviceName = deviceName, passphrase = passphrase)
+                },
+                onStartFresh = back,
             )
             OnboardingStep.Create -> PassphrasePane(
                 controller = controller,
@@ -184,7 +204,7 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun Welcome(onCreate: () -> Unit, onJoin: () -> Unit) {
+private fun Welcome(onCreate: () -> Unit, onJoin: () -> Unit, onLegacy: (() -> Unit)?) {
     DeadboltMark(size = 62.dp)
     Spacer(Modifier.height(16.dp))
     Text("Deadbolt", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
@@ -192,6 +212,44 @@ private fun Welcome(onCreate: () -> Unit, onJoin: () -> Unit) {
     Choice(icon = Icons.Rounded.Add, label = "Create a vault", onClick = onCreate)
     Spacer(Modifier.height(10.dp))
     Choice(icon = Icons.Rounded.Link, label = "Join with a code", onClick = onJoin)
+    if (onLegacy != null) {
+        Spacer(Modifier.height(10.dp))
+        Choice(icon = Icons.Rounded.History, label = "Bring over your old vault", onClick = onLegacy)
+    }
+}
+
+/** The old Deadbolt app's vaults are here: their passphrase brings them over and unlocks this device from now on. */
+@Composable
+private fun LegacyPane(
+    state: VaultUiState,
+    passphrase: String,
+    onPassphrase: (String) -> Unit,
+    notice: String?,
+    onSubmit: () -> Unit,
+    onStartFresh: () -> Unit,
+) {
+    Heading("Bring over your vault", OnboardingSteps.LEGACY_PROMPT)
+    Panel {
+        DeadboltTextField(
+            value = passphrase,
+            onValueChange = onPassphrase,
+            label = "Old passphrase",
+            isPassword = true,
+            enabled = !state.busy,
+        )
+        notice?.let { InfoLine(it) }
+        Spacer(Modifier.height(18.dp))
+        PrimaryButton(
+            text = "Import",
+            enabled = passphrase.isNotEmpty() && !state.busy,
+            loading = state.busy,
+            onClick = onSubmit,
+        )
+    }
+    if (!state.busy) {
+        Spacer(Modifier.height(8.dp))
+        LinkButton("Start fresh", color = TextMuted, onClick = onStartFresh)
+    }
 }
 
 @Composable
