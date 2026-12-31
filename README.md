@@ -40,7 +40,7 @@ blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 blood --no-color run tools.main -- check-all   # what CI runs on this OS
 ```
 
-Native builds need Clang (19+ for `apps/deadbolt-ui`; Xcode CLT 16.3+ on macOS, LLVM + MSVC Build Tools on Windows). Lint warnings fail CI.
+Native builds need Clang (19+ for `apps/deadbolt-ui`; Xcode CLT 16.3+ on macOS, LLVM + MSVC Build Tools on Windows). Lint warnings fail CI. On Linux `apps/deadbolt-ui` renders through `wgpu-native` v29: CI and releases link `libwgpu_native.a` statically through a `BLOOD_CC` wrapper (the `deadbolt-ui-linux` job in `.github/workflows/ci.yml`); a build without it opens no window.
 
 ## CLI
 
