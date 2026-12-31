@@ -8,10 +8,23 @@ pub fn ja_join_bundle(
     vault_dir: str, bundle: [u8], host_pub: [u8; 32], ed_seed: [u8; 32], kem_sk: [u8; 32], noise_sk: [u8; 32], password: [u8],
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
     if password.len() == 0u64 { fail .Usage }
-    if !pp_bundle_host_ok(bundle, host_pub) { fail .Auth }
     let b = po_decode_bundle(bundle)?
     defer po_wipe_bundle(mut b)
+    if !ja_host_admin(b, host_pub) { fail .Auth }
     let sk_hex: str = hx_encode(b.secret_key)
     let _ = po_join_apply_bundle(vault_dir, bundle, ed_seed, kem_sk, noise_sk, password)?
     sk_hex
+}
+
+/// True if `host_pub` is an active Admin (or recovery root) in the bundle's latest manifest.
+priv fn ja_host_admin(b: po_Bundle, host_pub: [u8; 32]) -> bool {
+    if b.chain.len() == 0u64 { return false }
+    let mres = try { bt_decode_manifest(b.chain[b.chain.len() - 1u64].view_of())? }
+    let .Ok(m) = mres else { return false }
+    for i in 0u64..m.members.len() {
+        let r = m.members[i]
+        if r.active && db_crypto.ct_eq(r.ed_pk, host_pub)
+            && (r.role == db_vault.MemberRole.Admin || r.role == db_vault.MemberRole.RecoveryRoot) { return true }
+    }
+    false
 }

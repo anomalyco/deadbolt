@@ -21,10 +21,4 @@ Workspace {
         "macos/enclave",
         "macos/autofill",
     ]
-    grants: [
-        Grant { via: ["p2p_conn", "p2p_dtls"], source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", path: "pkg/p2p_dtls" }, caps: [.Fs] }
-        Grant { via: ["p2p_conn", "p2p_ice"], source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", path: "pkg/p2p_ice" }, caps: [.Fs] }
-        Grant { via: ["p2p_conn", "p2p_sctp"], source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", path: "pkg/p2p_sctp" }, caps: [.Fs] }
-        Grant { via: ["p2p_relay", "p2p_stun"], source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", path: "pkg/p2p_stun" }, caps: [.Fs] }
-    ]
 }

@@ -13,7 +13,6 @@ Package {
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_p2p", caps: [.Fs] }
-        Dep { name: "crypto", source: .Blood, caps: [] }
         Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "880c67b9aea52466862b127a8a0843bce7bd1628", path: "pkg/p2p_conn" }, caps: [.Fs] }
     ]
     ffi: .Some { value: Ffi { symbols: ["dbw_*"] } }

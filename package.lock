@@ -94,6 +94,15 @@ Lock {
       caps: [.Fs]
     }
     LockedDep {
+      name: "p2p_pair"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "880c67b9aea52466862b127a8a0843bce7bd1628"
+      hash: "blake3:21a311785462c39660554ab2167207715e0c6e3ecfb4da7b4571fbbe4159ae0f"
+      path: "pkg/p2p_pair"
+      deps: ["crypto"]
+    }
+    LockedDep {
       name: "p2p_relay"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
