@@ -1,0 +1,208 @@
+/// While a vault brought over from the old app is unlocked, look for other devices that brought
+/// over the same old vault and merge with them in the background (prefix `dui_`). The merge runs
+/// `deadbolt.lgn_run` on its own worker, so the window and the usual jobs stay free.
+namespace deadbolt_ui
+
+priv const DUI_LEGACY_RETRY_NS: u64 = 60_000_000_000u64
+
+/// Armed only while an imported vault is unlocked: the merge needs the passphrase and secret
+/// key, and forgets them on lock. `password` also carries the old passphrase from the import
+/// to the first open.
+priv struct DuiLegacyMerge {
+    dir: str = "",
+    password: str = "",
+    key: str = "",
+    joined: str = "",
+    retry_ns: u64 = 0,
+}
+
+priv struct DuiLegacyWork { dir: str, relay: str, password: str, key: str }
+
+priv struct DuiLegacyReply { dir: str, key: str = "", error: str = "" }
+
+priv struct DuiLegacyState { cancel: bool = false, secret: str = "" }
+
+priv shareable service DuiLegacyBridge {
+    fn reset();
+    fn cancel();
+    fn cancelled() -> bool;
+    fn publish_secret(key: str);
+    fn take_secret() -> str;
+}
+
+priv layer DuiLegacyMemory: DuiLegacyBridge {
+    let state: std.sync.Shared<std.sync.Mutex<DuiLegacyState>> =
+        std.sync.Shared.new_mutex<DuiLegacyState>(DuiLegacyState {})
+
+    fn reset() {
+        std.sync.Shared.with_mutex<DuiLegacyState, ()>(state, |mut st: DuiLegacyState| {
+            st.cancel = false
+            st.secret = ""
+        })
+    }
+    fn cancel() {
+        std.sync.Shared.with_mutex<DuiLegacyState, ()>(state, |mut st: DuiLegacyState| { st.cancel = true })
+    }
+    fn cancelled() -> bool {
+        std.sync.Shared.with_mutex<DuiLegacyState, bool>(state, |mut st: DuiLegacyState| { st.cancel })
+    }
+    fn publish_secret(key: str) {
+        std.sync.Shared.with_mutex<DuiLegacyState, ()>(state, |mut st: DuiLegacyState| { st.secret = key.clone() })
+    }
+    fn take_secret() -> str {
+        std.sync.Shared.with_mutex<DuiLegacyState, str>(state, |mut st: DuiLegacyState| {
+            let key = move st.secret
+            st.secret = ""
+            key
+        })
+    }
+}
+
+/// The merge loop reads only the cancel flag and the forwarded registry/enclave settings;
+/// it never sees the pairing prompt's credentials.
+priv fn dui_legacy_env(name: str) -> Option<str> needs { DuiPairBridge, DuiLegacyBridge } {
+    if name == deadbolt.PP_CANCEL_ENV { return if DuiLegacyBridge.cancelled() { .Some("1") } else { .None } }
+    if name == "DEADBOLT_REGISTRY" || name == "DEADBOLT_ENCLAVE" || name == "DEADBOLT_ENCLAVE_SHA256" || name == "SystemRoot" {
+        return DuiPairBridge.credential(name)
+    }
+    .None
+}
+
+priv layer DuiLegacyEnv: std.sys.Env needs { DuiPairBridge, DuiLegacyBridge } {
+    fn var(name: str) -> Option<str> { dui_legacy_env(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match dui_legacy_env(name) {
+            .Some(v) => .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(v)))
+            .None => .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> Option<str> { let _ = i; .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
+    fn hostname() -> str fails { std.sys.IoError } { "Deadbolt" }
+}
+
+/// `lgn_run` prints `secret_key: <hex>` the moment this device joins the other device's vault.
+priv layer DuiLegacyOutput: std.sys.Stdio needs { DuiLegacyBridge } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { let _ = into.len(); 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        for one in text.split("\n") {
+            if one.starts_with("secret_key: ") {
+                DuiLegacyBridge.publish_secret(deadbolt.hx_trim_line(dui_slice_str(one, 12, one.len())))
+            }
+        }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = bytes.len() }
+    fn eprintln(s: str) { let _ = s.len() }
+    fn is_tty(fd: i32) -> bool { let _ = fd; false }
+}
+
+/// Arms the background merge after an unlock, when the vault came from an old vault.
+priv fn dui_legacy_arm(mut s: AppState, dir: str, password: str, key: str) needs { std.sys.Fs } {
+    if s.is_demo || s.locked || password.len() == 0 || key.len() != 64 || !deadbolt.lgm_is_legacy_vault(dir) { return }
+    s.merge.dir = dui_trim_slash(dir)
+    s.merge.password = password.clone()
+    s.merge.key = key.clone()
+    s.merge.joined = ""
+    s.merge.retry_ns = 0
+}
+
+priv fn dui_legacy_disarm(mut s: AppState) {
+    s.merge.dir = ""
+    s.merge.password = ""
+    s.merge.key = ""
+    s.merge.joined = ""
+}
+
+/// This device joined the other device's copy: the folder now holds that vault, so keep its
+/// secret key and reopen it once no other job holds the session.
+priv fn dui_legacy_joined(mut s: AppState, key: str) needs { std.sys.Fs } {
+    if key.len() != 64 || key == s.merge.key || s.merge.dir.len() == 0 { return }
+    if dui_remember_sk(s.merge.dir, key) { s.sk_saved = true }
+    s.merge.key = key.clone()
+    s.merge.joined = key.clone()
+}
+
+priv fn dui_legacy_reopen(mut s: AppState) -> bool needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    // A recovery sheet still showing waits: it is the only copy of that vault's key.
+    if s.merge.joined.len() == 0 || s.live != .None || s.locked || s.modal == .Recovery { return false }
+    s.merge.joined = ""
+    let dir = s.merge.dir.clone()
+    let res: Result<deadbolt.LaSession, str> = try { .Ok(deadbolt.la_unlock(dir, s.merge.password, s.merge.key)?) } catch { e => .Err(deadbolt.la_err_text(e)) }
+    if s.modal != .None { dui_clear_modal(mut s) }
+    match move res {
+        .Ok(sess) => {
+            dui_finish_unlock(mut s, dir, .Ok(move sess))
+            if !s.locked {
+                dui_push_activity(mut s, "Devices", "Merged with your other device", true)
+                dui_explain(mut s, "Merged with your other device")
+            }
+        }
+        .Err(msg) => {
+            dui_lock_state(mut s)
+            s.unlock_error = move msg
+        }
+    }
+    true
+}
+
+priv fn dui_legacy_wanted(s: AppState, dir: str) -> bool {
+    !s.is_demo && !s.locked && s.merge.dir.len() > 0 && s.merge.dir == dir && s.merge.password.len() > 0
+}
+
+/// One step of the background merge from the UI loop. `running` is the folder the worker is
+/// merging, "" when idle. A lock, a vault switch or a quit cancels it.
+priv fn dui_legacy_pump(mut s: AppState, mut running: str, input: std.sync.Channel<DuiLegacyWork>,
+    output: std.sync.Channel<DuiLegacyReply>, now: u64) -> bool
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, DuiLegacyBridge } {
+    let changed = false
+    if running.len() > 0 {
+        let want = dui_legacy_wanted(s, running)
+        if !want && !DuiLegacyBridge.cancelled() { DuiLegacyBridge.cancel() }
+        if want { dui_legacy_joined(mut s, DuiLegacyBridge.take_secret()) }
+        if output.try_recv() is .Ok(reply) {
+            running = ""
+            if dui_legacy_wanted(s, reply.dir) {
+                dui_legacy_joined(mut s, reply.key)
+                // A lock and unlock in between only cancelled it: start again right away.
+                s.merge.retry_ns = if reply.error.len() > 0 { now + DUI_LEGACY_RETRY_NS } else { 0 }
+            }
+            changed = true
+        }
+    } else if dui_legacy_wanted(s, s.merge.dir) && now >= s.merge.retry_ns {
+        DuiLegacyBridge.reset()
+        let work = DuiLegacyWork {
+            dir: s.merge.dir.clone(), relay: s.settings.relay_url.clone(),
+            password: s.merge.password.clone(), key: s.merge.key.clone(),
+        }
+        if input.send(move work) is .Ok(_) { running = s.merge.dir.clone() }
+    }
+    if dui_legacy_reopen(mut s) { changed = true }
+    changed
+}
+
+priv fn dui_legacy_worker(input: std.sync.Channel<DuiLegacyWork>, output: std.sync.Channel<DuiLegacyReply>)
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
+        std.sys.TlsRoots, std.sys.Dns, DuiPairBridge, DuiLegacyBridge } {
+    loop {
+        let req = try { input.recv()? } catch { std.sync.ChannelClosed {} => break }
+        let reply = DuiLegacyReply { dir: req.dir.clone() }
+        let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(req.password))
+        let relay: Option<str> = if req.relay.len() > 0 { .Some(req.relay.clone()) } else { .None }
+        let res = try {
+            provide { DuiLegacyEnv, DuiLegacyOutput, std.sys.Poll.Live } {
+                let sk = deadbolt.hx_decode_32(req.key)?
+                deadbolt.lgn_run(req.dir, pw.view_of(), sk, relay, 0u64, true, true)?
+            }
+        }
+        pw.zeroize()
+        match move res {
+            .Ok(joined) => { if joined is .Some(k) { reply.key = k.clone() } }
+            .Err(e) => { reply.error = deadbolt.la_err_text(e) }
+        }
+        let late = DuiLegacyBridge.take_secret()
+        if late.len() == 64 { reply.key = late }
+        if output.send(move reply) is .Err(_) { break }
+    }
+}

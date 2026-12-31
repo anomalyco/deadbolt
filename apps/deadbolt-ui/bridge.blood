@@ -103,6 +103,7 @@ priv fn dui_wipe_session(mut s: AppState) {
 /// Clears unlocked state and wipes key material and inputs.
 priv fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
+    dui_legacy_disarm(mut s)
     dui_reset_sync(mut s)
     s.locked = true
     s.focus_passphrase = true
@@ -342,6 +343,7 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
     }
     dui_finish_unlock(mut s, vault_dir, move res)
     if typed && !s.locked { s.sk_saved = dui_remember_sk(vault_dir, key) }
+    dui_legacy_arm(mut s, vault_dir, password, key)
 }
 
 priv fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)

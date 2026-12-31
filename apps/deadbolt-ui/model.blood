@@ -273,6 +273,7 @@ priv struct AppState {
     sk_saved: bool = false,
     legacy_dir: str = "",
     legacy_queue: Vec<DuiLegacyVault> = [],
+    merge: DuiLegacyMerge = DuiLegacyMerge {},
     unlock_error: str,
     section: Section,
     search_field: ui.TextField,

@@ -555,7 +555,7 @@ priv fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
 priv fn dui_run(
     args: Vec<str>,
 ) -> u8 needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc,
-    std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, DuiPairBridge } {
+    std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, DuiPairBridge, DuiLegacyBridge } {
     let (vault_dir, demo) = match dui_parse_args(args) {
         .Ok(parsed) => parsed,
         .Err(msg) => {
@@ -580,6 +580,9 @@ priv fn dui_run(
     let watcher: Option<deadbolt.EncLockWatcher> = .None
     let input = std.sync.Channel.new<DuiWork>(1)
     let output = std.sync.Channel.new<DuiReply>(1)
+    let legacy_in = std.sync.Channel.new<DuiLegacyWork>(1)
+    let legacy_out = std.sync.Channel.new<DuiLegacyReply>(1)
+    let legacy_running = ""
     // getenv is process-global. Forward only the registry path and enclave
     // override/pin verbatim; the pairing prompt supplies credentials for one call.
     DuiPairBridge.configure(
@@ -592,6 +595,7 @@ priv fn dui_run(
     }
     scope {
         let worker = fork { dui_worker(input, output) }
+        let legacy_worker = fork { dui_legacy_worker(legacy_in, legacy_out) }
         let open = true
         let busy = false
         let discard = false
@@ -639,6 +643,7 @@ priv fn dui_run(
                 w.invalidate()
             }
             let now = std.sys.Clock.now()
+            if dui_legacy_pump(mut app, mut legacy_running, legacy_in, legacy_out, now) { w.invalidate() }
             if dui_idle_lock(mut app, now) { w.invalidate() }
             if dui_tick_sync(mut app, now) { w.invalidate() }
             let wall = std.time.wall_ns()
@@ -676,10 +681,15 @@ priv fn dui_run(
         // A pending network call can take seconds. Retire the window first.
         sh.close()
         input.close()
+        DuiLegacyBridge.cancel()
+        legacy_in.close()
         let _ = std.tasks.Task.join(move worker)
+        let _ = std.tasks.Task.join(move legacy_worker)
     }
     input.release()
+    legacy_in.release()
     output.close_drain(|move reply: DuiReply| { dui_drop_session(move reply.session) })
+    legacy_out.close_drain(|move reply: DuiLegacyReply| { let _ = reply.dir.len() })
     0u8
 }
 
@@ -699,6 +709,7 @@ pub fn main() -> u8 {
         std.sys.ProcSys,
         std.tasks.PoolTasks,
         DuiPairMemory,
+        DuiLegacyMemory,
         ui.WindowHost,
         std.os.Libc,
     } {

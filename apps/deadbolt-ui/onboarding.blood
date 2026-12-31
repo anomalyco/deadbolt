@@ -244,11 +244,15 @@ priv fn dui_open_created(mut s: AppState) needs { crypto.Crypto, std.sys.Env, st
     let key = s.form.secret_key.clone()
     let queue = move s.legacy_queue
     s.legacy_queue = []
+    let legacy = s.form.legacy
+    let old_pw = move s.merge.password
+    s.merge.password = ""
     dui_switch_new(mut s, name, dir)
     if dui_remember_sk(dir, key) { s.sk_saved = true }
     if created is .Some(sess) {
         dui_finish_unlock(mut s, dir, .Ok(move sess))
         if !s.locked { dui_explain(mut s, if recovered { "Vault recovered" } else if queue.len() > 0 || s.form.legacy { "Vault brought over" } else { "Vault created" }) }
+        if legacy { dui_legacy_arm(mut s, dir, old_pw, key) }
     } else { s.unlock_error = move error }
     dui_next_legacy(mut s, move queue)
 }

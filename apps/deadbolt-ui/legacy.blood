@@ -79,6 +79,7 @@ priv fn dui_exec_legacy(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std
     s.form.name.set(first.name)
     s.form.path.set(first.dir)
     s.legacy_queue = move made
+    s.merge.password = pw.clone()
     dui_show_recovery(mut s, move first.words, move first.key)
     if failed.len() > 0 { s.modal_error = failed }
 }

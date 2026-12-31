@@ -1,0 +1,113 @@
+/// A vault brought over from the old app arms the background merge on open and on every unlock
+/// with the passphrase; the UI loop hands it to the merge worker, keeps a joined vault's new key
+/// and forgets everything on lock. Uses the alpha fixture copied into MemFs.
+namespace deadbolt_ui
+
+/// The fixture's files as (relative path, bytes), read from the repo.
+priv fn duit_legacy_files() -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "pkg/db_legacy/fixtures/alpha"
+    if !(std.sys.Fs.exists("$root/device") ?? false) { root = "../../pkg/db_legacy/fixtures/alpha" }
+    let out: Vec<(str, Vec<u8>)> = []
+    let pending: Vec<str> = [""]
+    while pending.len() > 0 {
+        let rel = pending.pop() ?? ""
+        for e in std.sys.Fs.list(if rel.is_empty() { root } else { "$root/$rel" })? {
+            let child = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+            if e.kind is .Dir { pending.push(child) }
+            else if e.kind is .File { out.push((child.clone(), std.sys.Fs.read("$root/$child")?)) }
+        }
+    }
+    out
+}
+
+priv fn duit_legacy_copy(files: [(str, Vec<u8>)], root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        let parts = f.0.split("/")
+        let dir = root.clone()
+        for i in 0..parts.len() {
+            if !(std.sys.Fs.exists(dir) ?? false) { std.sys.Fs.create_dir_mode(dir, 448u32)? }
+            if i + 1 < parts.len() { dir = "$dir/${parts[i]}" }
+        }
+        std.sys.Fs.write("$root/${f.0}", f.1)?
+    }
+}
+
+test "duit_brought_over_vault_arms_the_background_merge" {
+    let files = provide { std.sys.Host } { duit_legacy_files()? }
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Stdio.Capture,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+            DuiLegacyMemory,
+        } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Env.TestControl.set("HOME", "/home")
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
+            std.sys.Env.TestControl.set(deadbolt.LGO_HOME_ENV, "/old")
+            duit_legacy_copy(files.view_of(), "/old")?
+
+            let st = dui_startup_state(.None, false)
+            assert st.legacy_dir == "/old"
+            let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
+            w.prefer(.Instant)
+            duit_dispatch(mut w, mut st, .OpenModal { modal: .Legacy })
+            duit_dispatch(mut w, mut st, .FormChanged { field: .Password, change: duit_commit_change("fixture-alpha-pass") })
+            duit_dispatch(mut w, mut st, .ImportLegacy)
+            assert st.modal == .Recovery && st.legacy_queue.len() == 1
+            let key = st.form.secret_key.clone()
+            let dir = st.form.path.value.clone()
+            // Not armed until the vault opens.
+            assert st.merge.dir == "" && st.merge.password == "fixture-alpha-pass"
+            duit_dispatch(mut w, mut st, .SavedRecovery)
+            duit_dispatch(mut w, mut st, .OpenVault)
+            assert !st.locked && st.items.len() > 0 && st.vault_dir_opt is .Some(dir)
+            assert st.merge.dir == dir && st.merge.password == "fixture-alpha-pass" && st.merge.key == key
+            // The next vault's sheet is up; the merge for the open one runs regardless.
+            assert st.modal == .Recovery
+
+            let input = std.sync.Channel.new<DuiLegacyWork>(1)
+            let output = std.sync.Channel.new<DuiLegacyReply>(1)
+            let running = ""
+            let _ = dui_legacy_pump(mut st, mut running, input, output, 0u64)
+            assert running == dir
+            assert match input.try_recv() {
+                .Ok(work) => work.dir == dir && work.key == key && work.password == "fixture-alpha-pass"
+                .Err(_) => false
+            }
+            // The worker reports a join: the new key is kept now, the reopen waits for the sheet.
+            let other = "ab".repeat(32)
+            DuiLegacyBridge.publish_secret(other)
+            assert !dui_legacy_pump(mut st, mut running, input, output, 0u64)
+            assert st.merge.joined == other && st.merge.key == other && dui_saved_sk(dir) == other
+            assert st.modal == .Recovery && !st.locked
+
+            // Lock cancels the worker and forgets the merge secrets.
+            duit_dispatch(mut w, mut st, .Lock)
+            assert st.locked && st.merge.dir == "" && st.merge.password == "" && st.merge.joined == ""
+            let _ = dui_legacy_pump(mut st, mut running, input, output, 0u64)
+            assert DuiLegacyBridge.cancelled() && running == dir
+            let _ = output.send(DuiLegacyReply { dir: dir.clone() })
+            assert dui_legacy_pump(mut st, mut running, input, output, 0u64) && running == ""
+            input.close()
+            input.release()
+            output.close_drain(|move reply: DuiLegacyReply| { let _ = reply.dir.len() })
+
+            // Any later unlock with the passphrase arms it again; a non-imported vault never does.
+            let next = dui_load_state_from_vault(dir)
+            dui_exec_unlock(mut next, dir, "fixture-alpha-pass", key)
+            assert !next.locked && next.merge.dir == dir && next.merge.key == key
+            dui_wipe_session(mut next)
+            let plain = "/home/plain"
+            let init = deadbolt.la_create_vault("plain", plain, "pw")?
+            let fresh = dui_load_state_from_vault(plain)
+            dui_exec_unlock(mut fresh, plain, "pw", init.secret_key_hex)
+            assert !fresh.locked && fresh.merge.dir == ""
+            dui_wipe_session(mut fresh)
+            dui_wipe_session(mut st)
+        }
+    }
+}
