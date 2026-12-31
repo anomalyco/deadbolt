@@ -132,20 +132,44 @@ pub fn registrable_domain(host: str) -> Option<str> {
     .Some(last_two)
 }
 
-/// 100 for the same host, 80 for the same registrable domain, 0 otherwise. An https item never
-/// matches an http page (except localhost).
+/// The explicit non-default port of `o` (empty for the scheme default).
+priv fn origin_port(o: Origin) -> str {
+    let skip = (if o.https { 8u64 } else { 7u64 }) + o.host.len()
+    if o.text.len() <= skip { return "" }
+    o.text[skip + 1u64..o.text.len()].clone()
+}
+
+priv fn strip_www(host: str) -> str {
+    if host.starts_with("www.") { return host[4u64..host.len()].clone() }
+    host.clone()
+}
+
+/// True when `child` is a subdomain of `parent` and `parent` is itself registrable (never a
+/// bare public suffix such as `co.uk` or `github.io`).
+priv fn is_subdomain_of(child: str, parent: str) -> bool {
+    let dotted = ".".clone()
+    dotted.push(parent)
+    if !child.ends_with(dotted) { return false }
+    registrable_domain(parent) is .Some(_)
+}
+
+/// 100 for the same host and port, 80 when one host is a subdomain of the other (or they differ
+/// only by `www.`), 0 otherwise. Sibling subdomains never match: without the full Public Suffix
+/// List, `a.co.id` and `b.co.id` (or `a.myshopify.com`, `b.myshopify.com`) may belong to
+/// different owners. An https item never matches an http page (except localhost on the same port).
 pub fn match_score(item_url: str, tab_url: str) -> u32 {
     let .Some(tab) = parse_origin(tab_url) else { return 0u32 }
     let tl = std.text.ascii_lower_str(tab_url.trim())
     if !tl.starts_with("http://") && !tl.starts_with("https://") { return 0u32 }
     let .Some(item) = parse_origin(item_url) else { return 0u32 }
     if item.https && !tab.https && !is_localhost(tab.host) { return 0u32 }
+    if origin_port(item) != origin_port(tab) { return 0u32 }
     if item.host == tab.host { return 100u32 }
     if is_ip_host(item.host) || is_ip_host(tab.host) { return 0u32 }
-    match (registrable_domain(item.host), registrable_domain(tab.host)) {
-        (.Some(a), .Some(b)) => if a == b { 80u32 } else { 0u32 },
-        _ => 0u32,
-    }
+    let ih = strip_www(item.host)
+    let th = strip_www(tab.host)
+    if ih == th && registrable_domain(ih) is .Some(_) { return 80u32 }
+    if is_subdomain_of(th, ih) || is_subdomain_of(ih, th) { 80u32 } else { 0u32 }
 }
 
 /// True when `action` (absolute, or empty for "same page") posts to `origin`.

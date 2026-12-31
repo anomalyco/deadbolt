@@ -20,13 +20,24 @@ test "match_score: same host, same site, downgrade, and suffixes" {
     assert match_score("https://github.com", "https://github.com/login") == 100u32
     assert match_score("https://github.com", "https://gist.github.com/") == 80u32
     assert match_score("https://a.co.uk", "https://b.co.uk") == 0u32
-    assert match_score("https://x.shop.co.uk", "https://y.shop.co.uk") == 80u32
+    assert match_score("https://shop.co.uk", "https://y.shop.co.uk") == 80u32
+    assert match_score("https://www.github.com", "https://github.com") == 80u32
     assert match_score("https://alice.github.io", "https://bob.github.io") == 0u32
     assert match_score("https://bank.com", "http://bank.com") == 0u32
     assert match_score("http://localhost:3000", "http://localhost:3000/x") == 100u32
     assert match_score("https://10.0.0.1", "https://10.0.0.2") == 0u32
     assert match_score("https://github.com", "chrome://extensions") == 0u32
     assert match_score("", "https://github.com") == 0u32
+}
+
+test "match_score: sibling subdomains and other ports never match" {
+    assert match_score("https://mybank.co.id", "https://mybank-login.co.id") == 0u32
+    assert match_score("https://victim.myshopify.com", "https://attacker.myshopify.com") == 0u32
+    assert match_score("https://x.shop.co.uk", "https://y.shop.co.uk") == 0u32
+    assert match_score("https://a.github.io", "https://github.io") == 0u32
+    assert match_score("https://example.com", "https://example.com:8443/") == 0u32
+    assert match_score("https://localhost", "http://localhost:5173/") == 0u32
+    assert match_score("https://10.0.0.1", "https://10.0.0.1:8080") == 0u32
 }
 
 test "action_same_origin accepts same-page and same-origin posts only" {
@@ -159,4 +170,33 @@ test "generator and TOTP go through the core" {
     assert phrase.split("-").len() == 4u64
     let t = core_totp("otpauth://totp/X?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=8&algorithm=SHA1", 59u64).ok() ?? Totp {}
     assert t.code == "94287082"
+}
+
+test "compute_offer updates only an exact-host item" {
+    let p = Pool {}
+    p.feed_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    let cr: Created = match core_create("pw-for-tests", p.hex(CORE_INIT_RAND), true) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let key = cr.unlock_key_hex.clone()
+    let it = ItemInput { title: "Bank", username: "alice", password: "old", url: "https://example.com", tags: [] }
+    let added: Mutated = match core_add(key, cr.state_blob, p.hex(16u64), p.hex(24u64), 1000u64, it) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let listed: Listing = match core_list(key, added.state_blob) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let s = State {}
+    s.key = key.clone()
+    s.blob = added.state_blob.clone()
+    s.items = listed.items.clone()
+    s.capture = DomCapture { origin: "https://evil.example.com", ts: 0i64, fields: [df(0u64, "text", "login", "alice"), df(1u64, "password", "pw", "attacker")] }
+    compute_offer(mut s)
+    assert s.offer.password == "attacker" && s.offer.update_id.is_empty()
+    s.capture.origin = "https://example.com"
+    compute_offer(mut s)
+    assert s.offer.update_id == added.id
 }

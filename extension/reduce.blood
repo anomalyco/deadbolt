@@ -157,7 +157,9 @@ pub fn compute_offer(mut s: State) {
     let o = Offer { origin: origin.clone(), username: cap.username.clone(), password: cap.password.clone() }
     if !s.key.is_empty() {
         for it in s.items {
-            if it.username != cap.username || match_score(it.url, origin) == 0u32 { continue }
+            // Only an exact-host item may be overwritten: a capture from a subdomain could come
+            // from a page that does not own the login.
+            if it.username != cap.username || match_score(it.url, origin) != 100u32 { continue }
             let .Ok(full) = core_get(s.key, s.blob, it.id) else { continue }
             if full.password == cap.password { return }
             o.update_id = it.id.clone()
