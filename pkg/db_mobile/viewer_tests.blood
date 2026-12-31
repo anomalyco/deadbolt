@@ -1,0 +1,17 @@
+namespace db_mobile
+
+priv fn dvt_viewer() -> DbfViewer {
+    let e = DbfViewEntry { item_id: "a", kind: "login", title: "Bank", username: "alice", domains: ["bank.com"], password: "pw" }
+    DbfViewer { vault_id: "v", vault_dir: "/v", k_outbox: [0u8; 32], entries: [e] }
+}
+
+test "viewer_lookup refuses http off localhost and bare suffixes" {
+    let v = dvt_viewer()
+    assert (try { dbf_viewer_hits(v, "https://login.bank.com/x")? }) is .Ok(h) && h.len() == 1u64
+    assert (try { dbf_viewer_hits(v, "bank.com")? }) is .Ok(h2) && h2.len() == 1u64
+    assert (try { dbf_viewer_hits(v, "http://bank.com/login")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "javascript://bank.com")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "com")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "co.uk")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "http://localhost:3000")? }) is .Ok(_)
+}

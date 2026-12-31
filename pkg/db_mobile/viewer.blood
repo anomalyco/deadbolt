@@ -180,8 +180,15 @@ priv fn dbf_drain_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32]) -> (
         if !ent.name.ends_with(".dbo") { continue }
         let path = dbf_path(dir, ent.name)
         let ok = try { dbf_apply_outbox(mut s, vault, k_outbox, aad.view_of(), path)? }
-        if ok is .Ok(_) { drained += 1u32 } else { rejected += 1u32 }
-        dbf_remove(path)
+        match ok {
+            .Ok(_) => { drained += 1u32; dbf_remove(path) },
+            .Err(e) => {
+                rejected += 1u32
+                // Keep a login that failed for a transient reason (I/O, conflict) for the next
+                // repack; only an unreadable entry is dropped.
+                if e.code == .Corrupt || e.code == .InvalidInput { dbf_remove(path) }
+            },
+        }
     }
     (drained, rejected)
 }
@@ -197,8 +204,14 @@ priv fn dbf_apply_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32], aad:
         let set: Vec<DbfFieldInput> = [DbfFieldInput { name: "password", value: login.password.clone() }]
         if login.username.len() > 0u64 { set.push(DbfFieldInput { name: "username", value: login.username.clone() }) }
         let none: Vec<str> = []
-        dbf_update_item(mut s, vault, login.item_id, .None, set.view_of(), none.view_of(), .None, .None)?
-    } else {
+        let upd = try { dbf_update_item(mut s, vault, login.item_id, .None, set.view_of(), none.view_of(), .None, .None)? }
+        match upd {
+            .Ok(_) => return,
+            // The item was deleted meanwhile: save the login as a new item instead of losing it.
+            .Err(e) => if e.code != .NotFound { fail e },
+        }
+    }
+    {
         let fields: Vec<DbfFieldInput> = [
             DbfFieldInput { name: "username", value: login.username.clone() },
             DbfFieldInput { name: "password", value: login.password.clone() },
@@ -371,8 +384,27 @@ pub fn dbf_hit(vault: str, e: DbfViewEntry) -> DbfViewerHit {
 }
 
 /// Hits for `query` (a URL or host); empty query lists everything.
-pub fn dbf_viewer_hits(v: DbfViewer, query: str) -> Vec<DbfViewerHit> {
+priv fn dbf_is_local_host(h: str) -> bool { h == "localhost" || h == "127.0.0.1" || h.starts_with("[") }
+
+/// True for a bare suffix a lookup must never match on (`com`, `co.uk`, `com.br`).
+priv fn dbf_is_public_suffix(h: str) -> bool {
+    let labels = h.split(".")
+    let n = labels.len()
+    if n <= 1u64 { return !dbf_is_local_host(h) }
+    if n > 2u64 { return false }
+    let sld = labels[0u64]
+    (sld == "co" || sld == "com" || sld == "org" || sld == "net" || sld == "ac" || sld == "gov") && labels[1u64].len() == 2u64
+}
+
+/// Items for `query` (a URL or host). Refuses (`InvalidInput`) plain `http://` off localhost,
+/// non-web schemes, and bare public suffixes, so AutoFill never offers a login there.
+pub fn dbf_viewer_hits(v: DbfViewer, query: str) -> Vec<DbfViewerHit> fails { DbfFail } {
+    let q = std.text.ascii_lower_str(query.trim())
     let host = dbf_host(query)
+    if q.contains("://") && !q.starts_with("https://") && !(q.starts_with("http://") && dbf_is_local_host(host)) {
+        fail dbf_bad_input("only https sites can be filled")
+    }
+    if host.len() > 0u64 && dbf_is_public_suffix(host) { fail dbf_bad_input("not a site") }
     let out: Vec<DbfViewerHit> = []
     for e in v.entries {
         if host.len() == 0u64 {

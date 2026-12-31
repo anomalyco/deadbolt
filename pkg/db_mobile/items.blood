@@ -141,6 +141,7 @@ pub fn dbf_list_full(mut s: DbfSession, vault: str) -> Vec<deadbolt.LaItemFull> 
 
 pub fn dbf_find_full(mut s: DbfSession, vault: str, id: str) -> deadbolt.LaItemFull needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
     let all = dbf_list_full(mut s, vault)?
+    defer deadbolt.la_wipe_full(mut all)
     for it in all { if it.overview.id_hex == id { return it.clone() } }
     fail dbf_fail(.NotFound, "no item matches ${id}")
 }

@@ -118,7 +118,7 @@ priv fn dbf_dispatch_viewer(op: str, req: [u8]) -> str needs { crypto.Crypto, st
     }
     let v = dbf_claim_viewer(h)?
     defer { dbf_put_viewer(h, move v) }
-    if op == "viewer_lookup" { return std.json.encode(dbf_viewer_hits(v, r.query)) }
+    if op == "viewer_lookup" { return std.json.encode(dbf_viewer_hits(v, r.query)?) }
     if op == "viewer_item" { return std.json.encode(dbf_hit(v.vault_id, dbf_viewer_entry(v, r.id)?)) }
     if op == "viewer_fill" {
         let e = dbf_viewer_entry(v, r.id)?
