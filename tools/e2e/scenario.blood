@@ -173,8 +173,7 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         let joinc = e2_run(c, ["pair", "join", "--code", code_c.clone()])?
         c.secret = e2_field(joinc, "secret_key")?
         e2_stop(a, hc)
-        let st = e2_run(c, ["devices"])?
-        e2_field(st.replace("active admin ", "id: "), "id")?
+        e2_field(e2_run(c, ["status"])?, "device_id")?
     }
     let _ = e2_run(a, ["revoke", target.clone()])?
     let devs = e2_run(a, ["devices"])?
