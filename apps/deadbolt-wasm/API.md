@@ -19,6 +19,27 @@ net.start()
 d.call("pair", { code: "word word word word", password })
 ```
 
+## From Blood (blood-web extension)
+
+A Blood app that compiles `deadbolt_wasm` in (the blood-web popup / service worker) skips the
+C ABI and calls the same functions directly; the JSON in and out is identical:
+
+```blood
+let h: u64 = deadbolt_wasm.dbw_device_new_impl(0u32)
+let rc: i32 = deadbolt_wasm.dbw_device_call_impl(h, req_bytes, mut out, mut written)
+```
+
+The host still has to add `entropy` (32 bytes from `crypto.getRandomValues`) and `now_ms` to
+every request, and run the network loop that `Net` in `host.js` implements: after every call,
+`net_poll`, perform its `actions` (`ws_open {url}`, `ws_text {text}`, `ws_bin {b64}`,
+`ws_close`), feed WebSocket events back as `net_event {kind: ws_open | ws_text | ws_bin |
+ws_close | tick}`, and send `tick` after `next_ms` (`-1`: idle). Sync and pairing need a
+context that outlives the popup (the MV3 service worker).
+
+The old stateless snapshot ops (`vault_init`, `vault_unlock_list`, `vault_add`, ... with a
+`state_blob`) are a different, non-syncing vault format. They stay only until their callers move
+to the device ops, then they are deleted.
+
 ## Exports
 
 | export | |

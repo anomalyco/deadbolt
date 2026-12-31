@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>deadbolt.wasm e2e</title>
+<script type="module">
+import { loadDeadbolt, Net } from "/host.js"
+const db = await loadDeadbolt(await (await fetch("/deadbolt.wasm")).arrayBuffer())
+const d = db.device()
+let status = {}
+const net = new Net(d, { onChange: (s) => { if (s) status = s } })
+window.dbw = {
+  call: (op, args) => d.call(op, args),
+  status: () => status,
+  start: () => net.start(),
+  pump: () => net.pump(),
+  rtc: typeof RTCPeerConnection,
+}
+window.dbwReady = true
+</script>
