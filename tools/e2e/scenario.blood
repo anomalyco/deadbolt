@@ -1,0 +1,229 @@
+/// The scenario itself. Device A (this machine) creates the vault and is the always-on peer while
+/// it listens; B is the second CLI (remote with `--remote`); W is the browser device; N the blind
+/// node; R a fresh device restored from the recovery words.
+namespace deadbolt_e2e
+
+priv fn e2_get_has(text: str, wants: [str]) -> bool {
+    for w in wants { if !text.contains(w) { return false } }
+    true
+}
+
+priv fn e2_br_add(mut br: std.sys.IoChild, title: str, user: str, pw: str) -> str fails { E2eError } {
+    e2_br(mut br, "{\"cmd\":\"add\",\"title\":${e2_js(title)},\"username\":${e2_js(user)},\"password\":${e2_js(pw)}}")?
+}
+
+priv fn e2_br_edit(mut br: std.sys.IoChild, id: str, key: str, value: str) fails { E2eError } {
+    let _ = e2_br(mut br, "{\"cmd\":\"edit\",\"id\":${e2_js(id)},${e2_js(key)}:${e2_js(value)}}")?
+}
+
+priv fn e2_br_sync(mut br: std.sys.IoChild, relay: str) -> (bool, str) fails { E2eError } {
+    e2_br_try(mut br, "{\"cmd\":\"sync\",\"relay\":${e2_js(relay)}}")?
+}
+
+priv fn e2_br_get(mut br: std.sys.IoChild, id: str) -> str fails { E2eError } {
+    e2_br(mut br, "{\"cmd\":\"get\",\"id\":${e2_js(id)}}")?
+}
+
+priv fn e2_sync(d: Dev) -> str needs { std.sys.Process } fails { E2eError } {
+    e2_run(d, ["sync", "--timeout-ms", "60000"])?
+}
+
+priv fn e2_copy_vault(from: Dev, to: Dev) needs { std.sys.Process } fails { E2eError } {
+    let src = "tar -C ${e2_q(from.dir)} -cf - vault"
+    let dst = "tar -C ${e2_q(to.dir)} -xf -"
+    if from.host == to.host {
+        let _ = e2_sh_ok(from.host, "$src | $dst")?
+        return
+    }
+    if !from.host.is_empty() { fail e2_fail("copy from a remote device is not supported") }
+    let _ = e2_sh_ok("", "$src | ssh -o BatchMode=yes ${e2_q(to.host)} ${e2_q(dst)}")?
+}
+
+pub fn e2_cleanup(d: Dev) needs { std.sys.Process } {
+    let _ = try { e2_sh(d.host, "for f in ${e2_q(d.dir)}/*/bg.pids ${e2_q(d.dir)}/bg.pids; do [ -f \"$$f\" ] && kill $$(cat \"$$f\") 2>/dev/null; done; true", 30_000u64)? }
+}
+
+pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { E2eError } {
+    let relay = config.relay.clone()
+    if config.browser {
+        let _ = e2_br(mut br, "")?
+    }
+    let a = e2_dev(config, "A", false, "a", "pw-a")
+    let b = e2_dev(config, "B", true, "b", "pw-b")
+    let b_where = if b.host.is_empty() { "this machine" } else { b.host.clone() }
+    e2_fresh_dir(a)?
+    e2_fresh_dir(b)?
+    let _ = e2_run(b, ["version"])?
+
+    // Create the vault on A.
+    let init = e2_run(a, ["init"])?
+    a.secret = e2_field(init, "secret_key")?
+    let words = e2_field(init, "recovery_words")?
+    let gh = e2_run(a, ["add", "--title", "GitHub", "--username", "alice", "--password", "gh-1", "--url", "https://github.com"])?.trim()
+    e2_ok("A: create vault, add GitHub")
+
+    // Pair B and the browser with four-word codes.
+    let (hb, code_b) = e2_pair_host(a, "pair-b")?
+    let join = e2_run(b, ["pair", "join", "--code", code_b.clone()])?
+    b.secret = e2_field(join, "secret_key")?
+    let _ = e2_wait_log(a, "pair-b", "paired", 30_000u64)?
+    e2_stop(a, hb)
+    e2_ok("B ($b_where): pair join with A's four-word code")
+    if config.browser {
+        let (hw, code_w) = e2_pair_host(a, "pair-w")?
+        let _ = e2_br(mut br, "{\"cmd\":\"pair\",\"code\":${e2_js(code_w)},\"password\":\"pw-w\",\"relay\":${e2_js(relay)}}")?
+        let _ = e2_wait_log(a, "pair-w", "paired", 30_000u64)?
+        e2_stop(a, hw)
+        e2_ok("browser: pair with A's four-word code")
+    }
+
+    // Items added on B and in the browser reach every device (A listens).
+    let la = e2_listen(a, "listen-1")?
+    let _ = e2_run(b, ["add", "--title", "From B", "--username", "bob", "--password", "b-1"])?
+    let _ = e2_sync(b)?
+    if config.browser {
+        let _ = e2_br_add(mut br, "From browser", "wendy", "w-1")?
+        let (ok, text) = e2_br_sync(mut br, relay)?
+        e2_expect(ok, "browser sync failed", text)?
+        let _ = e2_sync(b)?
+    }
+    let titles: Vec<str> = if config.browser { ["GitHub", "From B", "From browser"] } else { ["GitHub", "From B"] }
+    let la_list = e2_run(a, ["list"])?
+    let lb_list = e2_run(b, ["list"])?
+    for t in titles {
+        e2_expect(e2_has_title(la_list, t), "A is missing '$t'", la_list)?
+        e2_expect(e2_has_title(lb_list, t), "B is missing '$t'", lb_list)?
+    }
+    if config.browser {
+        let lw = e2_br(mut br, "{\"cmd\":\"list\"}")?
+        for t in titles { e2_expect(e2_has_title(lw, t), "browser is missing '$t'", lw)? }
+    }
+    e2_ok("items added on each device show up everywhere")
+
+    // Edits travel too.
+    let _ = e2_run(b, ["edit", gh.clone(), "--username", "alice-b"])?
+    let _ = e2_sync(b)?
+    let ga = e2_run(a, ["get", gh.clone()])?
+    e2_expect(ga.contains("username: alice-b"), "A did not get B's edit", ga)?
+    if config.browser {
+        let (ok, text) = e2_br_sync(mut br, relay)?
+        e2_expect(ok, "browser sync failed", text)?
+        let gw = e2_br_get(mut br, gh)?
+        e2_expect(gw.contains("username: alice-b"), "browser did not get B's edit", gw)?
+        let fb = e2_id_of(e2_br(mut br, "{\"cmd\":\"list\"}")?, "From B")?
+        e2_br_edit(mut br, fb, "title", "From B, edited in browser")?
+        let (ok2, text2) = e2_br_sync(mut br, relay)?
+        e2_expect(ok2, "browser sync failed", text2)?
+        let _ = e2_sync(b)?
+        let lb2 = e2_run(b, ["list"])?
+        e2_expect(e2_has_title(lb2, "From B, edited in browser"), "B did not get the browser's edit", lb2)?
+    }
+    e2_ok("edits on each device show up everywhere")
+
+    // One device offline, two others edit, reconnect: both values kept, conflict shown everywhere.
+    if config.browser {
+        e2_br_edit(mut br, gh, "password", "gh-browser-offline")?
+        let _ = e2_run(b, ["edit", gh.clone(), "--password", "gh-b-online"])?
+        let _ = e2_sync(b)?
+        let (ok, text) = e2_br_sync(mut br, relay)?
+        e2_expect(ok, "browser sync failed", text)?
+        let _ = e2_sync(b)?
+        let gw = e2_br_get(mut br, gh)?
+        e2_expect(e2_get_has(gw, ["gh-browser-offline", "gh-b-online"]), "browser lost a concurrent value", gw)?
+        e2_expect(gw.contains("CONFLICT: password has 2 values"), "browser does not show the conflict", gw)?
+    } else {
+        e2_stop(a, la)
+        let _ = e2_run(a, ["edit", gh.clone(), "--password", "gh-a-offline"])?
+        let _ = e2_run(b, ["edit", gh.clone(), "--password", "gh-b-online"])?
+        let la_tmp = e2_listen(a, "listen-c")?
+        let _ = e2_sync(b)?
+        e2_stop(a, la_tmp)
+    }
+    let other: str = if config.browser { "gh-browser-offline" } else { "gh-a-offline" }
+    let wants: [str] = ["CONFLICT: password has 2 values", "gh-b-online", other]
+    let ga2 = e2_run(a, ["get", gh.clone()])?
+    let gb2 = e2_run(b, ["get", gh.clone()])?
+    e2_expect(e2_get_has(ga2, wants), "A does not show both values", ga2)?
+    e2_expect(e2_get_has(gb2, wants), "B does not show both values", gb2)?
+    e2_ok("offline edit + concurrent edit: both values kept, conflict shown on every device")
+
+    // Resolve on B; everyone converges.
+    let la2 = if config.browser { la } else { e2_listen(a, "listen-2")? }
+    let _ = e2_run(b, ["edit", gh.clone(), "--password", "gh-final", "--resolve"])?
+    let _ = e2_sync(b)?
+    let ga3 = e2_run(a, ["get", gh.clone()])?
+    e2_expect(ga3.contains("password: gh-final") && !ga3.contains("CONFLICT"), "A did not converge", ga3)?
+    if config.browser {
+        let (ok, text) = e2_br_sync(mut br, relay)?
+        e2_expect(ok, "browser sync failed", text)?
+        let gw3 = e2_br_get(mut br, gh)?
+        e2_expect(gw3.contains("password: gh-final") && !gw3.contains("CONFLICT"), "browser did not converge", gw3)?
+    }
+    e2_ok("resolving on B converges every device")
+
+    // Revoke a device: it can't read anything written after.
+    e2_stop(a, la2)
+    let c = e2_dev(config, "C", false, "c", "pw-c")
+    let target = if config.browser {
+        e2_br(mut br, "{\"cmd\":\"device_id\"}")?
+    } else {
+        e2_fresh_dir(c)?
+        let (hc, code_c) = e2_pair_host(a, "pair-c")?
+        let joinc = e2_run(c, ["pair", "join", "--code", code_c.clone()])?
+        c.secret = e2_field(joinc, "secret_key")?
+        e2_stop(a, hc)
+        let st = e2_run(c, ["devices"])?
+        e2_field(st.replace("active admin ", "id: "), "id")?
+    }
+    let _ = e2_run(a, ["revoke", target.clone()])?
+    let devs = e2_run(a, ["devices"])?
+    e2_expect(devs.contains("revoked admin $target"), "revoked device still active", devs)?
+    let _ = e2_run(a, ["add", "--title", "After revoke", "--username", "zed", "--password", "secret-after-revoke"])?
+    let la3 = e2_listen(a, "listen-3")?
+    if config.browser {
+        let (ok, text) = e2_br_sync(mut br, relay)?
+        e2_expect(!ok, "revoked browser still synced", text)?
+        let lw = e2_br(mut br, "{\"cmd\":\"list\"}")?
+        e2_expect(!e2_has_title(lw, "After revoke"), "revoked browser got a post-revoke item", lw)?
+    } else {
+        let (ok, text) = e2_try(c, ["sync", "--timeout-ms", "30000"])?
+        e2_expect(!ok, "revoked device still synced", text)?
+        let lc = e2_run(c, ["list"])?
+        e2_expect(!e2_has_title(lc, "After revoke"), "revoked device got a post-revoke item", lc)?
+    }
+    let _ = e2_sync(b)?
+    let lb3 = e2_run(b, ["list"])?
+    e2_expect(e2_has_title(lb3, "After revoke"), "B did not catch up to the new epoch", lb3)?
+    e2_ok("revoked device can't sync or read new items; B follows the new epoch")
+
+    // Blind node: A writes, pushes to the node and goes offline; B catches up from the node.
+    let n = e2_dev(config, "N", false, "node", "")
+    e2_fresh_dir(n)?
+    let nb = e2_spawn(n, "node", ["node", "--data", "data", "--relay", relay.clone()])?
+    let nlog = e2_wait_log(n, "node", "node_id: ", 60_000u64)?
+    let node_id = e2_field(nlog, "node_id")?
+    let _ = e2_wait_log(n, "node", "relay: ", 30_000u64)?
+    e2_stop(a, la3)
+    let _ = e2_run(a, ["add", "--title", "Via node", "--username", "nina", "--password", "node-1"])?
+    let _ = e2_run(a, ["sync", "--node", node_id.clone(), "--node-relay", relay.clone(), "--timeout-ms", "60000"])?
+    let _ = e2_run(b, ["sync", "--node", node_id.clone(), "--node-relay", relay.clone(), "--timeout-ms", "60000"])?
+    let lb4 = e2_run(b, ["list"])?
+    e2_expect(e2_has_title(lb4, "Via node"), "B did not get A's item from the blind node", lb4)?
+    e2_stop(n, nb)
+    e2_ok("A writes and goes offline; B catches up from the blind node")
+
+    // Recovery on a fresh device from the 24 recovery words (vault folder backup, no bootstrap).
+    let r = e2_dev(config, "R", true, "r", "pw-r")
+    e2_fresh_dir(r)?
+    e2_copy_vault(a, r)?
+    let _ = e2_sh_ok(r.host, "rm -f ${e2_q(r.dir)}/vault/bootstrap.dbv")?
+    let rec = e2_run(r, ["recover", "--words", words.clone(), "--master-password", "pw-r"])?
+    r.secret = e2_field(rec, "secret_key")?
+    let lr = e2_run(r, ["list"])?
+    let from_b: str = if config.browser { "From B, edited in browser" } else { "From B" }
+    for t in ["GitHub", from_b, "After revoke", "Via node"] {
+        e2_expect(e2_has_title(lr, t), "recovered device is missing '$t'", lr)?
+    }
+    e2_ok("fresh device recovers the vault with the 24 recovery words")
+}

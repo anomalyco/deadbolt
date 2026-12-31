@@ -1,0 +1,77 @@
+/// The browser device: tools/e2e/browser.mjs (headless Chromium running deadbolt.wasm), one JSON
+/// request and one JSON reply per line over its stdin/stdout.
+namespace deadbolt_e2e
+
+pub fn e2_browser_open(root: str, wasm: str, log: str) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Env } fails { E2eError } {
+    let c = std.sys.command(std.sys.Env.var_non_empty("BUN") ?? "bun")
+    c.args.push(std.path.join(root, "tools/e2e/browser.mjs"))
+    c.args.push(wasm.clone())
+    c.cwd = root.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .File { path: log.clone(), append: false },
+        own_group: true,
+        reset_sigpipe: false,
+    }
+    try { std.sys.spawn_io(c, options)? } catch { err => fail e2_io(err) }
+}
+
+/// A stand-in when the run has no browser device (keeps the scenario's signature linear-safe).
+pub fn e2_browser_none() -> std.sys.IoChild needs { std.sys.Process } fails { E2eError } {
+    let c = std.sys.command("cat")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false }
+    try { std.sys.spawn_io(c, options)? } catch { err => fail e2_io(err) }
+}
+
+pub fn e2_browser_close(move c: std.sys.IoChild) needs { std.sys.Process } {
+    let _ = try { std.sys.IoChild.write_all(mut c, std.bytes.of_str("{\"cmd\":\"quit\"}\n").view_of())? }
+    let _ = try { std.sys.IoChild.close(move c)? }
+}
+
+priv fn e2_has_nl(b: [u8]) -> bool {
+    for i in 0u64..b.len() { if b[i] == 10u8 { return true } }
+    false
+}
+
+priv fn e2_br_line(mut c: std.sys.IoChild) -> str fails { E2eError } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        if e2_has_nl(buf.view_of()) {
+            let s = try { std.text.from_utf8_slice(buf.view_of())? } catch { _ => fail e2_fail("browser device sent invalid UTF-8") }
+            return s.trim()
+        }
+        let n = try { std.sys.IoChild.read_stdout_within(mut c, mut buf, 300_000_000_000u64)? } catch { err => fail e2_io(err) }
+        if n == 0u64 { fail e2_fail("browser device exited (see browser.log)") }
+    }
+    ""
+}
+
+/// JSON string literal for `s` (the suite only sends short ASCII values).
+pub fn e2_js(s: str) -> str {
+    let out = "\""
+    out.push(s.replace("\\", "\\\\").replace("\"", "\\\""))
+    out.push("\"")
+    out
+}
+
+/// Sends one request; returns `(ok, text or error)`.
+pub fn e2_br_try(mut c: std.sys.IoChild, req: str) -> (bool, str) fails { E2eError } {
+    if req.len() > 0u64 {
+        try { std.sys.IoChild.write_all(mut c, std.bytes.of_str("$req\n").view_of())? } catch { err => fail e2_io(err) }
+    }
+    let line = e2_br_line(mut c)?
+    let bytes = std.bytes.of_str(line)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let ok = try { cur.field("ok")?.as_bool()? } catch { _ => fail e2_fail("bad reply from the browser device: $line") }
+    let key: str = if ok { "text" } else { "error" }
+    let text = try { cur.field(key)?.as_str()? } catch { _ => fail e2_fail("reply from the browser device has no $key: $line") }
+    (ok, text)
+}
+
+pub fn e2_br(mut c: std.sys.IoChild, req: str) -> str fails { E2eError } {
+    let (ok, text) = e2_br_try(mut c, req)?
+    if !ok { fail e2_fail("browser: $req failed: $text") }
+    text
+}

@@ -1,0 +1,8 @@
+/// Cross-device end-to-end suite (`blood run deadbolt_e2e.main -- [options]`): drives real CLI
+/// devices (local and over ssh), a headless-Chromium browser device and a blind node through one
+/// vault over a live blood-p2p relay. `std`-only, zero C FFI, zero `unsafe`. See tools/e2e/README.md.
+Package {
+    name: "deadbolt_e2e"
+    entry: "deadbolt_e2e.main"
+    caps: [.Stdio, .Env, .Fs, .Process, .Clock]
+}

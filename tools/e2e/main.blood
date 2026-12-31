@@ -1,0 +1,177 @@
+/// Cross-device scenario: CLI (this machine) + CLI (`--remote HOST` over ssh, else a second local
+/// device) + browser device (headless Chromium) + blind node, one vault over a live relay.
+namespace deadbolt_e2e
+
+pub struct Config {
+    pub root: str
+    pub work: str
+    pub relay: str
+    pub bin: str
+    pub remote: str
+    pub remote_bin: str
+    pub remote_dir: str
+    pub wasm: str
+    pub browser: bool
+    pub remote_build: bool
+}
+
+priv fn e2_usage() -> str {
+    """
+    usage: blood run deadbolt_e2e.main -- [options]
+
+      --relay dev|prod|wss://HOST/ws   relay for pairing, sync and the node (default dev)
+      --bin PATH                       local deadbolt CLI (default .build/deadbolt)
+      --remote HOST                    run device B and the recovery device on HOST over ssh
+      --remote-bin PATH                deadbolt CLI on HOST
+      --remote-build                   copy this checkout (tracked + untracked files) to HOST and build the
+                                       CLI there (toolchain via scripts/install-toolchain.sh)
+      --remote-dir DIR                 scratch dir on HOST (default /tmp/deadbolt-e2e)
+      --wasm PATH                      deadbolt.wasm for the browser device (default .build/deadbolt.wasm)
+      --no-browser                     skip the browser device
+    """
+}
+
+priv fn e2_relay_url(v: str) -> str {
+    if v == "dev" { return "wss://p2p.dev.anoma.ly/ws" }
+    if v == "prod" { return "wss://p2p.anoma.ly/ws" }
+    v.clone()
+}
+
+priv fn e2_repo_root() -> str needs { std.sys.Fs } fails { E2eError } {
+    let cur = try { std.sys.Fs.resolve(".")? } catch { err => fail e2_io(err) }
+    let dir = cur
+    while true {
+        if std.sys.Fs.exists(std.path.join(dir, "workspace.blood")) ?? false { return dir }
+        let parent = std.path.parent(dir) catch { _ => fail e2_fail("run from inside the deadbolt checkout") }
+        if parent == dir || parent.is_empty() { fail e2_fail("run from inside the deadbolt checkout") }
+        dir = parent
+    }
+    ""
+}
+
+priv fn e2_parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { E2eError } {
+    let root = e2_repo_root()?
+    let config = Config {
+        root: root.clone(),
+        work: std.path.join(root, ".build/e2e"),
+        relay: e2_relay_url("dev"),
+        bin: std.path.join(root, ".build/deadbolt"),
+        remote: "",
+        remote_bin: "",
+        remote_dir: "/tmp/deadbolt-e2e",
+        wasm: std.path.join(root, ".build/deadbolt.wasm"),
+        browser: true,
+        remote_build: false,
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--no-browser" || a == "--remote-build" {
+            if a == "--no-browser" { config.browser = false } else { config.remote_build = true }
+            i += 1u64
+            continue
+        }
+        if i + 1u64 >= args.len() { fail e2_fail("unknown or incomplete option '$a'\n${e2_usage()}") }
+        let v = args[i + 1u64].clone()
+        if a == "--relay" { config.relay = e2_relay_url(v) }
+        else if a == "--bin" { config.bin = std.sys.Fs.resolve(v) ?? v }
+        else if a == "--remote" { config.remote = v }
+        else if a == "--remote-bin" { config.remote_bin = v }
+        else if a == "--remote-dir" { config.remote_dir = v }
+        else if a == "--wasm" { config.wasm = std.sys.Fs.resolve(v) ?? v }
+        else { fail e2_fail("unknown option '$a'\n${e2_usage()}") }
+        i += 2u64
+    }
+    if config.remote_build && config.remote_bin.is_empty() { config.remote_bin = "${config.remote_dir}/src/.build/deadbolt" }
+    if !config.remote.is_empty() && config.remote_bin.is_empty() { fail e2_fail("--remote needs --remote-bin or --remote-build") }
+    config
+}
+
+priv fn e2_dev(config: Config, name: str, remote: bool, sub: str, password: str) -> Dev {
+    if remote && !config.remote.is_empty() {
+        return Dev { name: name.clone(), host: config.remote.clone(), bin: config.remote_bin.clone(), dir: "${config.remote_dir}/$sub", relay: config.relay.clone(), password: password.clone(), secret: "" }
+    }
+    Dev { name: name.clone(), host: "", bin: config.bin.clone(), dir: std.path.join(config.work, sub), relay: config.relay.clone(), password: password.clone(), secret: "" }
+}
+
+priv fn e2_fresh_dir(d: Dev) needs { std.sys.Process } fails { E2eError } {
+    let _ = e2_sh_ok(d.host, "rm -rf ${e2_q(d.dir)} && mkdir -p ${e2_q(d.dir)}")?
+}
+
+priv fn e2_ok(step: str) needs { std.sys.Stdio } { e2_say("ok - $step") }
+
+priv fn e2_expect(cond: bool, what: str, ctx: str) fails { E2eError } {
+    if !cond { fail e2_fail("$what\n$ctx") }
+}
+
+/// `pair host` on `a` in the background; returns it and its four-word code.
+priv fn e2_pair_host(a: Dev, tag: str) -> (Bg, str) needs { std.sys.Process, std.sys.Clock } fails { E2eError } {
+    let bg = e2_spawn(a, tag, ["pair", "host", "--timeout-ms", "180000"])?
+    let log = e2_wait_log(a, tag, "pair code: ", 60_000u64)?
+    (bg, e2_field(log, "pair code")?)
+}
+
+priv fn e2_listen(a: Dev, tag: str) -> Bg needs { std.sys.Process, std.sys.Clock } fails { E2eError } {
+    let bg = e2_spawn(a, tag, ["listen"])?
+    let _ = e2_wait_log(a, tag, "listening as", 60_000u64)?
+    bg
+}
+
+priv fn e2_main(args: Vec<str>)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { E2eError } {
+    if args.len() > 0u64 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+        e2_say(e2_usage())
+        return
+    }
+    let config = e2_parse(args)?
+    if !(std.sys.Fs.exists(config.bin) ?? false) {
+        fail e2_fail("no CLI at ${config.bin}; build it: blood --no-color build deadbolt_cli.main -o .build/deadbolt")
+    }
+    if config.browser && !(std.sys.Fs.exists(config.wasm) ?? false) {
+        fail e2_fail("no ${config.wasm}; build it: blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o .build/deadbolt.wasm (or pass --no-browser)")
+    }
+    let _ = e2_sh_ok("", "rm -rf ${e2_q(config.work)} && mkdir -p ${e2_q(config.work)}")?
+    if config.remote_build && !config.remote.is_empty() { e2_remote_build(config)? }
+    let where_b = if config.remote.is_empty() { "this machine" } else { config.remote.clone() }
+    e2_say("relay ${config.relay}; device A here, device B on $where_b, work dir ${config.work}")
+    let br = if config.browser { e2_browser_open(config.root, config.wasm, std.path.join(config.work, "browser.log"))? } else { e2_browser_none()? }
+    let res = try { e2_scenario(config, mut br)? }
+    e2_browser_close(move br)
+    e2_cleanup(Dev { name: "local", host: "", bin: "", dir: config.work.clone(), relay: "", password: "", secret: "" })
+    if !config.remote.is_empty() {
+        e2_cleanup(Dev { name: "remote", host: config.remote.clone(), bin: "", dir: config.remote_dir.clone(), relay: "", password: "", secret: "" })
+    }
+    if res is .Err(e) { fail e }
+    e2_say("\nall checks passed")
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+    } {
+        try {
+            e2_main(std.os.args())?
+            0u8
+        } catch {
+            E2eError.Failed { message } => {
+                std.sys.Stdio.eprintln("FAIL: $message")
+                1u8
+            }
+        }
+    }
+}
+
+/// Copies the checkout to `remote_dir/src` on the remote host and builds the CLI there.
+priv fn e2_remote_build(config: Config) needs { std.sys.Stdio, std.sys.Process } fails { E2eError } {
+    let src = "${config.remote_dir}/src"
+    e2_say("building the CLI on ${config.remote} ($src)")
+    let unpack = "rm -rf ${e2_q(src)} && mkdir -p ${e2_q(src)} && tar -x -C ${e2_q(src)}"
+    let _ = e2_sh_ok("", "cd ${e2_q(config.root)} && git ls-files -co --exclude-standard -z | tar --null -cf - -T - | ssh -o BatchMode=yes ${e2_q(config.remote)} ${e2_q(unpack)}")?
+    let cache = "${config.remote_dir}/cache"
+    let build = "cd ${e2_q(src)} && export PATH=\"$$(bash scripts/install-toolchain.sh | tail -1):$$PATH\" BLOOD_DIR_CACHE=${e2_q(cache)}/dir BLOOD_OBJ_CACHE=${e2_q(cache)}/obj && blood --no-color pkg fetch >/dev/null && blood --no-color build deadbolt_cli.main -o .build/deadbolt"
+    let _ = e2_sh_ok(config.remote, "exec \"$${SHELL:-sh}\" -lc ${e2_q(build)}")?
+}

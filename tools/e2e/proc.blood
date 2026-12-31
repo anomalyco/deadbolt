@@ -1,0 +1,168 @@
+/// Devices and processes: every CLI call runs through `sh -c` (local) or `ssh HOST` (remote).
+namespace deadbolt_e2e
+
+@derive(std.Eq)
+pub enum E2eError {
+    Failed { message: str }
+}
+
+pub fn e2_fail(message: str) -> E2eError { .Failed { message: message.clone() } }
+
+pub fn e2_io(err: std.sys.IoError) -> E2eError { .Failed { message: std.text.show(err) } }
+
+pub fn e2_say(line: str) needs { std.sys.Stdio } {
+    let out = "$line\n"
+    let _ = try { std.sys.Stdio.write_out(out)? }
+}
+
+pub fn e2_now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000u64 }
+
+pub fn e2_sleep_ms(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+/// POSIX single-quoted shell word.
+pub fn e2_q(s: str) -> str {
+    let out = "'"
+    out.push(s.replace("'", "'\\''"))
+    out.push("'")
+    out
+}
+
+/// One CLI device: `host` is empty for this machine, else an ssh destination. Its vault lives at
+/// `dir/vault` and every call gets the fast test KDF and the suite's relay.
+pub struct Dev {
+    pub name: str
+    pub host: str
+    pub bin: str
+    pub dir: str
+    pub relay: str
+    pub password: str
+    pub secret: str
+}
+
+pub fn e2_dev_env(d: Dev) -> str {
+    let s = "cd ${e2_q(d.dir)} && DEADBOLT_KDF=fast DEADBOLT_RELAY=${e2_q(d.relay)} DEADBOLT_VAULT=vault HOME=${e2_q(d.dir)}"
+    if !d.password.is_empty() { s.push(" DEADBOLT_PASSWORD=${e2_q(d.password)}") }
+    if !d.secret.is_empty() { s.push(" DEADBOLT_SECRET_KEY=${e2_q(d.secret)}") }
+    s
+}
+
+pub fn e2_dev_argv(d: Dev, args: [str]) -> str {
+    let s = e2_q(d.bin)
+    for a in args { s.push(" ${e2_q(a)}") }
+    s
+}
+
+pub fn e2_shell(host: str, script: str) -> std.sys.Command {
+    if host.is_empty() {
+        let c = std.sys.command("sh")
+        c.args.push("-c")
+        c.args.push(script.clone())
+        return c
+    }
+    let c = std.sys.command("ssh")
+    for a in ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/deadbolt-e2e-%C", "-o", "ControlPersist=120"] {
+        c.args.push(a.clone())
+    }
+    c.args.push(host.clone())
+    c.args.push(script.clone())
+    c
+}
+
+/// Runs `script` on `host`, returning stdout+stderr and whether it exited 0.
+pub fn e2_sh(host: str, script: str, timeout_ms: u64) -> (bool, str) needs { std.sys.Process } fails { E2eError } {
+    let c = e2_shell(host, script)
+    c.stdout = .Capture
+    c.stderr = .Capture
+    c.timeout_ns = timeout_ms * 1_000_000u64
+    let out = try { std.sys.Process.run_status(c)? } catch { err => fail e2_io(err) }
+    let text = "${out.stdout}${out.stderr}"
+    (out.status == (.Code { code: 0 }), text)
+}
+
+pub fn e2_sh_ok(host: str, script: str) -> str needs { std.sys.Process } fails { E2eError } {
+    let (ok, text) = e2_sh(host, script, 600_000u64)?
+    if !ok {
+        let where_ = if host.is_empty() { "local" } else { host.clone() }
+        fail e2_fail("command failed on $where_: $script\n$text")
+    }
+    text
+}
+
+/// Runs `deadbolt args...` on `d` and returns its output, or `(false, output)` if it failed.
+pub fn e2_try(d: Dev, args: [str]) -> (bool, str) needs { std.sys.Process } fails { E2eError } {
+    e2_sh(d.host, "${e2_dev_env(d)} ${e2_dev_argv(d, args)}", 240_000u64)?
+}
+
+pub fn e2_run(d: Dev, args: [str]) -> str needs { std.sys.Process } fails { E2eError } {
+    let (ok, text) = e2_try(d, args)?
+    if !ok {
+        let shown = std.text.join(args.to_vec(), " ")
+        fail e2_fail("${d.name}: deadbolt $shown failed:\n$text")
+    }
+    text
+}
+
+/// A background `deadbolt` process on a device: its pid and log live on that device.
+@derive(Copy)
+pub struct Bg {
+    pub pid: u64
+}
+
+pub fn e2_bg_log(d: Dev, tag: str) -> str { "${tag}.log" }
+
+pub fn e2_spawn(d: Dev, tag: str, args: [str]) -> Bg needs { std.sys.Process } fails { E2eError } {
+    let log = e2_bg_log(d, tag)
+    let script = "cd ${e2_q(d.dir)} && { ${e2_dev_env(d)} nohup ${e2_dev_argv(d, args)} > ${e2_q(log)} 2>&1 < /dev/null & echo $$! | tee -a bg.pids; }"
+    let out = e2_sh_ok(d.host, script)?
+    let pid = std.num.parse_u64(out.trim()) catch { _ => fail e2_fail("${d.name}: no pid from: $out") }
+    Bg { pid }
+}
+
+pub fn e2_stop(d: Dev, bg: Bg) needs { std.sys.Process } {
+    let _ = try { e2_sh(d.host, "kill ${bg.pid} 2>/dev/null; sleep 0.3; kill -9 ${bg.pid} 2>/dev/null; true", 30_000u64)? }
+}
+
+pub fn e2_read_log(d: Dev, tag: str) -> str needs { std.sys.Process } fails { E2eError } {
+    let (_, text) = e2_sh(d.host, "cat ${e2_q(d.dir)}/${e2_q(e2_bg_log(d, tag))} 2>/dev/null", 30_000u64)?
+    text
+}
+
+/// Waits until the background log `tag` on `d` contains `pat`.
+pub fn e2_wait_log(d: Dev, tag: str, pat: str, timeout_ms: u64) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { E2eError } {
+    let end = e2_now_ms() + timeout_ms
+    while true {
+        let text = e2_read_log(d, tag)?
+        if text.contains(pat) { return text }
+        if e2_now_ms() > end { fail e2_fail("${d.name}: timed out waiting for '$pat' in $tag.log:\n$text") }
+        e2_sleep_ms(300u64)
+    }
+    ""
+}
+
+/// The value after `key: ` on its own line of `text`.
+pub fn e2_field(text: str, key: str) -> str fails { E2eError } {
+    for line in text.lines() {
+        let l = line.trim()
+        let prefix = "$key: "
+        if l.starts_with(prefix) { return l[prefix.len()..l.len()].clone() }
+    }
+    fail e2_fail("no '$key:' in:\n$text")
+}
+
+/// The id of the item titled `title` in `list` output (id<TAB>title<TAB>...).
+pub fn e2_id_of(list: str, title: str) -> str fails { E2eError } {
+    for line in list.lines() {
+        let cols = line.split("\t")
+        if cols.len() >= 2u64 && cols[1] == title { return cols[0].clone() }
+    }
+    fail e2_fail("no item '$title' in:\n$list")
+}
+
+pub fn e2_has_title(list: str, title: str) -> bool {
+    for line in list.lines() {
+        let cols = line.split("\t")
+        if cols.len() >= 2u64 && cols[1] == title { return true }
+    }
+    false
+}

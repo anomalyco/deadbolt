@@ -17,6 +17,7 @@ Workspace {
         "extension",
         "extension/build",
         "tools",
+        "tools/e2e",
         "macos/enclave",
         "macos/autofill",
     ]
