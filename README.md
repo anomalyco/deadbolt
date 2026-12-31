@@ -80,7 +80,7 @@ DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --passwor
 ./.build/deadbolt ask --vault ./device-b --approver 127.0.0.1:<port> [--approver-device HEX] [--query TEXT] [--item HEX] [--reason TEXT] [--timeout-ms MS]
 
 # Revoke a device (rotates epoch + k_{e+1}, records e -> e+1 handoff, optional blind-node pin)
-./.build/deadbolt revoke --vault ./my-vault <64-hex-device-id> [--node IP:PORT --node-pk <64-hex>] [--timeout-ms MS]
+./.build/deadbolt revoke --vault ./my-vault <64-hex-device-id> [--node <NODE_ID_HEX> [--node-relay URL]] [--timeout-ms MS]
 
 # Verify a 24-symbol RS(24,20) recovery code (? marks up to 4 erasures; corrects 2e + s <= 4)
 ./.build/deadbolt recover-verify --words "<24-symbols>" --key-id "<32-hex-key-id>"
@@ -96,13 +96,14 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 # Live sync (direct UDP, stateless WS/UDP relay, or opt-in self-hosted blind node)
 ./.build/deadbolt relay --udp-listen 127.0.0.1:0 [--once N] [--timeout-ms MS]
 ./.build/deadbolt relay --ws-listen 127.0.0.1:0 [--timeout-ms MS]
-./.build/deadbolt node --data ./blind-node --udp-listen 127.0.0.1:0 [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--timeout-ms MS]
+# Blind node: always-on ciphertext-only peer over blood-p2p (dials out to the relay, no open ports)
+./.build/deadbolt node --data ./blind-node [--relay wss://p2p.anoma.ly/ws] [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--closed] [--allow-route HEX] [--print-id]
 ./.build/deadbolt listen --vault ./my-vault --udp-listen 127.0.0.1:0 [--peer-pk HEX] [--timeout-ms MS]
 ./.build/deadbolt listen --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-listen 127.0.0.1:0] [--udp-relay IP:PORT] [--timeout-ms MS]
 ./.build/deadbolt sync --vault ./my-vault --peer 127.0.0.1:<port> [--peer-pk HEX] [--timeout-ms MS]
 ./.build/deadbolt sync --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] [--timeout-ms MS]
-# --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
-./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
+# NODE_ID_HEX is the node's p2p identity, printed by `deadbolt node` (or `--print-id`); it pins the node
+./.build/deadbolt sync --vault ./my-vault --node <NODE_ID_HEX> [--node-relay wss://p2p.anoma.ly/ws] [--timeout-ms MS]
 
 # Generate passwords/passphrases and RFC 6238 TOTP codes (no vault unlock required)
 ./.build/deadbolt gen [--len 20] [--no-symbols] [--no-digits] [--no-upper] [--no-lower] [--no-ambiguous]
@@ -133,7 +134,20 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 **Utility commands:** `gen`, `totp`, `selftest`, `bench-argon2`, `version`, `help`.
 **Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed), and `DEADBOLT_TOTP_URI` / `DEADBOLT_TOTP_SECRET` (used by `totp` when neither `--uri` nor `--secret` is passed; mutually exclusive).
 
-For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + SQLite/R2 ciphertext-only blind node), see [`relay-cf/`](relay-cf/README.md).
+For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + burn-after-read Send), see [`relay-cf/`](relay-cf/README.md).
+
+### Self-hosting a blind node
+
+`deadbolt node` is the same binary on Linux, macOS and Windows. It keeps a data dir with ciphertext blobs, route metadata and its p2p identity (`node.key`), and dials out to a blood-p2p relay (default `wss://p2p.anoma.ly/ws`), so it needs no inbound ports or port forwarding. It never holds vault keys: each vault registers a route under a write key derived from the epoch key, every push and pin is signed by that key, and members dial the node with a fresh throwaway p2p identity, so the node can't tell devices apart.
+
+```sh
+# Linux / macOS (run under systemd or launchd to keep it up)
+deadbolt node --data ~/.local/share/deadbolt-node --closed --allow-route <ROUTE_HEX>
+# Windows (PowerShell; run as a scheduled task or service)
+deadbolt.exe node --data "$env:LOCALAPPDATA\deadbolt-node"
+```
+
+It prints `node_id: <hex>`; give that to `sync --node` / `revoke --node`. `--closed` with `--allow-route` limits it to your own vaults; quotas bound storage per route and overall. A hosted node design for Inferno lives in [`deploy/node/`](deploy/node/README.md).
 
 ## Packages & Capabilities
 
