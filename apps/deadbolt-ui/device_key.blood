@@ -19,7 +19,7 @@ priv fn dui_sk_valid(sk: str) -> bool {
 /// Returns the remembered secret key, or "" when none is saved or it is unreadable.
 priv fn dui_saved_sk(vault_dir: str) -> str needs { std.sys.Fs } {
     if vault_dir.len() == 0 { return "" }
-    let raw = try { deadbolt.bt_read_file_bounded(dui_sk_path(vault_dir), 256)? } catch { _ => return "" }
+    let raw: Vec<u8> = deadbolt.bt_read_file_bounded(dui_sk_path(vault_dir), 256) ?? []
     let text = deadbolt.hx_trim_line(std.text.from_utf8_slice(raw.view_of()) ?? "")
     if dui_sk_valid(text) { text } else { "" }
 }
@@ -28,11 +28,10 @@ priv fn dui_remember_sk(vault_dir: str, sk: str) -> bool needs { std.sys.Fs } {
     let key = deadbolt.hx_trim_line(sk)
     if vault_dir.len() == 0 || !dui_sk_valid(key) { return false }
     if dui_saved_sk(vault_dir) == key { return true }
-    try { deadbolt.bt_write_file_atomic_replace(dui_sk_path(vault_dir), std.bytes.of_str("$key\n").view_of())?; true }
-        catch { _ => false }
+    (try deadbolt.bt_write_file_atomic_replace(dui_sk_path(vault_dir), std.bytes.of_str("$key\n").view_of())) is .Ok
 }
 
 priv fn dui_forget_sk(vault_dir: str) needs { std.sys.Fs } {
     if vault_dir.len() == 0 { return }
-    let _ = try { std.sys.Fs.remove_os(std.path.OsPath.from_str(dui_sk_path(vault_dir)))?; true } catch { _ => false }
+    std.sys.Fs.remove_os(std.path.OsPath.from_str(dui_sk_path(vault_dir))) ?? ()
 }

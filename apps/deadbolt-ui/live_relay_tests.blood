@@ -31,6 +31,9 @@ test "duit_live_relay_join_sync_and_push" {
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.SystemProcess,
         std.tasks.PoolTasks, DuiPairMemory,
     } {
+        // Opt-in: only runs against a live relay when DEADBOLT_UI_LIVE_CODE is set.
+        let fresh = dui_empty_state()
+        assert fresh.session is .None
         let .Some(code) = std.sys.Env.var("DEADBOLT_UI_LIVE_CODE") else { return }
         let dir = std.sys.Env.var("DEADBOLT_UI_LIVE_DIR") ?? ""
         let expect = std.sys.Env.var("DEADBOLT_UI_LIVE_EXPECT") ?? ""
