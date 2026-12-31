@@ -42,6 +42,7 @@ priv fn nh_deadline(ms: u64) -> u64 needs { std.sys.Clock } { nh_now_ns().satura
 
 priv fn nh_rand_fill(mut out: [u8]) needs { std.sys.Random } fails { CliError } {
     let v = std.sys.Random.bytes(out.len()) catch { std.os.Errno { .. } => fail CliError.Crypto }
+    defer db_crypto.wipe_bytes(mut v)
     if v.len() != out.len() { fail CliError.Crypto }
     for i in 0u64..out.len() { out[i] = v[i] }
 }
@@ -191,6 +192,7 @@ pub fn nh_dial(mut h: NhHost, peer: [u8; 32], protocol: str)
     fails { CliError } {
     nh_drop(mut h, peer)
     let rnd = nh_rand64()?
+    defer db_crypto.wipe_bytes(mut rnd)
     let (udp, cands) = nh_bind_udp(h)
     let wall = hx_now_secs()
     let link = db_p2p.dp_link_dial(h.seed, peer, protocol, cands.view_of(), rnd, wall, nh_now_ns())
@@ -204,6 +206,7 @@ pub fn nh_accept(mut h: NhHost, offer: NhOffer)
     fails { CliError } {
     nh_drop(mut h, offer.peer)
     let rnd = nh_rand64()?
+    defer db_crypto.wipe_bytes(mut rnd)
     let (udp, cands) = nh_bind_udp(h)
     let res = try { db_p2p.dp_link_accept(h.seed, offer.peer, offer.protocol, offer.sdp, cands.view_of(), rnd, hx_now_secs(), nh_now_ns())? }
     match move res {

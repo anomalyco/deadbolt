@@ -207,10 +207,11 @@ priv fn nps_sync_one(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVault, 
     let who = nps_short(peer)
     std.sys.Stdio.eprintln("link $who: connected ($mode)")
     let route = nps_route_id(u.k_epoch, u.bootstrap.vault_id)?
-    let (write_sk, _) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
     let ids = nm_local_delta_hashes(sh, u)?
+    let (write_sk, _) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
     let c = db_p2p.dp_sc_new(route, u.bootstrap.current_epoch_id, write_sk, ids.view_of())
     db_crypto.wipe_bytes(mut write_sk)
+    defer db_p2p.dp_sc_wipe(mut c)
     let hello = try { db_p2p.dp_sc_hello(c)? } catch { _ => fail CliError.Crypto }
     let _ = nh_peer_send(mut h, peer, hello.view_of())
     let deadline = nh_now_ns().saturating_add(timeout_ms.saturating_mul(1_000_000u64))
@@ -256,7 +257,6 @@ priv fn nps_sync_one(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVault, 
         }
         if outcome is .None && nh_peer_closed(h, peer) is .Some(_) { outcome = .Some(.Failed { why: "link closed" }) }
     }
-    db_p2p.dp_sc_wipe(mut c)
     nh_peer_finish(mut h, peer, 3000u64)
     outcome ?? .Failed { why: "no result" }
 }
