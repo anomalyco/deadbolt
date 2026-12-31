@@ -1,4 +1,4 @@
-/// Tests for `db_sync` spine and pairing constants.
+/// Tests for `db_sync` spine constants.
 namespace db_sync
 
 test "syp_constants" {
@@ -20,9 +20,5 @@ test "syp_constants" {
     assert SYNC_MAX_BLOBS_PER_ROUTE == 16384u64
     assert SYNC_BLOB_OVERHEAD == 64u64
     assert SYNC_DGRAM_MAX_PLAIN == 65510u64
-    assert PAIR_VERSION == 1u8
-    assert PAIR_URI_PREFIX == "dbpair1:"
-    assert PAIR_SAS_LEN == 6u64
-    assert PAIR_MAX_RELAY_HINT_LEN == 128u64
 }
 

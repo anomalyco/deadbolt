@@ -166,57 +166,6 @@ pub fn dbw_op_blake3(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_qr_parse(req: std.json.Value) -> str fails { DbwErr } {
-    let uri = dbw_req_str(req, "uri")?
-    let qr = try { db_sync.pr_qr_uri_decode(uri)? } catch { _ => fail .Sync }
-    defer db_crypto.wipe_bytes(mut qr.psk)
-    let ver: u64 = qr.version.to_u64()
-    let out: str = "\"version\":$ver,\"room_id_hex\":"
-    out.push(dbw_jstr(dbw_hex_encode(qr.room_id)))
-    out.push(",\"psk_hex\":")
-    out.push(dbw_jstr(dbw_hex_encode(qr.psk)))
-    out.push(",\"relay_hint\":")
-    out.push(dbw_jstr(qr.relay_hint))
-    out.push(",\"host_pk_hash_hex\":")
-    out.push(dbw_jstr(dbw_hex_encode(qr.host_pk_hash)))
-    dbw_ok_json(out)
-}
-
-pub fn dbw_op_qr_encode(req: std.json.Value) -> str fails { DbwErr } {
-    let psk = dbw_hex_32(dbw_req_str(req, "psk_hex")?)?
-    defer db_crypto.wipe_bytes(mut psk)
-    let room_id = dbw_hex_16(dbw_req_str(req, "room_id_hex")?)?
-    let relay_hint = dbw_req_str(req, "relay_hint")?
-    let host_pk_hash = dbw_hex_32(dbw_req_str(req, "host_pk_hash_hex")?)?
-    let payload = db_sync.QrPayload {
-        version: db_sync.PAIR_VERSION,
-        psk: psk,
-        room_id: room_id,
-        relay_hint: relay_hint,
-        host_pk_hash: host_pk_hash,
-    }
-    defer db_crypto.wipe_bytes(mut payload.psk)
-    let uri = try { db_sync.pr_qr_uri_encode(payload)? } catch { _ => fail .Sync }
-    let out: str = "\"uri\":"
-    out.push(dbw_jstr(uri))
-    dbw_ok_json(out)
-}
-
-pub fn dbw_op_sas_code(req: std.json.Value) -> str fails { DbwErr } {
-    let hh = dbw_hex_32(dbw_req_str(req, "handshake_hash_hex")?)?
-    defer db_crypto.wipe_bytes(mut hh)
-    let digits = try { db_sync.pr_sas_code(hh)? } catch { _ => fail .Sync }
-    let sas: str = ""
-    let i: u64 = 0u64
-    while i < 6u64 {
-        sas.push_byte((48u8 + (digits[i] % 10u8)) & 127u8)
-        i += 1u64
-    }
-    let out: str = "\"sas\":"
-    out.push(dbw_jstr(sas))
-    dbw_ok_json(out)
-}
-
 pub fn dbw_op_sync_derive_route(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let k_epoch = dbw_hex_32(dbw_req_str(req, "k_epoch_hex")?)?
     defer db_crypto.wipe_bytes(mut k_epoch)
@@ -318,14 +267,6 @@ pub fn dbw_op_approval_match(req: std.json.Value) -> str fails { DbwErr } {
     let matched = db_sync.ap_match_query(query, title, username, url, tags.view_of())
     let out: str = "\"matched\":"
     out.push(dbw_jbool(matched))
-    dbw_ok_json(out)
-}
-
-pub fn dbw_op_ws_throttle_decode(req: std.json.Value) -> str fails { DbwErr } {
-    let raw = dbw_hex_decode(dbw_req_str(req, "payload_hex")?)?
-    let (retry_ms, reason) = try { db_mesh.ws_decode_throttle(raw.view_of())? } catch { _ => fail .Mesh }
-    let out: str = "\"retry_after_ms\":$retry_ms,\"reason\":"
-    out.push(dbw_jstr(reason))
     dbw_ok_json(out)
 }
 

@@ -9,14 +9,10 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str needs { crypto.Crypto } fa
     if op == "selftest" { return dbw_op_selftest()? }
     if op == "templates_list" { return dbw_op_templates_list() }
     if op == "blake3" { return dbw_op_blake3(req)? }
-    if op == "qr_parse" { return dbw_op_qr_parse(req)? }
-    if op == "qr_encode" { return dbw_op_qr_encode(req)? }
-    if op == "sas_code" { return dbw_op_sas_code(req)? }
     if op == "sync_derive_route" { return dbw_op_sync_derive_route(req)? }
     if op == "rbsr_init" { return dbw_op_rbsr_init(req)? }
     if op == "rbsr_step" { return dbw_op_rbsr_step(req)? }
     if op == "approval_match" { return dbw_op_approval_match(req)? }
-    if op == "ws_throttle_decode" { return dbw_op_ws_throttle_decode(req)? }
     if op == "vault_init" { return dbw_op_vault_init(req)? }
     if op == "vault_unlock_list" { return dbw_op_vault_unlock_list(req)? }
     if op == "vault_route" { return dbw_op_vault_route(req)? }
@@ -28,13 +24,10 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str needs { crypto.Crypto } fa
     if op == "vault_export_records" { return dbw_op_vault_export_records(req)? }
     if op == "vault_import_records" { return dbw_op_vault_import_records(req)? }
     if op == "vault_recover_verify" { return dbw_op_vault_recover_verify(req)? }
-    if op == "cpace_start" { return dbw_op_cpace_start(req)? }
-    if op == "cpace_finish" { return dbw_op_cpace_finish(req)? }
     if op == "ask_keygen" { return dbw_op_ask_keygen(req)? }
     if op == "ask_seal_request" { return dbw_op_ask_seal_request(req)? }
     if op == "ask_open_grant" { return dbw_op_ask_open_grant(req)? }
     if op == "ask_open_deny" { return dbw_op_ask_open_deny(req)? }
-    if op == "pair_code_parse" { return dbw_op_pair_code_parse(req)? }
     if op == "sync_seal_frame" { return dbw_op_sync_seal_frame(req)? }
     if op == "sync_open_frame" { return dbw_op_sync_open_frame(req)? }
     if op == "gen_password" { return dbw_op_gen_password(req)? }

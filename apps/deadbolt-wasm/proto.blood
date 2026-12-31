@@ -1,14 +1,10 @@
-/// Stateless live protocol ops for `deadbolt_wasm`: CPace PAKE, HPKE approval,
-/// 5-word pair-code parsing, and CMT-4 relay frame sealing (`caps: []`, prefix `dbw_`).
+/// Stateless live protocol ops for `deadbolt_wasm`: HPKE approval and CMT-4 relay frame
+/// sealing (`caps: []`, prefix `dbw_`).
 /// All ephemeral secret buffers are zeroized before return.
 namespace deadbolt_wasm
 
-priv const DBW_STATE_RAW: u8 = 0u8
 priv const DBW_STATE_SEALED: u8 = 1u8
-priv const DBW_CPACE_STATE_VER: u8 = 2u8
 priv const DBW_ASK_RAND_LEN: u64 = 96u64
-priv const DBW_CPACE_NONCE_DOMAIN: str = "deadbolt.v1.wasm-cpace-state-nonce"
-priv const DBW_CPACE_SYM_DOMAIN: str = "deadbolt.v1.cpace-confirm-sym"
 priv const DBW_ASK_NONCE_DOMAIN: str = "deadbolt.v1.wasm-ask-eph-nonce"
 
 priv fn dbw_derive_nonce24(domain: str, mat: [u8]) -> [u8; 24] fails { DbwErr } {
@@ -44,21 +40,6 @@ priv fn dbw_read_opt_key32(req: std.json.Value, key: str) -> (bool, [u8; 32]) fa
     }
 }
 
-priv fn dbw_read_opt_bool(req: std.json.Value, key: str) -> Option<bool> fails { DbwErr } {
-    match dbw_get_opt(req, key) {
-        .None | .Some(.Null) => Option.None,
-        _ => Option.Some { value: dbw_req_bool(req, key)? },
-    }
-}
-
-priv fn dbw_read_opt_hex(req: std.json.Value, key: str) -> Vec<u8> fails { DbwErr } {
-    match dbw_get_opt(req, key) {
-        .None | .Some(.Null) => [],
-        .Some(.Str { value }) => dbw_hex_decode(value)?,
-        _ => fail .InvalidInput,
-    }
-}
-
 priv fn dbw_ascii_lower_opt(s: str) -> Option<str> {
     let out: str = ""
     let i: u64 = 0u64
@@ -79,160 +60,6 @@ priv fn dbw_is_secret_field(name: str) -> bool {
         || low == "cvc" || low == "pin" || low == "totp" || low == "totp_seed" || low == "otp"
         || low == "card_number" || low == "number" || low == "recovery_key"
         || low == "recovery_codes" || low == "passkey_key" || low == "ssh_key"
-}
-
-/// Starts a CPace exchange and returns `{ msg_hex, state_hex }`.
-/// When `session_key_hex` is supplied, `state_hex` is sealed with CMT-4 so JS never sees raw scalar state.
-pub fn dbw_op_cpace_start(req: std.json.Value) -> str fails { DbwErr } {
-    let pw_str = dbw_req_str(req, "password")?
-    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
-    defer pw.zeroize()
-    if pw.len() == 0u64 { fail .InvalidInput }
-    let sid_vec = dbw_hex_decode(dbw_req_str(req, "sid_hex")?)?
-    let sid = std.bytes.Bytes.from_vec(move sid_vec)
-    defer sid.zeroize()
-    if sid.len() < db_crypto.CPACE_MIN_SID_LEN { fail .InvalidInput }
-    let scalar = dbw_hex_32(dbw_req_str(req, "rand_hex")?)?
-    defer db_crypto.wipe_bytes(mut scalar)
-    let (has_sk, sk) = dbw_read_opt_key32(req, "session_key_hex")?
-    defer db_crypto.wipe_bytes(mut sk)
-    let is_init: bool = match dbw_read_opt_bool(req, "is_initiator")? {
-        .Some { value } => value,
-        .None => true,
-    }
-    let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
-
-    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
-    let (st, msg) = try {
-        db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), b"", scalar)?
-    } catch { _ => fail .Crypto }
-    db_crypto.cpace_wipe(mut st)
-
-    let plain = std.bytes.Bytes.with_capacity(2u64 + 32u64 + 32u64 + 8u64 + sid.len() + pw.len())
-    defer plain.zeroize()
-    plain.push_byte(DBW_CPACE_STATE_VER)
-    plain.push_byte(if is_init { 1u8 } else { 0u8 })
-    plain.push_bytes(scalar)
-    plain.push_bytes(msg)
-    dbw_push_lp_bytes(mut plain, sid.view_of())?
-    dbw_push_lp_bytes(mut plain, pw.view_of())?
-
-    let state_hex: str = if has_sk {
-        let nmat = std.bytes.Bytes.with_capacity(32u64 + plain.len())
-        defer nmat.zeroize()
-        nmat.push_bytes(sk)
-        nmat.push_bytes(plain.view_of())
-        let nonce24 = dbw_derive_nonce24(DBW_CPACE_NONCE_DOMAIN, nmat.view_of())?
-        let sealed = dbw_seal_local(sk, nonce24, b"deadbolt.v1.wasm-cpace-state", plain.view_of())?
-        dbw_hex_encode(sealed.view_of())
-    } else {
-        let raw = std.bytes.Bytes.with_capacity(1u64 + plain.len())
-        defer raw.zeroize()
-        raw.push_byte(DBW_STATE_RAW)
-        raw.push_bytes(plain.view_of())
-        dbw_hex_encode(raw.view_of())
-    }
-
-    let out: str = "\"msg_hex\":"
-    out.push(dbw_jstr(dbw_hex_encode(msg)))
-    out.push(",\"state_hex\":")
-    out.push(dbw_jstr(state_hex))
-    dbw_ok_json(out)
-}
-
-/// Finishes a CPace exchange, returning `iskm_hex`, symmetric `confirm_hex`,
-/// and directional `my_confirm_hex` / `peer_confirm_hex`.
-pub fn dbw_op_cpace_finish(req: std.json.Value) -> str fails { DbwErr } {
-    let state_vec = dbw_hex_decode(dbw_req_str(req, "state_hex")?)?
-    let state_raw = std.bytes.Bytes.from_vec(move state_vec)
-    defer state_raw.zeroize()
-    let sv: [u8] = state_raw.view_of()
-    if sv.len() < 2u64 { fail .Corrupt }
-    let (has_sk, sk) = dbw_read_opt_key32(req, "session_key_hex")?
-    defer db_crypto.wipe_bytes(mut sk)
-    let peer_msg = dbw_hex_32(dbw_req_str(req, "peer_msg_hex")?)?
-    let req_init = dbw_read_opt_bool(req, "is_initiator")?
-    let ad = std.bytes.Bytes.from_vec(dbw_read_opt_hex(req, "ad_hex")?)
-    defer ad.zeroize()
-    let peer_ad = std.bytes.Bytes.from_vec(dbw_read_opt_hex(req, "peer_ad_hex")?)
-    defer peer_ad.zeroize()
-
-    let plain_vec: Vec<u8> = if sv[0u64] == DBW_STATE_SEALED {
-        if !has_sk { fail .Auth }
-        dbw_open_local(sv, sk, b"deadbolt.v1.wasm-cpace-state")?
-    } else if sv[0u64] == DBW_STATE_RAW {
-        if has_sk { fail .Auth }
-        let copy = std.bytes.Bytes.with_capacity(sv.len() - 1u64)
-        errdefer copy.zeroize()
-        copy.push_bytes(sv[1u64..sv.len()])
-        copy.into_vec()
-    } else {
-        fail .Corrupt
-    }
-    let plain = std.bytes.Bytes.from_vec(move plain_vec)
-    defer plain.zeroize()
-    let pv: [u8] = plain.view_of()
-    if pv.len() < 66u64 || pv[0u64] != DBW_CPACE_STATE_VER || pv[1u64] > 1u8 { fail .Corrupt }
-    let is_init: bool = pv[1u64] == 1u8
-    if req_init is .Some { value } && value != is_init { fail .InvalidInput }
-    let scalar = dbw_copy_32(pv, 2u64)
-    defer db_crypto.wipe_bytes(mut scalar)
-    let my_msg = dbw_copy_32(pv, 34u64)
-    let pos: u64 = 66u64
-    let sid_vec = dbw_read_lp_bytes(pv, mut pos)?
-    let sid = std.bytes.Bytes.from_vec(move sid_vec)
-    defer sid.zeroize()
-    let pw_vec = dbw_read_lp_bytes(pv, mut pos)?
-    let pw = std.bytes.Bytes.from_vec(move pw_vec)
-    defer pw.zeroize()
-    if pos != pv.len() || sid.len() < db_crypto.CPACE_MIN_SID_LEN { fail .Corrupt }
-    if pw.len() == 0u64 { fail .InvalidInput }
-
-    let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
-    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
-    let (st, re_msg) = try {
-        db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), ad.view_of(), scalar)?
-    } catch { _ => fail .Crypto }
-    if !db_crypto.ct_eq(re_msg, my_msg) {
-        db_crypto.cpace_wipe(mut st)
-        fail .Corrupt
-    }
-    let isk = try { db_crypto.cpace_finish(mut st, peer_msg, peer_ad.view_of())? } catch { _ => fail .Crypto }
-    defer db_crypto.wipe_bytes(mut isk)
-
-    let ya: [u8; 32] = if is_init { my_msg } else { peer_msg }
-    let yb: [u8; 32] = if is_init { peer_msg } else { my_msg }
-    let tags = try { db_crypto.cpace_confirm_tags(isk, ya, yb)? } catch { _ => fail .Crypto }
-    defer db_crypto.wipe_bytes(mut tags.kc_i)
-    defer db_crypto.wipe_bytes(mut tags.kc_r)
-    let kc_i: [u8; 32] = tags.kc_i
-    let kc_r: [u8; 32] = tags.kc_r
-    defer db_crypto.wipe_bytes(mut kc_i)
-    defer db_crypto.wipe_bytes(mut kc_r)
-    let sym_mat: [u8; 64] = [0u8; 64]
-    defer db_crypto.wipe_bytes(mut sym_mat)
-    let i: u64 = 0u64
-    while i < 32u64 {
-        sym_mat[i] = kc_i[i]
-        sym_mat[32u64 + i] = kc_r[i]
-        i += 1u64
-    }
-    let confirm = try { db_crypto.blake3_derive_key(DBW_CPACE_SYM_DOMAIN, sym_mat)? } catch { _ => fail .Crypto }
-    defer db_crypto.wipe_bytes(mut confirm)
-    let my_tag: [u8; 32] = if is_init { kc_i } else { kc_r }
-    let peer_tag: [u8; 32] = if is_init { kc_r } else { kc_i }
-    defer db_crypto.wipe_bytes(mut my_tag)
-    defer db_crypto.wipe_bytes(mut peer_tag)
-
-    let out: str = "\"iskm_hex\":"
-    out.push(dbw_jstr(dbw_hex_encode(isk)))
-    out.push(",\"confirm_hex\":")
-    out.push(dbw_jstr(dbw_hex_encode(confirm)))
-    out.push(",\"my_confirm_hex\":")
-    out.push(dbw_jstr(dbw_hex_encode(my_tag)))
-    out.push(",\"peer_confirm_hex\":")
-    out.push(dbw_jstr(dbw_hex_encode(peer_tag)))
-    dbw_ok_json(out)
 }
 
 /// Generates an Ed25519 request-only ask keypair and 16-byte BLAKE3 fingerprint of `ask_pk`.
@@ -396,18 +223,6 @@ pub fn dbw_op_ask_open_deny(req: std.json.Value) -> str needs { crypto.Crypto } 
     out.push(dbw_jstr(dbw_hex_encode(deny.req_id)))
     out.push(",\"reason\":")
     out.push(dbw_jstr(deny.reason))
-    dbw_ok_json(out)
-}
-
-/// Strictly parses `XXXX.w1-w2-w3-w4-w5` (40-bit CPace code) via `db_sync`.
-pub fn dbw_op_pair_code_parse(req: std.json.Value) -> str fails { DbwErr } {
-    let code = dbw_req_str(req, "code")?
-    let (tag, phrase) = try { db_sync.pr_code_parse(code)? } catch { _ => fail .InvalidInput }
-    let room_id = try { db_sync.pr_code_room_id(tag)? } catch { _ => fail .Crypto }
-    let out: str = "\"room_id_hex\":"
-    out.push(dbw_jstr(dbw_hex_encode(room_id)))
-    out.push(",\"words_str\":")
-    out.push(dbw_jstr(phrase))
     dbw_ok_json(out)
 }
 

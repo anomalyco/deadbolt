@@ -111,25 +111,10 @@ test "dbwt_blake3_and_templates_and_retry" {
     }
 }
 
-test "dbwt_qr_sas_route_rbsr_approval_throttle" {
+test "dbwt_route_rbsr_approval" {
     provide { crypto.Unaudited } {
         let psk = dbwt_repeat_hex("11", 32u64)
-        let room = dbwt_repeat_hex("22", 16u64)
         let hpk = dbwt_repeat_hex("33", 32u64)
-        let enc = dbwt_call_str("{\"op\":\"qr_encode\",\"psk_hex\":\"$psk\",\"room_id_hex\":\"$room\",\"relay_hint\":\"wss://relay.example\",\"host_pk_hash_hex\":\"$hpk\"}")
-        assert dbwt_json_ok(enc)
-        let uri = dbwt_json_str(enc, "uri")
-        let dec = dbwt_call_str("{\"op\":\"qr_parse\",\"uri\":\"$uri\"}")
-        assert dbwt_json_ok(dec)
-        assert dbwt_json_str(dec, "psk_hex") == psk
-        assert dbwt_json_str(dec, "room_id_hex") == room
-        assert dbwt_json_str(dec, "relay_hint") == "wss://relay.example"
-        assert dbwt_json_str(dec, "host_pk_hash_hex") == hpk
-
-        let sas = dbwt_call_str("{\"op\":\"sas_code\",\"handshake_hash_hex\":\"$psk\"}")
-        assert dbwt_json_ok(sas)
-        assert dbwt_json_str(sas, "sas").len() == 6u64
-
         let rt = dbwt_call_str("{\"op\":\"sync_derive_route\",\"k_epoch_hex\":\"$psk\",\"vault_id_hex\":\"$hpk\"}")
         assert dbwt_json_ok(rt)
         assert dbwt_json_str(rt, "route_id_hex").len() == 64u64
@@ -145,11 +130,6 @@ test "dbwt_qr_sas_route_rbsr_approval_throttle" {
 
         let am = dbwt_call_str("{\"op\":\"approval_match\",\"query\":\"git\",\"title\":\"GitHub\",\"username\":\"alice\",\"url\":\"https://github.com\",\"tags\":[\"dev\"]}")
         assert dbwt_json_ok(am)
-
-        // 0x54 || u64_le(5000 = 0x1388) || "busy" (62757379)
-        let th = dbwt_call_str("{\"op\":\"ws_throttle_decode\",\"payload_hex\":\"54881300000000000062757379\"}")
-        assert dbwt_json_ok(th)
-        assert dbwt_json_str(th, "reason") == "busy"
     }
 }
 
@@ -240,75 +220,6 @@ test "dbwt_vault_lifecycle_and_recovery" {
         let huge_res = dbwt_call_str(huge_req)
         assert !dbwt_json_ok(huge_res)
         assert dbwt_json_str(huge_res, "error") == "input too large"
-    }
-}
-
-test "dbwt_cpace_roundtrip_and_seal_guards" {
-    provide { crypto.Unaudited } {
-        let sid = dbwt_repeat_hex("ab", 16u64)
-        let r_i = dbwt_repeat_hex("11", 32u64)
-        let r_r = dbwt_repeat_hex("22", 32u64)
-        let sk_i = dbwt_repeat_hex("33", 32u64)
-        let sk_r = dbwt_repeat_hex("44", 32u64)
-        let bad_sk = dbwt_repeat_hex("55", 32u64)
-
-        // Reject empty session_key_hex and empty password.
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}"))
-
-        let si = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}")
-        let si_alt = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-adult\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}")
-        let sr = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_r\",\"session_key_hex\":\"$sk_r\",\"is_initiator\":false}")
-        assert dbwt_json_ok(si_alt)
-        let st_i_alt = dbwt_json_str(si_alt, "state_hex")
-        assert dbwt_json_ok(si)
-        assert dbwt_json_ok(sr)
-        let msg_i = dbwt_json_str(si, "msg_hex")
-        let st_i = dbwt_json_str(si, "state_hex")
-        let msg_r = dbwt_json_str(sr, "msg_hex")
-        let st_r = dbwt_json_str(sr, "state_hex")
-        assert msg_i.len() == 64u64
-        assert msg_r.len() == 64u64
-        assert st_i.starts_with("01")
-        // SIV-style nonce derivation: different password under same (sk, rand, sid) yields distinct nonce.
-        let n_i: view str = st_i[2u64..50u64]
-        let n_alt: view str = st_i_alt[2u64..50u64]
-        let n_i_s: str = ""
-        n_i_s.push(n_i)
-        let n_alt_s: str = ""
-        n_alt_s.push(n_alt)
-        assert n_i_s != n_alt_s
-
-        // Wrong session key, empty session key, role mismatch, and raw state with empty password fail.
-        let bad_fin = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$bad_sk\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
-        assert !dbwt_json_ok(bad_fin)
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"\",\"peer_msg_hex\":\"$msg_r\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":false}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"is_initiator\":true}"))
-        let empty_pw_state: str = "000201$r_i$msg_i"
-        empty_pw_state.push("10000000$sid")
-        empty_pw_state.push("00000000")
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$empty_pw_state\",\"peer_msg_hex\":\"$msg_r\"}"))
-
-        let fi = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
-        let fr = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"is_initiator\":false}")
-        assert dbwt_json_ok(fi)
-        assert dbwt_json_ok(fr)
-        assert dbwt_json_str(fi, "iskm_hex").len() == 128u64
-        assert dbwt_json_str(fi, "iskm_hex") == dbwt_json_str(fr, "iskm_hex")
-        assert dbwt_json_str(fi, "confirm_hex") == dbwt_json_str(fr, "confirm_hex")
-        assert dbwt_json_str(fi, "my_confirm_hex") == dbwt_json_str(fr, "peer_confirm_hex")
-        assert dbwt_json_str(fi, "peer_confirm_hex") == dbwt_json_str(fr, "my_confirm_hex")
-
-        // Role omitted defaults to encoded state role; optional ad_hex / peer_ad_hex bind handshake hash.
-        let fi_omitted = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\"}")
-        assert dbwt_json_ok(fi_omitted)
-        assert dbwt_json_str(fi_omitted, "iskm_hex") == dbwt_json_str(fi, "iskm_hex")
-        let fi_ad = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"ad_hex\":\"cafe\",\"peer_ad_hex\":\"babe\"}")
-        let fr_ad = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"ad_hex\":\"babe\",\"peer_ad_hex\":\"cafe\"}")
-        assert dbwt_json_ok(fi_ad) && dbwt_json_ok(fr_ad)
-        assert dbwt_json_str(fi_ad, "iskm_hex") == dbwt_json_str(fr_ad, "iskm_hex")
-        assert dbwt_json_str(fi_ad, "iskm_hex") != dbwt_json_str(fi, "iskm_hex")
     }
 }
 
@@ -452,24 +363,8 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
     }
 }
 
-test "dbwt_pair_code_parse_and_sync_frame" {
+test "dbwt_sync_frame" {
     provide { crypto.Unaudited } {
-        let ok = dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"ab23.Able-ACID-actor-adapt-cricket\"}")
-        assert dbwt_json_ok(ok)
-        assert dbwt_json_str(ok, "room_id_hex").len() == 32u64
-        assert dbwt_json_str(ok, "words_str") == "able-acid-actor-adapt-cricket"
-
-        // Uppercase and lowercase yield identical room_id_hex.
-        let ok2 = dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-cricket\"}")
-        assert dbwt_json_str(ok, "room_id_hex") == dbwt_json_str(ok2, "room_id_hex")
-
-        // Invalid codes rejected.
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB01.able-acid-actor-adapt-admit\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23-able-acid-actor-adapt-admit\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-zzz\"}"))
-        assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\" AB23.able-acid-actor-adapt-admit\"}"))
-
         let k = dbwt_repeat_hex("aa", 32u64)
         let n = dbwt_repeat_hex("bb", 24u64)
         let sealed = dbwt_call_str("{\"op\":\"sync_seal_frame\",\"key_hex\":\"$k\",\"nonce_hex\":\"$n\",\"aad_hex\":\"616164\",\"plaintext_hex\":\"68656c6c6f\"}")
