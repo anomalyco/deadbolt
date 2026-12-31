@@ -1,5 +1,6 @@
 /// Rune's OpenCode theme uses Inter at 440 and 530 with larger optical
-/// sizes for headings. CoreText file registrations name a single face.
+/// sizes for headings. Bundled TTFs are registered per face slot from the
+/// executable directory, with native OS font fallbacks when absent.
 namespace deadbolt_ui
 
 priv const DUI_BODY: u8 = ui.FACE_USER
@@ -20,24 +21,48 @@ priv const DUI_HINT: u8 = ui.FACE_USER + 14
 priv const DUI_MONO_HINT: u8 = ui.FACE_USER + 15
 priv const DUI_SUBHEADING: u8 = ui.FACE_USER + 16
 
+priv fn dui_font_file(mut sh: ui.Window, slot: u8, dir: str, file: str, weight: u8) -> bool needs { ui.WindowHost } {
+    sh.font(slot, deadbolt.hx_join_path(dir, file), weight)
+}
+
 priv fn dui_register_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
-    if !sh.font(DUI_BODY, "$dir/Book.ttf", 0) { return false }
-    sh.font(DUI_MEDIUM, "$dir/Medium.ttf", 1) &&
-        sh.font(DUI_HEADING, "$dir/Title.ttf", 2) &&
-        sh.font(DUI_WORDMARK, "$dir/Wordmark.ttf", 2) &&
-        sh.font(DUI_MONO, "$dir/Mono.ttf", 0) &&
-        sh.font(DUI_TEXT, "$dir/Text.ttf", 0) &&
-        sh.font(DUI_FACT, "$dir/Fact.ttf", 0) &&
-        sh.font(DUI_CAPTION, "$dir/Caption.ttf", 1) &&
-        sh.font(DUI_SMALL, "$dir/Small.ttf", 0) &&
-        sh.font(DUI_WELCOME, "$dir/Welcome.ttf", 2) &&
-        sh.font(DUI_SECTION, "$dir/Section.ttf", 2) &&
-        sh.font(DUI_BADGE, "$dir/Badge.ttf", 1) &&
-        sh.font(DUI_ABOUT, "$dir/About.ttf", 0) &&
-        sh.font(DUI_LABEL, "$dir/Label.ttf", 1) &&
-        sh.font(DUI_HINT, "$dir/Hint.ttf", 0) &&
-        sh.font(DUI_MONO_HINT, "$dir/MonoHint.ttf", 0) &&
-        sh.font(DUI_SUBHEADING, "$dir/Subheading.ttf", 1)
+    if !dui_font_file(mut sh, DUI_BODY, dir, "Book.ttf", 0) { return false }
+    dui_font_file(mut sh, DUI_MEDIUM, dir, "Medium.ttf", 1) &&
+        dui_font_file(mut sh, DUI_HEADING, dir, "Title.ttf", 2) &&
+        dui_font_file(mut sh, DUI_WORDMARK, dir, "Wordmark.ttf", 2) &&
+        dui_font_file(mut sh, DUI_MONO, dir, "Mono.ttf", 0) &&
+        dui_font_file(mut sh, DUI_TEXT, dir, "Text.ttf", 0) &&
+        dui_font_file(mut sh, DUI_FACT, dir, "Fact.ttf", 0) &&
+        dui_font_file(mut sh, DUI_CAPTION, dir, "Caption.ttf", 1) &&
+        dui_font_file(mut sh, DUI_SMALL, dir, "Small.ttf", 0) &&
+        dui_font_file(mut sh, DUI_WELCOME, dir, "Welcome.ttf", 2) &&
+        dui_font_file(mut sh, DUI_SECTION, dir, "Section.ttf", 2) &&
+        dui_font_file(mut sh, DUI_BADGE, dir, "Badge.ttf", 1) &&
+        dui_font_file(mut sh, DUI_ABOUT, dir, "About.ttf", 0) &&
+        dui_font_file(mut sh, DUI_LABEL, dir, "Label.ttf", 1) &&
+        dui_font_file(mut sh, DUI_HINT, dir, "Hint.ttf", 0) &&
+        dui_font_file(mut sh, DUI_MONO_HINT, dir, "MonoHint.ttf", 0) &&
+        dui_font_file(mut sh, DUI_SUBHEADING, dir, "Subheading.ttf", 1)
+}
+
+priv fn dui_load_fallback_fonts(mut sh: ui.Window, text: str, display: str, mono: str, mono_alt: str) needs { ui.WindowHost } {
+    let _ = sh.font(DUI_BODY, text, 0)
+    let _ = sh.font(DUI_MEDIUM, text, 1)
+    let _ = sh.font(DUI_HEADING, display, 2)
+    let _ = sh.font(DUI_WORDMARK, display, 2)
+    if !sh.font(DUI_MONO, mono, 0) && mono_alt.len() > 0 { let _ = sh.font(DUI_MONO, mono_alt, 0) }
+    let _ = sh.font(DUI_TEXT, text, 0)
+    let _ = sh.font(DUI_FACT, text, 0)
+    let _ = sh.font(DUI_CAPTION, text, 1)
+    let _ = sh.font(DUI_SMALL, text, 0)
+    let _ = sh.font(DUI_WELCOME, display, 2)
+    let _ = sh.font(DUI_SECTION, text, 2)
+    let _ = sh.font(DUI_BADGE, text, 1)
+    let _ = sh.font(DUI_ABOUT, text, 0)
+    let _ = sh.font(DUI_LABEL, text, 1)
+    let _ = sh.font(DUI_HINT, text, 0)
+    if !sh.font(DUI_MONO_HINT, mono, 0) && mono_alt.len() > 0 { let _ = sh.font(DUI_MONO_HINT, mono_alt, 0) }
+    let _ = sh.font(DUI_SUBHEADING, display, 1)
 }
 
 priv fn dui_load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc } {
@@ -48,27 +73,29 @@ priv fn dui_load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc } {
         let bundle = dui_slice_str(path, 0, path.len() - suffix.len())
         if dui_register_fonts(mut sh, "$bundle/Resources/Fonts") { return }
     }
+    let exe_dir = deadbolt.hx_parent_dir(path)
+    if exe_dir.len() > 0 {
+        if dui_register_fonts(mut sh, deadbolt.hx_join_path(exe_dir, "fonts")) { return }
+        if deadbolt.hx_basename(exe_dir) == ".build" {
+            let root = deadbolt.hx_parent_dir(exe_dir)
+            if root.len() > 0 && dui_register_fonts(mut sh, deadbolt.hx_join_path(root, "apps/deadbolt-ui/fonts")) {
+                return
+            }
+        }
+    }
     for tail in ["/.build/deadbolt-ui", "/.build/Deadbolt.app/Contents/MacOS/Deadbolt"] {
         if path.ends_with(tail) {
             let root = dui_slice_str(path, 0, path.len() - tail.len())
             if dui_register_fonts(mut sh, "$root/apps/deadbolt-ui/fonts") { return }
         }
     }
-    let _ = sh.font(DUI_BODY, "SF Pro Text", 0)
-    let _ = sh.font(DUI_MEDIUM, "SF Pro Text", 1)
-    let _ = sh.font(DUI_HEADING, "SF Pro Display", 2)
-    let _ = sh.font(DUI_WORDMARK, "SF Pro Display", 2)
-    let _ = sh.font(DUI_MONO, "Menlo", 0)
-    let _ = sh.font(DUI_TEXT, "SF Pro Text", 0)
-    let _ = sh.font(DUI_FACT, "SF Pro Text", 0)
-    let _ = sh.font(DUI_CAPTION, "SF Pro Text", 1)
-    let _ = sh.font(DUI_SMALL, "SF Pro Text", 0)
-    let _ = sh.font(DUI_WELCOME, "SF Pro Display", 2)
-    let _ = sh.font(DUI_SECTION, "SF Pro Text", 2)
-    let _ = sh.font(DUI_BADGE, "SF Pro Text", 1)
-    let _ = sh.font(DUI_ABOUT, "SF Pro Text", 0)
-    let _ = sh.font(DUI_LABEL, "SF Pro Text", 1)
-    let _ = sh.font(DUI_HINT, "SF Pro Text", 0)
-    let _ = sh.font(DUI_MONO_HINT, "Menlo", 0)
-    let _ = sh.font(DUI_SUBHEADING, "SF Pro Display", 1)
+    if std.os.target() is .Windows {
+        if sh.font(DUI_BODY, "Segoe UI Variable Text", 0) {
+            dui_load_fallback_fonts(mut sh, "Segoe UI Variable Text", "Segoe UI Variable Display", "Cascadia Mono", "Consolas")
+        } else {
+            dui_load_fallback_fonts(mut sh, "Segoe UI", "Segoe UI", "Consolas", "")
+        }
+        return
+    }
+    dui_load_fallback_fonts(mut sh, "SF Pro Text", "SF Pro Display", "Menlo", "")
 }

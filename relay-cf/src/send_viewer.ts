@@ -230,6 +230,7 @@ export function renderSendViewerHtml(id: string): string {
   let isHidden = false;
   let copyTimer = 0;
   let wasmPromise = null;
+  let activeWasm = null;
 
   function setStatus(msg) {
     if (!msg) { statusEl.hidden = true; statusEl.textContent = ""; return; }
@@ -264,7 +265,7 @@ export function renderSendViewerHtml(id: string): string {
 
   function loadWasm() {
     if (!wasmPromise) {
-      wasmPromise = fetch("/s/deadbolt.wasm", { credentials: "omit" })
+      const next = fetch("/s/deadbolt.wasm", { credentials: "omit" })
         .then((r) => {
           if (!r.ok) throw new Error("Failed to load decryption module (" + r.status + ").");
           return r.arrayBuffer();
@@ -277,23 +278,35 @@ export function renderSendViewerHtml(id: string): string {
             throw new Error("Decryption module is missing required exports.");
           }
           if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+          activeWasm = e;
           return e;
         })
-        .catch((err) => { wasmPromise = null; throw err; });
+        .catch((err) => { if (wasmPromise === next) wasmPromise = null; throw err; });
+      wasmPromise = next;
     }
     return wasmPromise;
   }
 
   function dbwCall(e, req) {
+    let trapped = false;
+    let failed = false;
+    const retire = () => {
+      trapped = true;
+      if (activeWasm === e) { activeWasm = null; wasmPromise = null; }
+    };
     const alloc = (sz, al) => {
-      const p = e.blood_alloc(sz, al) >>> 0;
+      let p;
+      try { p = e.blood_alloc(sz, al) >>> 0; } catch (err) { retire(); throw err; }
       if (!p) throw new Error("Out of memory in decryption module.");
       return p;
     };
-    const wipeFree = (p, sz) => {
-      if (!p) return;
+    const wipe = (p, sz) => {
+      if (!p || p < 0 || sz < 0 || p + sz > e.memory.buffer.byteLength) return;
       new Uint8Array(e.memory.buffer, p, sz).fill(0);
-      e.blood_free(p, sz);
+    };
+    const free = (p, sz, suppress) => {
+      if (!p || trapped) return;
+      try { e.blood_free(p, sz); } catch (err) { retire(); if (!suppress) throw err; }
     };
     const reqBytes = enc.encode(JSON.stringify(req));
     const reqLen = reqBytes.byteLength;
@@ -309,25 +322,40 @@ export function renderSendViewerHtml(id: string): string {
         outCap = cap;
         outPtr = alloc(outCap, 1);
         new DataView(e.memory.buffer, wrPtr, 8).setBigUint64(0, 0n, true);
-        const rc = e.dbw_call(reqPtr, reqLen, outPtr, outCap, wrPtr);
+        let rc;
+        try { rc = e.dbw_call(reqPtr, reqLen, outPtr, outCap, wrPtr); } catch (err) { retire(); throw err; }
         const written = Number(new DataView(e.memory.buffer, wrPtr, 8).getBigUint64(0, true));
         if (rc === 0) {
           if (written < 0 || written > outCap) throw new Error("Invalid decryption response length.");
           const copy = new Uint8Array(written);
           copy.set(new Uint8Array(e.memory.buffer, outPtr, written));
-          wipeFree(outPtr, outCap); outPtr = 0; outCap = 0;
-          try { return JSON.parse(dec.decode(copy)); } finally { copy.fill(0); }
+          const prevPtr = outPtr, prevCap = outCap;
+          outPtr = 0; outCap = 0;
+          wipe(prevPtr, prevCap);
+          try { free(prevPtr, prevCap, false); return JSON.parse(dec.decode(copy)); } finally { copy.fill(0); }
         }
-        wipeFree(outPtr, outCap); outPtr = 0; outCap = 0;
-        if (rc === 2 && written > cap && written <= MAX_RESP_BYTES) { cap = written; continue; }
+        if (rc === 2 && written > cap && written <= MAX_RESP_BYTES) {
+          const prevPtr = outPtr, prevCap = outCap;
+          outPtr = 0; outCap = 0;
+          wipe(prevPtr, prevCap);
+          free(prevPtr, prevCap, false);
+          cap = written;
+          continue;
+        }
         throw new Error("Decryption module returned status " + rc + ".");
       }
       throw new Error("Decryption response exceeded buffer limit.");
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
       reqBytes.fill(0);
-      wipeFree(outPtr, outCap);
-      wipeFree(wrPtr, 8);
-      wipeFree(reqPtr, reqAlloc);
+      wipe(outPtr, outCap);
+      wipe(wrPtr, 8);
+      wipe(reqPtr, reqAlloc);
+      free(outPtr, outCap, failed);
+      free(wrPtr, 8, failed);
+      free(reqPtr, reqAlloc, failed);
     }
   }
 

@@ -332,16 +332,40 @@ test "vr_default_path_precedence" {
     } {
         std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
         std.sys.Env.TestControl.unset("HOME")
+        std.sys.Env.TestControl.unset("APPDATA")
+        std.sys.Env.TestControl.unset("LOCALAPPDATA")
+        std.sys.Env.TestControl.unset("USERPROFILE")
         assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
 
-        std.sys.Env.TestControl.set("HOME", "/home/tester")
-        assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+        if std.os.target() is .Windows {
+            std.sys.Env.TestControl.set("USERPROFILE", "C:\\Users\\tester")
+            assert vr_default_path()? == "C:\\Users\\tester\\.config\\deadbolt\\vaults.dbv"
 
-        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
-        assert vr_default_path()? == "/etc/deadbolt/vaults.dbv"
+            std.sys.Env.TestControl.set("LOCALAPPDATA", "C:\\Users\\tester\\AppData\\Local")
+            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Local\\deadbolt\\vaults.dbv"
 
-        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
-        assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+            std.sys.Env.TestControl.set("APPDATA", "C:\\Users\\tester\\AppData\\Roaming")
+            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Roaming\\deadbolt\\vaults.dbv"
+
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "D:\\custom\\vaults.dbv")
+            assert vr_default_path()? == "D:\\custom\\vaults.dbv"
+
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
+            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Roaming\\deadbolt\\vaults.dbv"
+
+            std.sys.Env.TestControl.unset("APPDATA")
+            std.sys.Env.TestControl.unset("LOCALAPPDATA")
+            std.sys.Env.TestControl.unset("USERPROFILE")
+        } else {
+            std.sys.Env.TestControl.set("HOME", "/home/tester")
+            assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
+            assert vr_default_path()? == "/etc/deadbolt/vaults.dbv"
+
+            std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
+            assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+        }
 
         std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
         std.sys.Env.TestControl.unset("HOME")
@@ -357,6 +381,9 @@ test "vr_resolve_vault_precedence_and_fallback" {
         std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
         std.sys.Env.TestControl.unset("DEADBOLT_VAULT")
         std.sys.Env.TestControl.unset("HOME")
+        std.sys.Env.TestControl.unset("APPDATA")
+        std.sys.Env.TestControl.unset("LOCALAPPDATA")
+        std.sys.Env.TestControl.unset("USERPROFILE")
         // Unset HOME + DEADBOLT_REGISTRY falls back to "." without reading ./vaults.dbv.
         vr_add("vaults.dbv", "cwd", "/cwd/vault")?
         vr_use("vaults.dbv", "cwd")?

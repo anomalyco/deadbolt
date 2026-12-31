@@ -55,34 +55,20 @@ priv fn str_verify_hash(data: [u8], expected: db_vault.BlobHash) fails { StoreEr
 }
 
 priv fn str_parent(path: str) -> str {
-    let i: u64 = path.len()
-    while i > 0u64 {
-        i = i - 1u64
-        if path.byte(i) == 47u8 {
-            if i == 0u64 {
-                return "/"
-            }
-            let prefix: view str = path[0..i]
-            let out: str = ""
-            out.push(prefix)
-            return out
-        }
+    let flavor = std.path.host_flavor()
+    if path != "." && std.path.is_root_in(flavor, path) {
+        return std.path.trim_dir_in(flavor, path)
     }
-    ""
+    std.path.parent_in(flavor, path) ?? ""
 }
 
 priv fn str_basename(path: str) -> str {
-    let i: u64 = path.len()
-    while i > 0u64 {
-        i = i - 1u64
-        if path.byte(i) == 47u8 {
-            let tail: view str = path[i + 1u64..path.len()]
-            let out: str = ""
-            out.push(tail)
-            return out
-        }
+    let n: u64 = path.len()
+    let flavor = std.path.host_flavor()
+    if n == 0u64 || std.path.is_sep_in(flavor, path.byte(n - 1u64)) {
+        return ""
     }
-    path.clone()
+    std.path.file_name_in(flavor, path) ?? ""
 }
 
 priv fn str_dir_or_dot(dir: str) -> str {
@@ -90,14 +76,7 @@ priv fn str_dir_or_dot(dir: str) -> str {
 }
 
 priv fn str_trim_root(root: str) -> str {
-    let end: u64 = root.len()
-    while end > 1u64 && root.byte(end - 1u64) == 47u8 {
-        end = end - 1u64
-    }
-    let prefix: view str = root[0..end]
-    let out: str = ""
-    out.push(prefix)
-    out
+    std.path.trim_dir_in(std.path.host_flavor(), root)
 }
 
 priv fn str_sync_dir(dir: str) needs { std.sys.Fs } fails { StoreError } {
@@ -163,7 +142,7 @@ priv fn str_mkdir_or_exists(path: str) -> bool needs { std.sys.Fs } fails { Stor
 /// Ensure `path` exists as a non-symlink directory, creating missing ancestors with mode `0o700`.
 /// Returns `true` iff this call created the leaf directory `path`.
 priv fn str_ensure_dir(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
-    if path == "/" || path == "." {
+    if std.path.is_root_in(std.path.host_flavor(), path) {
         if !str_stat_is_dir(path)? { fail StoreError.Io }
         return false
     }

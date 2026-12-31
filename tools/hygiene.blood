@@ -1,0 +1,244 @@
+/// Shared static hygiene checks for `check-all` and CI (replaces `scripts/check-hygiene.sh`).
+///
+/// Scans `.blood` files in pure Blood with no external `grep`, failing closed on missing
+/// targets, empty directory prefixes, broken symlinks, invalid UTF-8, or I/O errors.
+namespace tools
+
+@derive(Copy, std.Eq)
+priv enum HyRule {
+    NoUnsafe
+    NoReveal
+    NoHostService
+    NoFfiManifest
+}
+
+priv fn hy_is_ident(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_'
+}
+
+priv fn hy_is_space(b: u8) -> bool {
+    std.text.is_ascii_space(b) || b == 11u8 || b == 12u8
+}
+
+priv fn hy_skip_space(line: str, start: u64) -> u64 {
+    let i = start
+    while i < line.len() && hy_is_space(line.byte(i)) { i += 1 }
+    i
+}
+
+priv fn hy_eq_at(line: str, at: u64, lit: str) -> bool {
+    if at + lit.len() > line.len() { return false }
+    for k in 0..lit.len() {
+        if line.byte(at + k) != lit.byte(k) { return false }
+    }
+    true
+}
+
+priv fn hy_left_boundary(line: str, at: u64) -> bool {
+    at == 0 || !hy_is_ident(line.byte(at - 1))
+}
+
+priv fn hy_right_boundary(line: str, end: u64) -> bool {
+    end >= line.len() || !hy_is_ident(line.byte(end))
+}
+
+priv fn hy_is_comment_line(line: str) -> bool {
+    let i = hy_skip_space(line, 0)
+    hy_eq_at(line, i, "//")
+}
+
+/// Matches `(^|[^[:alnum:]_])<word>([^[:alnum:]_]|$)`.
+priv fn hy_has_word(line: str, word: str) -> bool {
+    if word.len() > line.len() { return false }
+    let limit = line.len() - word.len()
+    for i in 0..=limit {
+        if hy_left_boundary(line, i) && hy_eq_at(line, i, word) && hy_right_boundary(line, i + word.len()) {
+            return true
+        }
+    }
+    false
+}
+
+/// Matches `(^|[^[:alnum:]_])<word>[[:space:]]*<punct>`.
+priv fn hy_has_word_then(line: str, word: str, punct: u8) -> bool {
+    if word.len() >= line.len() { return false }
+    let limit = line.len() - word.len()
+    for i in 0..limit {
+        if hy_left_boundary(line, i) && hy_eq_at(line, i, word) {
+            let j = hy_skip_space(line, i + word.len())
+            if j < line.len() && line.byte(j) == punct { return true }
+        }
+    }
+    false
+}
+
+/// Matches `std[[:space:]]*\.[[:space:]]*(r#)?<member>([^[:alnum:]_]|$)`.
+/// When `need_left` is true, also requires a non-identifier boundary before `std`.
+priv fn hy_has_std_member(line: str, members: [str], need_left: bool) -> bool {
+    if line.len() < 4 { return false }
+    let limit = line.len() - 3
+    for i in 0..limit {
+        if need_left && !hy_left_boundary(line, i) { continue }
+        if !hy_eq_at(line, i, "std") { continue }
+        let dot = hy_skip_space(line, i + 3)
+        if dot >= line.len() || line.byte(dot) != '.' { continue }
+        let name_at = hy_skip_space(line, dot + 1)
+        let sym_at = if hy_eq_at(line, name_at, "r#") { name_at + 2 } else { name_at }
+        for m in members {
+            if hy_eq_at(line, sym_at, m) && hy_right_boundary(line, sym_at + m.len()) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn hy_line_matches(rule: HyRule, line: str) -> bool {
+    match rule {
+        .NoUnsafe => hy_has_word(line, "unsafe") || hy_has_std_member(line, ["Unsafe"], true)
+        .NoReveal => hy_has_word(line, "reveal")
+        .NoHostService => {
+            hy_has_std_member(line, ["sys", "os", "fs_ops", "rt", "ffi"], false)
+                || hy_has_word(line, "TrustStore")
+                || hy_has_word_then(line, "needs", '{')
+                || hy_has_word_then(line, "provide", '{')
+        }
+        .NoFfiManifest => hy_has_word_then(line, "ffi", ':') || hy_has_word_then(line, "allow_ffi", ':')
+    }
+}
+
+priv fn hy_skip_comments(rule: HyRule) -> bool {
+    !(rule is .NoReveal)
+}
+
+priv fn hy_collect_blood_files(root: str, rel: str, depth: u64, mut out: Vec<str>)
+    needs { std.sys.Fs } fails { ToolError } {
+    if depth > 64 { fail tl_fail("hygiene directory depth exceeded at $rel") }
+    let full = tl_join(root, rel)
+    let st = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))? } catch {
+        err => fail tl_fail("hygiene target missing or unreadable: $rel (${std.text.show(err)})")
+    }
+    match st.kind {
+        .File => {
+            if rel.ends_with(".blood") { out.push(rel.clone()) }
+        }
+        .Dir => {
+            let entries = try { std.sys.Fs.list(full)? } catch { err => fail tl_io(err) }
+            let names: Vec<str> = Vec.with_capacity(entries.len())
+            for e in entries { names.push(e.name.clone()) }
+            names.sort()
+            for name in names {
+                let child = "$rel/$name"
+                hy_collect_blood_files(root, child, depth + 1, mut out)?
+            }
+        }
+        .Symlink | .Other => {
+            if rel.ends_with(".blood") {
+                fail tl_fail("hygiene target is not a regular file: $rel")
+            }
+        }
+    }
+}
+
+priv fn hy_dirs_with_prefix(root: str, parent_rel: str, prefix: str) -> Vec<str>
+    needs { std.sys.Fs } fails { ToolError } {
+    let full = tl_join(root, parent_rel)
+    let entries = try { std.sys.Fs.list(full)? } catch { err => fail tl_io(err) }
+    let matched: Vec<str> = []
+    for e in entries {
+        if !e.name.starts_with(prefix) { continue }
+        let rel = "$parent_rel/${e.name}"
+        let st = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(tl_join(root, rel)))? } catch {
+            err => fail tl_io(err)
+        }
+        if st.kind is .Dir { matched.push(rel) }
+    }
+    matched.sort()
+    if matched.is_empty() {
+        fail tl_fail("hygiene matched no directories for $parent_rel/${prefix}*")
+    }
+    matched
+}
+
+priv fn hy_check_rule(root: str, rule: HyRule, label: str, targets: [str], exclude: [str])
+    needs { std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    let files: Vec<str> = []
+    for t in targets {
+        hy_collect_blood_files(root, t, 0, mut files)?
+    }
+    let skip_comments = hy_skip_comments(rule)
+    let hits: Vec<str> = []
+    for rel in files {
+        if pf_contains(exclude, rel) { continue }
+        let full = tl_join(root, rel)
+        let text = std.sys.Fs.read_text(full) catch {
+            std.Malformed { .. } => fail tl_fail("hygiene target is not valid UTF-8: $rel")
+            std.sys.IoError { kind, path } => fail tl_io(std.sys.IoError { kind, path })
+        }
+        let line_no: u64 = 1
+        for line in text.lines() {
+            if !(skip_comments && hy_is_comment_line(line)) && hy_line_matches(rule, line) {
+                hits.push("$rel:$line_no:$line")
+            }
+            line_no += 1
+        }
+    }
+    if !hits.is_empty() {
+        for h in hits { std.sys.Stdio.eprintln(h) }
+        fail tl_fail(label)
+    }
+}
+
+priv fn hy_check_static(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    let core_dirs = hy_dirs_with_prefix(root, "pkg", "db_")?
+    let app_dirs = hy_dirs_with_prefix(root, "apps", "deadbolt")?
+
+    let unsafe_targets: Vec<str> = []
+    for d in core_dirs { unsafe_targets.push(d.clone()) }
+    for d in app_dirs { unsafe_targets.push(d.clone()) }
+    unsafe_targets.push("tools")
+    // `tools/hygiene.blood` and `tools/tools_tests.blood` hold the literal rule tokens and
+    // fixtures; `tools/package.blood` is still barred from `ffi:`/`allow_ffi:` below.
+    hy_check_rule(
+        root,
+        .NoUnsafe,
+        "found forbidden unsafe in pkg/db_*, apps/deadbolt*, or tools",
+        unsafe_targets.view_of(),
+        ["tools/hygiene.blood", "tools/tools_tests.blood"],
+    )?
+
+    hy_check_rule(
+        root,
+        .NoReveal,
+        "found forbidden reveal in broker surface",
+        ["pkg/db_broker", "apps/deadbolt/broker_ops.blood", "apps/deadbolt/ask_ops.blood", "apps/deadbolt-wasm"],
+        [],
+    )?
+
+    hy_check_rule(
+        root,
+        .NoHostService,
+        "found forbidden host service, effect, or TrustStore reference in pure core/wasm package",
+        ["pkg/db_crypto", "pkg/db_vault", "pkg/db_sync", "pkg/db_mesh", "pkg/db_broker", "apps/deadbolt-wasm"],
+        [],
+    )?
+
+    let manifests: Vec<str> = []
+    for d in core_dirs { manifests.push("$d/package.blood") }
+    manifests.push("apps/deadbolt/package.blood")
+    manifests.push("apps/deadbolt-cli/package.blood")
+    manifests.push("tools/package.blood")
+    hy_check_rule(
+        root,
+        .NoFfiManifest,
+        "found forbidden ffi or allow_ffi in core/CLI/tools package.blood",
+        manifests.view_of(),
+        [],
+    )?
+}
+
+priv fn hy_run(root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    hy_check_static(root)?
+    pf_run(root)?
+    tl_println("ok: hygiene")?
+}

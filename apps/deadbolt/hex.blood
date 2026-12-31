@@ -264,62 +264,41 @@ pub fn hx_sanitize_display(s: str) -> str {
     out
 }
 
+/// Trims trailing '/' from a URL or URL path (never treats '\' as a separator).
+pub fn hx_trim_url_slash(url: str) -> str {
+    std.path.trim_dir_in(.Posix, url)
+}
+
 pub fn hx_trim_dir(dir: str) -> str {
-    let end: u64 = dir.len()
-    while end > 1u64 && dir.byte(end - 1u64) == 47u8 {
-        end -= 1u64
-    }
-    let prefix: view str = dir[0..end]
-    let out: str = ""
-    out.push(prefix)
-    out
+    std.path.trim_dir_in(std.path.host_flavor(), dir)
 }
 
 pub fn hx_join_path(dir: str, rel: str) -> str {
-    let n: u64 = dir.len()
-    if n == 0u64 {
+    if dir.len() == 0u64 {
         return rel.clone()
     }
-    let end: u64 = n
-    while end > 0u64 && dir.byte(end - 1u64) == 47u8 {
-        end -= 1u64
+    let flavor = std.path.host_flavor()
+    let trimmed = std.path.trim_dir_in(flavor, dir)
+    if flavor is .Windows && (std.path.has_win_prefix(trimmed) || trimmed.contains("\\")) {
+        return std.path.join_in(.Windows, trimmed, rel.replace("/", "\\"))
     }
-    if end == 0u64 {
+    if trimmed == "/" {
         return "/$rel"
     }
-    let prefix: view str = dir[0..end]
-    "$prefix/$rel"
+    "$trimmed/$rel"
 }
 
 pub fn hx_parent_dir(path: str) -> str {
-    let i: u64 = path.len()
-    while i > 0u64 {
-        i -= 1u64
-        if path.byte(i) == 47u8 {
-            if i == 0u64 {
-                return "/"
-            }
-            let prefix: view str = path[0..i]
-            let out: str = ""
-            out.push(prefix)
-            return out
-        }
-    }
-    ""
+    std.path.parent_in(std.path.host_flavor(), path) ?? ""
 }
 
 pub fn hx_basename(path: str) -> str {
-    let i: u64 = path.len()
-    while i > 0u64 {
-        i -= 1u64
-        if path.byte(i) == 47u8 {
-            let tail: view str = path[i + 1u64..path.len()]
-            let out: str = ""
-            out.push(tail)
-            return out
-        }
+    let n: u64 = path.len()
+    let flavor = std.path.host_flavor()
+    if n == 0u64 || std.path.is_sep_in(flavor, path.byte(n - 1u64)) {
+        return ""
     }
-    path.clone()
+    std.path.file_name_in(flavor, path) ?? ""
 }
 
 pub fn hx_str_to_vec(s: str) -> Vec<u8> {

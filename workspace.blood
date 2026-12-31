@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     members: [
         "pkg/db_crypto",
         "pkg/db_vault",
@@ -11,5 +11,6 @@ Workspace {
         "apps/deadbolt-cli",
         "apps/deadbolt-wasm",
         "apps/deadbolt-ui",
+        "tools",
     ]
 }

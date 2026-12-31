@@ -295,6 +295,7 @@ priv struct AppState {
     draft_revealed: bool = false,
     pending_caret: Option<ui.engine.Caret> = .None,
     window_blurred: bool = false,
+    mica: bool = false,
     new_url: ui.TextField,
     edit_item_id: str,
     edit_expected_seq: u64,
@@ -372,16 +373,12 @@ priv fn dui_slice_str(s: str, from: u64, to: u64) -> str {
 }
 
 priv fn dui_trim_slash(path: str) -> str {
-    let end: u64 = path.len()
-    while end > 1u64 && path.byte(end - 1u64) == 47u8 { end -= 1u64 }
-    dui_slice_str(path, 0u64, end)
+    deadbolt.hx_trim_dir(path)
 }
 
 priv fn dui_basename(path: str) -> str {
-    let n: u64 = path.len()
-    let i: u64 = n
-    while i > 0u64 && path.byte(i - 1u64) != 47u8 { i -= 1u64 }
-    if i >= n { "Vault" } else { dui_slice_str(path, i, n) }
+    let base: str = deadbolt.hx_basename(dui_trim_slash(path))
+    if base.len() == 0u64 { "Vault" } else { base }
 }
 
 // --- pairing display generation (db_crypto + db_sync) ---

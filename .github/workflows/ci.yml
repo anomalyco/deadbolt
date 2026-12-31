@@ -43,13 +43,17 @@ jobs:
         run: blood --no-color check --all-errors
 
       - name: Lint
-        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm tools
 
       - name: Test (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
+
+      - name: Test (native, no-cache)
+        env:
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
 
       - name: Build CLI and selftest
         run: |
@@ -70,8 +74,8 @@ jobs:
           bun run build:js
           bun test
 
-      - name: Hygiene grep
-        run: bash scripts/check-hygiene.sh
+      - name: Hygiene and Python ratchet
+        run: blood --no-color run tools.main -- hygiene
 
   blood-macos-ui:
     runs-on: macos-15
@@ -90,6 +94,10 @@ jobs:
       - name: Test UI (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
+        run: blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
+
+      - name: Test UI (native, no-cache)
+        env:
           BLOOD_RT_NOCACHE: "1"
         run: blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
 
@@ -102,10 +110,114 @@ jobs:
           blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 
       - name: Build Swift Touch ID helper
-        run: bash macos/enclave/build.sh
+        run: blood --no-color run tools.main -- build-enclave
 
       - name: Typecheck AutoFill extension
         run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit -framework LocalAuthentication macos/autofill/CredentialProviderViewController.swift
 
       - name: Package Deadbolt.app
-        run: bash scripts/package-app.sh && codesign --verify --deep --strict .build/Deadbolt.app
+        run: blood --no-color run tools.main -- package-app && codesign --verify --deep --strict .build/Deadbolt.app
+
+  blood-windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Keep LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v4
+
+      - name: Add Windows Defender exclusions for workspace and temp
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            if ([string]::IsNullOrWhiteSpace($p)) { continue }
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop }
+            catch { Write-Host "Defender exclusion skipped for ${p}: $($_.Exception.Message)" }
+          }
+
+      - name: Install pinned Blood toolchain (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
+          bin="$(bash scripts/install-toolchain.sh)"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+          llvm='C:\Program Files\LLVM\bin'
+          for tool in clang.exe lld-link.exe llvm-readobj.exe; do
+            test -f "$(cygpath -u "$llvm")/$tool" || { echo "missing LLVM tool: $tool" >&2; exit 1; }
+          done
+          echo "$llvm" >> "$GITHUB_PATH"
+          echo "BLOOD_CC=$llvm\clang.exe" >> "$GITHUB_ENV"
+
+      - name: Typecheck
+        run: blood --no-color check --all-errors
+
+      - name: Lint
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm apps/deadbolt-ui
+
+      - name: Test core, CLI and WASM (native, scrubbed)
+        env:
+          BLOOD_RT_SCRUB: "1"
+        run: |
+          $iso = Join-Path $env:RUNNER_TEMP 'deadbolt-iso'
+          New-Item -ItemType Directory -Force -Path "$iso\home", "$iso\appdata", "$iso\localappdata", "$iso\tmp" | Out-Null
+          $env:HOME = "$iso\home"; $env:USERPROFILE = "$iso\home"
+          $env:APPDATA = "$iso\appdata"; $env:LOCALAPPDATA = "$iso\localappdata"
+          $env:TMP = "$iso\tmp"; $env:TEMP = "$iso\tmp"; $env:TMPDIR = "$iso\tmp"
+          blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build CLI and UI, verify PE subsystems
+        run: |
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          blood --no-color build deadbolt_cli.main -o .build\deadbolt.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt.exe build failed" }
+          .\.build\deadbolt.exe selftest
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt.exe selftest failed" }
+          blood --no-color build deadbolt_ui.main -o .build\deadbolt-ui.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt-ui.exe build failed" }
+          $cliSub = (llvm-readobj --file-headers .build\deadbolt.exe | Select-String 'Subsystem:').Line
+          $uiSub = (llvm-readobj --file-headers .build\deadbolt-ui.exe | Select-String 'Subsystem:').Line
+          Write-Host "deadbolt.exe: $cliSub"
+          Write-Host "deadbolt-ui.exe: $uiSub"
+          if ($cliSub -notmatch 'WINDOWS_CUI') { throw "expected WINDOWS_CUI for deadbolt.exe" }
+          if ($uiSub -notmatch 'WINDOWS_GUI') { throw "expected WINDOWS_GUI for deadbolt-ui.exe" }
+
+      - name: CLI smoke and NTFS DACL check
+        run: |
+          $s = Join-Path $env:RUNNER_TEMP 'deadbolt-smoke'
+          New-Item -ItemType Directory -Force -Path "$s\home", "$s\appdata", "$s\localappdata" | Out-Null
+          Remove-Item Env:HOME, Env:DEADBOLT_REGISTRY, Env:DEADBOLT_VAULT -ErrorAction SilentlyContinue
+          $env:USERPROFILE = "$s\home"; $env:APPDATA = "$s\appdata"; $env:LOCALAPPDATA = "$s\localappdata"
+          $env:DEADBOLT_KDF = 'fast'
+          $exe = (Resolve-Path .build\deadbolt.exe).Path
+          $vdir = "$s\nested dir\vault"
+          $initText = (& $exe init --vault "$vdir\" --password 'ci-sample-pass' 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "init failed (exit $LASTEXITCODE)" }
+          $sk = ([regex]::Match($initText, '(?m)^secret_key:\s*([0-9a-f]{64})')).Groups[1].Value
+          & $exe vaults add main $vdir
+          if ($LASTEXITCODE -ne 0) { throw "vaults add failed" }
+          & $exe vaults use main
+          if ($LASTEXITCODE -ne 0) { throw "vaults use failed" }
+          $env:DEADBOLT_PASSWORD = 'ci-sample-pass'
+          $env:DEADBOLT_SECRET_KEY = $sk
+          $id = (& $exe add --title 'Example' --username 'alice@example.com' --password 'ci-secret' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "add failed" }
+          $got = (& $exe get $id | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $got -notmatch 'ci-secret') { throw "get failed" }
+          $csv = "$s\out.csv"
+          & $exe export --format csv --out $csv
+          if ($LASTEXITCODE -ne 0) { throw "export failed" }
+          foreach ($target in @($vdir, "$s\appdata\deadbolt\vaults.dbv", $csv)) {
+            $acl = (& icacls.exe $target 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "icacls failed on ${target}: $acl" }
+            if ($acl -match '\(I\)|BUILTIN\\Users|Everyone|Authenticated Users') {
+              throw "unexpected broad or inherited DACL on ${target}: $acl"
+            }
+          }
+          Remove-Item -LiteralPath $s -Recurse -Force

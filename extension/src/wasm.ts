@@ -1,6 +1,7 @@
 /// Typed WebAssembly bridge for `deadbolt.wasm` (`IMPORTS: []`).
 /// Allocates via `blood_alloc(size, align)`, frees via `blood_free(ptr, size)`,
-/// retries on `BUFFER_TOO_SMALL` (2), and wipes request/response buffers before freeing.
+/// retries on `BUFFER_TOO_SMALL` (2), wipes request/response buffers before freeing,
+/// and discards the instance without calling `blood_free` if any Wasm export traps.
 
 export const DBW_OK = 0;
 export const DBW_BUFFER_TOO_SMALL = 2;
@@ -86,11 +87,20 @@ function asDeadboltExports(raw: WebAssembly.Exports): DeadboltExports {
 }
 
 export class DeadboltWasm {
-  private readonly exports: DeadboltExports;
+  private exports: DeadboltExports | null;
 
   private constructor(exports: DeadboltExports) {
     this.exports = exports;
-    this.exports.__wasm_call_ctors?.();
+    try {
+      exports.__wasm_call_ctors?.();
+    } catch (err) {
+      this.exports = null;
+      throw err;
+    }
+  }
+
+  static fromExports(raw: WebAssembly.Exports): DeadboltWasm {
+    return new DeadboltWasm(asDeadboltExports(raw));
   }
 
   static async load(source: ArrayBuffer | Uint8Array | string | URL): Promise<DeadboltWasm> {
@@ -107,17 +117,29 @@ export class DeadboltWasm {
       bytes = source;
     }
     const { instance } = await WebAssembly.instantiate(bytes, {});
-    return new DeadboltWasm(asDeadboltExports(instance.exports));
+    return DeadboltWasm.fromExports(instance.exports);
+  }
+
+  /** True once a Wasm export traps and this instance has been discarded. */
+  get isRetired(): boolean {
+    return this.exports === null;
   }
 
   selftest(): number {
-    return this.exports.dbw_selftest();
+    const exp = this.requireExports();
+    try {
+      return exp.dbw_selftest();
+    } catch (err) {
+      this.retire();
+      throw err;
+    }
   }
 
   call<T extends WasmResponse = WasmResponse>(
     req: Record<string, unknown>,
     opts?: WasmCallOptions,
   ): T {
+    const exp = this.requireExports();
     const reqBytes = encoder.encode(JSON.stringify(req));
     const reqLen = reqBytes.byteLength;
     const reqAlloc = Math.max(1, reqLen);
@@ -126,12 +148,13 @@ export class DeadboltWasm {
     let writtenPtr = 0;
     let outPtr = 0;
     let outCap = 0;
+    let failed = false;
 
     try {
-      reqPtr = this.alloc(reqAlloc, 1);
-      writtenPtr = this.alloc(8, 8);
+      reqPtr = this.alloc(exp, reqAlloc, 1);
+      writtenPtr = this.alloc(exp, 8, 8);
       if (reqLen > 0) {
-        new Uint8Array(this.exports.memory.buffer, reqPtr, reqLen).set(reqBytes);
+        new Uint8Array(exp.memory.buffer, reqPtr, reqLen).set(reqBytes);
       }
       reqBytes.fill(0);
 
@@ -140,11 +163,17 @@ export class DeadboltWasm {
 
       for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
         outCap = cap;
-        outPtr = this.alloc(outCap, 1);
-        new DataView(this.exports.memory.buffer, writtenPtr, 8).setBigUint64(0, 0n, true);
+        outPtr = this.alloc(exp, outCap, 1);
+        new DataView(exp.memory.buffer, writtenPtr, 8).setBigUint64(0, 0n, true);
 
-        const rc = this.exports.dbw_call(reqPtr, reqLen, outPtr, outCap, writtenPtr);
-        const writtenBig = new DataView(this.exports.memory.buffer, writtenPtr, 8).getBigUint64(
+        let rc: number;
+        try {
+          rc = exp.dbw_call(reqPtr, reqLen, outPtr, outCap, writtenPtr);
+        } catch (err) {
+          this.retire();
+          throw err;
+        }
+        const writtenBig = new DataView(exp.memory.buffer, writtenPtr, 8).getBigUint64(
           0,
           true,
         );
@@ -155,11 +184,14 @@ export class DeadboltWasm {
             throw new Error(`invalid wasm response length: ${written}`);
           }
           const copy = new Uint8Array(written);
-          copy.set(new Uint8Array(this.exports.memory.buffer, outPtr, written));
-          this.wipeAndFree(outPtr, outCap);
+          copy.set(new Uint8Array(exp.memory.buffer, outPtr, written));
+          const prevPtr = outPtr;
+          const prevCap = outCap;
           outPtr = 0;
           outCap = 0;
+          this.wipe(exp, prevPtr, prevCap);
           try {
+            this.free(exp, prevPtr, prevCap, false);
             return JSON.parse(decoder.decode(copy)) as T;
           } finally {
             copy.fill(0);
@@ -167,9 +199,12 @@ export class DeadboltWasm {
         }
 
         if (rc === DBW_BUFFER_TOO_SMALL) {
-          this.wipeAndFree(outPtr, outCap);
+          const prevPtr = outPtr;
+          const prevCap = outCap;
           outPtr = 0;
           outCap = 0;
+          this.wipe(exp, prevPtr, prevCap);
+          this.free(exp, prevPtr, prevCap, false);
           if (written <= cap || written > MAX_RESP_BYTES) {
             throw new Error(`wasm response size out of bounds: ${written}`);
           }
@@ -181,26 +216,61 @@ export class DeadboltWasm {
       }
 
       throw new Error("dbw_call exceeded buffer resize retries");
+    } catch (err) {
+      failed = true;
+      throw err;
     } finally {
       reqBytes.fill(0);
-      if (outPtr !== 0) this.wipeAndFree(outPtr, outCap);
-      if (writtenPtr !== 0) this.wipeAndFree(writtenPtr, 8);
-      if (reqPtr !== 0) this.wipeAndFree(reqPtr, reqAlloc);
+      // Zero every live buffer before calling blood_free so a retired instance or
+      // a trapping free never skips wiping remaining buffers or masks the first error.
+      this.wipe(exp, outPtr, outCap);
+      this.wipe(exp, writtenPtr, 8);
+      this.wipe(exp, reqPtr, reqAlloc);
+      this.free(exp, outPtr, outCap, failed);
+      this.free(exp, writtenPtr, 8, failed);
+      this.free(exp, reqPtr, reqAlloc, failed);
     }
   }
 
-  private alloc(size: number, align: number): number {
-    const ptr = this.exports.blood_alloc(size, align) >>> 0;
+  private requireExports(): DeadboltExports {
+    if (this.exports === null) {
+      throw new Error("deadbolt.wasm instance is retired after a trap; reload required");
+    }
+    return this.exports;
+  }
+
+  private retire(): void {
+    this.exports = null;
+  }
+
+  private alloc(exp: DeadboltExports, size: number, align: number): number {
+    let ptr: number;
+    try {
+      ptr = exp.blood_alloc(size, align) >>> 0;
+    } catch (err) {
+      this.retire();
+      throw err;
+    }
     if (ptr === 0) {
       throw new Error(`blood_alloc(${size}, ${align}) returned null`);
     }
     return ptr;
   }
 
-  private wipeAndFree(ptr: number, size: number): void {
-    if (ptr === 0) return;
-    const view = new Uint8Array(this.exports.memory.buffer, ptr, size);
-    view.fill(0);
-    this.exports.blood_free(ptr, size);
+  private wipe(exp: DeadboltExports, ptr: number, size: number): void {
+    if (ptr === 0 || ptr < 0 || size < 0) return;
+    const buf = exp.memory.buffer;
+    if (ptr + size > buf.byteLength) return;
+    new Uint8Array(buf, ptr, size).fill(0);
+  }
+
+  private free(exp: DeadboltExports, ptr: number, size: number, suppress: boolean): void {
+    if (ptr === 0 || this.exports !== exp) return;
+    try {
+      exp.blood_free(ptr, size);
+    } catch (err) {
+      this.retire();
+      if (!suppress) throw err;
+    }
   }
 }

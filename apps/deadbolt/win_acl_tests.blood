@@ -1,0 +1,211 @@
+/// Tests for Windows SID parsing, ACL target and SystemRoot validation, host-flavor
+/// path helpers, junction rejection, and live NTFS DACL hardening (prefix `wa_t_`).
+namespace deadbolt
+
+test "wa_t_sid_validation_and_whoami_csv" {
+    assert wa_valid_sid("S-1-5-18")
+    assert wa_valid_sid("S-1-5-21-100-200-300-1001")
+    assert !wa_valid_sid("")
+    assert !wa_valid_sid("S-1-")
+    assert !wa_valid_sid("S-1-5")
+    assert !wa_valid_sid("S-1--5-18")
+    assert !wa_valid_sid("S-1-5-18-")
+    assert !wa_valid_sid("S-1-5-18:F")
+    assert !wa_valid_sid("S-2-5-18")
+    assert !wa_valid_sid("S-1-5-abc")
+
+    assert wa_parse_whoami_sid("\"HOST\\alice\",\"S-1-5-21-11-22-33-1001\"\r\n") == .Some("S-1-5-21-11-22-33-1001")
+    assert wa_parse_whoami_sid("\"CORP\\last, first\",\"S-1-5-21-1-2-3-4\"\n") == .Some("S-1-5-21-1-2-3-4")
+    assert wa_parse_whoami_sid("\"HOST\\alice\",\"S-1-5-18:F\"") is .None
+    assert wa_parse_whoami_sid("S-1-5-18") is .None
+    assert wa_parse_whoami_sid("") is .None
+}
+
+test "wa_t_acl_target_system_root_and_flag_value" {
+    assert wa_valid_acl_target("C:\\Users\\Alice\\vault")
+    assert wa_valid_acl_target("D:\\deadbolt\\my vault\\export.csv")
+    assert wa_valid_acl_target("\\\\?\\C:\\vault")
+    assert wa_valid_acl_target("\\\\?\\C:\\Users\\Alice\\my vault\\export.csv")
+    assert wa_valid_acl_target("\\\\srv\\share\\vault")
+    assert wa_valid_acl_target("\\\\?\\UNC\\srv\\share\\vault")
+    assert !wa_valid_acl_target("")
+    assert !wa_valid_acl_target(".")
+    assert !wa_valid_acl_target("C:\\")
+    assert !wa_valid_acl_target("C:/")
+    assert !wa_valid_acl_target("\\\\?\\C:\\")
+    assert !wa_valid_acl_target("\\\\?\\C:")
+    assert !wa_valid_acl_target("\\\\?\\C:\\vault\\")
+    assert !wa_valid_acl_target("\\\\?\\C:\\vault\\a?b")
+    assert !wa_valid_acl_target("\\\\?\\C:\\vault\\*")
+    assert !wa_valid_acl_target("\\\\?\\C:\\vault/sub")
+    assert !wa_valid_acl_target("\\\\.\\C:\\vault")
+    assert !wa_valid_acl_target("\\\\.\\pipe\\deadbolt")
+    assert !wa_valid_acl_target("\\\\?/C:\\vault")
+    assert !wa_valid_acl_target("//srv/share/vault")
+    assert !wa_valid_acl_target("//./C:/vault")
+    assert !wa_valid_acl_target("C:\\vault\\")
+    assert !wa_valid_acl_target("/vault")
+    assert !wa_valid_acl_target("relative\\vault")
+    assert !wa_valid_acl_target("C:relative")
+    assert !wa_valid_acl_target("C:\\vault\\*")
+    assert !wa_valid_acl_target("C:\\vault\\a?b")
+    assert !wa_valid_acl_target("C:\\vault\\\"bad")
+    assert !wa_valid_acl_target("C:\\vault\\bad\n")
+
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.unset("SystemRoot")
+        std.sys.Env.TestControl.unset("SYSTEMROOT")
+        assert wa_system32_exe("icacls.exe")? == "C:\\Windows\\System32\\icacls.exe"
+
+        std.sys.Env.TestControl.set("SYSTEMROOT", "D:\\WinNT\\")
+        assert wa_system32_exe("whoami.exe")? == "D:\\WinNT\\System32\\whoami.exe"
+
+        std.sys.Env.TestControl.set("SystemRoot", "E:\\Windows")
+        assert wa_system32_exe("icacls.exe")? == "E:\\Windows\\System32\\icacls.exe"
+
+        for bad in ["", "Windows", "\\Windows", "C:Windows", "C:\\", "\\\\srv\\share\\Windows",
+            "//srv/share/Windows", "\\\\?\\C:\\Windows", "\\\\.\\C:\\Windows",
+            "C:\\Windows\\..\\Evil", "C:\\Win*dows", "C:\\Win?dows", "C:\\Win\"dows"] {
+            std.sys.Env.TestControl.set("SystemRoot", bad)
+            assert (try { let _ = wa_system32_exe("icacls.exe")?; false } catch { e => e == CliError.Io })
+        }
+    }
+
+    assert wa_flag_value(["--data", "C:\\n1", "--udp-listen", "127.0.0.1:0"], "--data") == .Some("C:\\n1")
+    assert wa_flag_value(["--vault", "a", "--vault", "b"], "--vault") == .Some("b")
+    assert wa_flag_value(["--", "--vault", "ignored"], "--vault") is .None
+    assert wa_flag_value(["--vault"], "--vault") is .None
+}
+
+test "wa_t_path_helpers_and_url_trim" {
+    assert hx_trim_url_slash("https://example.com/api///") == "https://example.com/api"
+    assert hx_trim_url_slash("https://example.com/a\\") == "https://example.com/a\\"
+    assert hx_trim_url_slash("/") == "/"
+    assert hx_join_path("/vault", "bootstrap.dbv") == "/vault/bootstrap.dbv"
+    assert hx_join_path("/", "bootstrap.dbv") == "/bootstrap.dbv"
+    assert hx_parent_dir("/vault/bootstrap.dbv") == "/vault"
+    assert hx_parent_dir("bootstrap.dbv") == ""
+    assert hx_basename("/vault/bootstrap.dbv") == "bootstrap.dbv"
+    assert hx_basename("/vault/") == ""
+    if std.os.target() is .Windows {
+        assert hx_trim_dir("C:\\vaults\\work\\\\") == "C:\\vaults\\work"
+        assert hx_trim_dir("C:\\") == "C:\\"
+        assert hx_join_path("C:\\vaults\\work\\", "wal/seg-0.log") == "C:\\vaults\\work\\wal\\seg-0.log"
+        assert hx_join_path("C:\\", "bootstrap.dbv") == "C:\\bootstrap.dbv"
+        assert hx_join_path("\\\\?\\C:\\vault", "objects/ab/x.obj") == "\\\\?\\C:\\vault\\objects\\ab\\x.obj"
+        assert hx_parent_dir("C:\\vaults\\work\\out.csv") == "C:\\vaults\\work"
+        assert hx_parent_dir("C:\\vaults") == "C:\\"
+        assert hx_parent_dir("C:\\") == ""
+        assert hx_basename("C:\\vaults\\work\\out.csv") == "out.csv"
+        assert hx_basename("C:\\vaults\\work\\") == ""
+    }
+}
+
+priv fn wa_t_read_icacls(path: str) -> str needs { std.sys.Env, std.sys.Process } fails { CliError } {
+    let cmd = std.sys.command(wa_system32_exe("icacls.exe")?)
+    std.sys.arg(mut cmd, path)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => fail .Io }
+    if !wa_exit_ok(out) || !out.stdout.contains("Successfully processed 1 files") { fail .Io }
+    out.stdout
+}
+
+test "wa_t_live_private_dir_file_verbatim_and_junction_on_windows" {
+    if !(std.os.target() is .Windows) { return }
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Random.Live,
+    } {
+        let base: str = std.sys.temp_dir()
+        let tag: str = hx_encode(std.sys.Random.bytes(8u64)?.view_of())
+        let root: str = hx_join_path(base, "deadbolt-wa-$tag")
+        defer { let _ = try { std.sys.Fs.remove_tree(root.clone())? } }
+        let nested: str = hx_join_path(root, "sub/vault")
+        wa_ensure_private_dir("$nested\\")?
+        assert std.sys.Fs.exists(nested)?
+
+        // Drive root and kind mismatch are rejected.
+        assert (try { wa_ensure_private_dir("C:\\")?; false } catch { e => e == CliError.Usage })
+        assert (try { wa_restrict_acl(nested, false)?; false } catch { e => e == CliError.Io })
+
+        // Verbatim \\?\ path is accepted by wa_restrict_acl and icacls.exe.
+        let verb_dir: str = hx_join_path(root, "verb")
+        vr_ensure_dir(verb_dir)?
+        let resolved_verb: str = std.sys.Fs.resolve(verb_dir)?
+        wa_restrict_acl("\\\\?\\$resolved_verb", true)?
+        let verb_acl: str = wa_t_read_icacls("\\\\?\\$resolved_verb")?
+        assert !verb_acl.contains("(I)")
+
+        // NTFS junction leaf must be rejected without modifying the junction target's DACL.
+        let target_dir: str = hx_join_path(root, "real-target")
+        let junc_dir: str = hx_join_path(root, "junc-link")
+        vr_ensure_dir(target_dir)?
+        let before_acl: str = wa_t_read_icacls(target_dir)?
+        let mk = std.sys.command(wa_system32_exe("cmd.exe")?)
+        std.sys.arg(mut mk, "/d")
+        std.sys.arg(mut mk, "/c")
+        std.sys.arg(mut mk, "mklink")
+        std.sys.arg(mut mk, "/J")
+        std.sys.arg(mut mk, junc_dir)
+        std.sys.arg(mut mk, target_dir)
+        mk.stdout = std.sys.Stream.Null
+        mk.stderr = std.sys.Stream.Capture
+        let mk_out = std.sys.Process.run_status(mk)?
+        assert wa_exit_ok(mk_out)
+        defer {
+            let rm = std.sys.command(wa_system32_exe("cmd.exe") ?? "C:\\Windows\\System32\\cmd.exe")
+            std.sys.arg(mut rm, "/d")
+            std.sys.arg(mut rm, "/c")
+            std.sys.arg(mut rm, "rmdir")
+            std.sys.arg(mut rm, junc_dir)
+            rm.stdout = std.sys.Stream.Null
+            rm.stderr = std.sys.Stream.Null
+            let _ = try { std.sys.Process.run_status(rm)? }
+        }
+        assert (try { wa_restrict_acl(junc_dir, true)?; false } catch { e => e == CliError.Io })
+        assert (try { wa_ensure_private_dir(junc_dir)?; false } catch { e => e == CliError.Io })
+        let after_acl: str = wa_t_read_icacls(target_dir)?
+        assert after_acl == before_acl
+
+        // No-clobber private write + replace private write via isolated staging dir.
+        let exp_dir: str = hx_join_path(root, "exports")
+        vr_ensure_dir(exp_dir)?
+        let file: str = hx_join_path(exp_dir, "export.csv")
+        wa_write_private_file_atomic(file, b"title,password\n", false)?
+        assert (try { wa_write_private_file_atomic(file, b"overwrite", false)?; false } catch { e => e == CliError.Exists })
+        let got1 = bt_read_file_bounded(file, 1024u64)?
+        assert std.bytes.eq(got1.view_of(), b"title,password\n")
+        wa_write_private_file_atomic(file, b"updated\n", true)?
+        let got2 = bt_read_file_bounded(file, 1024u64)?
+        assert std.bytes.eq(got2.view_of(), b"updated\n")
+
+        // No leftover staging directories or temp files.
+        let entries = std.sys.Fs.list(exp_dir)?
+        assert entries.len() == 1u64 && entries[0u64].name == "export.csv"
+
+        // Verify icacls reports protected (no `(I)`) and no broad ACEs on both dir and exported file.
+        for checked in [nested, file] {
+            let acl: str = wa_t_read_icacls(checked)?
+            assert !acl.contains("(I)")
+            assert !acl.contains("BUILTIN\\Users")
+            assert !acl.contains("Everyone")
+            assert !acl.contains("Authenticated Users")
+        }
+    }
+}
+
+test "wa_t_pair_join_positional_uri_parses_and_rejects_bad_args" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.unset("DEADBOLT_PAIR_CODE")
+        let cfg = po_parse_join_config(["--vault", "C:\\v\\joined", "dbpair1:AAAA"], ".")?
+        assert cfg.vault == "C:\\v\\joined" && cfg.uri == "dbpair1:AAAA"
+        let cfg_dd = po_parse_join_config(["--", "dbpair1:BBBB"], "C:\\v\\def")?
+        assert cfg_dd.vault == "C:\\v\\def" && cfg_dd.uri == "dbpair1:BBBB"
+        let cc = pc_parse_join_config(["--vault", "C:\\v\\code", "--code", "ABCD.one-two-three-four", "--peer", "127.0.0.1:9999"], ".")?
+        assert cc.vault == "C:\\v\\code" && cc.peer == "127.0.0.1:9999"
+        assert (try { let _ = pc_parse_join_config(["--code", "ABCD.one"], ".")?; false } catch { e => e == CliError.Usage })
+    }
+}

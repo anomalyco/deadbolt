@@ -624,11 +624,18 @@ pub fn pc_parse_pair_host(
     pc_host_code(vault, listen, auto_yes, timeout_ms)?
 }
 
-/// Parse and execute `deadbolt pair join --code CODE --peer ADDR`.
-pub fn pc_parse_pair_join(
+priv struct pc_JoinArgs {
+    vault: str,
+    code: str,
+    peer: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+}
+
+priv fn pc_parse_join_config(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) -> pc_JoinArgs needs { std.sys.Env } fails { CliError } {
     let vault: str = vault_in.clone()
     let code_opt: Option<str> = Option.None
     let peer_opt: Option<str> = Option.None
@@ -664,5 +671,14 @@ pub fn pc_parse_pair_join(
     let Option.Some { value: peer } = peer_opt else { fail .Usage }
     if code.len() == 0u64 || peer.len() == 0u64 { fail .Usage }
     let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => PO_DEFAULT_TIMEOUT_MS }
-    pc_join_code(vault, code, peer, auto_yes, timeout_ms)?
+    pc_JoinArgs { vault, code, peer, auto_yes, timeout_ms }
+}
+
+/// Parse and execute `deadbolt pair join --code CODE --peer ADDR`.
+pub fn pc_parse_pair_join(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let c = pc_parse_join_config(args, vault_in)?
+    pc_join_code(c.vault, c.code, c.peer, c.auto_yes, c.timeout_ms)?
 }

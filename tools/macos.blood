@@ -1,0 +1,227 @@
+/// macOS-only build and packaging helpers (replaces `macos/enclave/build.sh` and
+/// `scripts/package-app.sh`).
+namespace tools
+
+@derive(std.Eq)
+priv struct McPackageArgs {
+    icon: str
+    bin: str
+    out: str
+}
+
+priv fn mc_valid_icon_name(icon: str) -> bool {
+    if icon.is_empty() { return true }
+    if icon == "." || icon == ".." { return false }
+    !icon.contains("/") && !icon.contains("\\") && !icon.contains("\0")
+}
+
+priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackageArgs fails { ToolError } {
+    let icon = env_icon.clone()
+    let pos: Vec<str> = []
+    let i: u64 = 0
+    let end_flags = false
+    while i < args.len() {
+        let a = args[i]
+        if !end_flags && a == "--" {
+            end_flags = true
+            i += 1
+            continue
+        }
+        if !end_flags && a == "--icon" {
+            if i + 1 >= args.len() { fail tl_fail("--icon requires a value (blood, crimson, or obsidian)") }
+            icon = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if !end_flags {
+            if (try a.strip_prefix("--icon=")) is .Ok(val) {
+                icon = val
+                i += 1
+                continue
+            }
+            if a.starts_with("-") {
+                fail tl_fail("unknown package-app flag: $a")
+            }
+        }
+        pos.push(a.clone())
+        i += 1
+    }
+    if pos.len() > 2 {
+        fail tl_fail("usage: package-app [--icon blood|crimson|obsidian] [bin] [out.app]")
+    }
+    if !mc_valid_icon_name(icon) {
+        fail tl_fail("invalid icon name: $icon (valid icons: blood, crimson, obsidian)")
+    }
+    let bin = if pos.len() >= 1 { pos[0].clone() } else { tl_join(root, ".build/deadbolt-ui") }
+    let out = if pos.len() >= 2 { pos[1].clone() } else { tl_join(root, ".build/Deadbolt.app") }
+    if out.is_empty() || out == "." || out == ".." || out == "/" || out == root {
+        fail tl_fail("refusing invalid output bundle path: $out")
+    }
+    McPackageArgs { icon, bin, out }
+}
+
+priv fn mc_set_executable(path: str) needs { std.sys.Fs } fails { ToolError } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { err => fail tl_io(err) }
+    defer std.sys.close_quiet(move fd)
+    try { std.sys.set_file_mode(fd, 0o755u32)? } catch { err => fail tl_io(err) }
+}
+
+priv fn mc_copy(from: str, to: str) needs { std.sys.Fs } fails { ToolError } {
+    let _ = try { std.sys.Fs.copy_file(from, to)? } catch { err => fail tl_io(err) }
+}
+
+priv fn mc_is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false
+    }
+    st.kind is .File && (st.mode == 0u16 || (st.mode & 0o111u16) != 0u16)
+}
+
+priv fn mc_is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return false
+    }
+    st.kind is .File
+}
+
+priv fn mc_info_plist() -> str {
+    let body = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>CFBundleName</key><string>Deadbolt</string>
+    <key>CFBundleDisplayName</key><string>Deadbolt</string>
+    <key>CFBundleIdentifier</key><string>anomaly.blood-deadbolt</string>
+    <key>CFBundleExecutable</key><string>Deadbolt</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleIconFile</key><string>Deadbolt</string>
+    <key>CFBundleIconName</key><string>Deadbolt</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    </dict></plist>
+    """
+    if body.ends_with("\n") { body } else { "$body\n" }
+}
+
+/// Builds, strips, ad-hoc signs, and prints the SHA-256 of `.build/deadbolt-enclave`.
+priv fn mc_build_enclave(root: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    if !std.os.macos() { fail tl_fail("build-enclave requires macOS") }
+    let dir = tl_join(root, "macos/enclave")
+    let plist = tl_join(dir, "Info.plist")
+    let src = tl_join(dir, "enclave.swift")
+    let build_dir = tl_join(root, ".build")
+    let out = tl_join(build_dir, "deadbolt-enclave")
+
+    try { std.sys.Fs.make_dir_all(build_dir)? } catch { err => fail tl_io(err) }
+    tk_run_quiet("plutil", ["-lint", plist.clone()], root)?
+    tk_run("swiftc", [
+        "-O", "-swift-version", "6", "-target", "arm64-apple-macosx15.0", "-parse-as-library",
+        "-framework", "LocalAuthentication", "-framework", "Security", "-framework", "Foundation",
+        "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", plist,
+        src, "-o", out.clone(),
+    ], root)?
+    tk_run("strip", [out.clone()], root)?
+    mc_set_executable(out)?
+    tk_run_quiet("codesign", ["--force", "--sign", "-", out.clone()], root)?
+
+    let bytes = try { std.sys.Fs.read(out)? } catch { err => fail tl_io(err) }
+    let digest = std.crypto.sha256(bytes.view_of())
+    let hex = std.enc.hex_str(digest)
+    tl_println("$hex  $out")?
+}
+
+/// Packages `.build/deadbolt-ui` into `Deadbolt.app` with icons, bundled fonts, and optional
+/// Touch ID helper, then ad-hoc signs the bundle.
+priv fn mc_package_app(root: str, args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    if !std.os.macos() { fail tl_fail("package-app requires macOS") }
+    let env_icon = std.sys.Env.var("DEADBOLT_ICON") ?? ""
+    let cfg = mc_parse_package_args(root, env_icon, args.view_of())?
+    let icon_dir = if cfg.icon.is_empty() {
+        tl_join(root, "assets")
+    } else {
+        tl_join(root, "assets/icons/${cfg.icon}")
+    }
+    let icns = tl_join(icon_dir, "Deadbolt.icns")
+    if !mc_is_executable_file(cfg.bin) {
+        fail tl_fail("missing executable: ${cfg.bin} (build deadbolt_ui.main first)")
+    }
+    if !mc_is_regular_file(icns) {
+        fail tl_fail("missing $icns (valid icons: blood, crimson, obsidian)")
+    }
+
+    let existing: Option<std.sys.FileKind> = match (try std.sys.Fs.lstat(cfg.out)) {
+        .Ok(st) => .Some(st.kind)
+        .Err(err) => {
+            if err.kind is .NotFound { .None } else { fail tl_io(err) }
+        }
+    }
+    if existing is .Some(kind) {
+        if (try std.sys.Fs.resolve(cfg.out)) is .Ok(resolved_out) {
+            if resolved_out == "/" || resolved_out == root || root.starts_with("$resolved_out/") {
+                fail tl_fail("refusing invalid output bundle path: ${cfg.out}")
+            }
+        } else if !(kind is .Symlink) {
+            fail tl_fail("could not resolve output bundle path: ${cfg.out}")
+        }
+        if kind is .Symlink {
+            try { std.sys.Fs.remove(cfg.out)? } catch { err => fail tl_io(err) }
+        } else {
+            try { std.sys.Fs.remove_tree(cfg.out)? } catch { err => fail tl_io(err) }
+        }
+    }
+
+    let macos_dir = tl_join(cfg.out, "Contents/MacOS")
+    let res_dir = tl_join(cfg.out, "Contents/Resources")
+    try {
+        std.sys.Fs.make_dir_all(macos_dir)?
+        std.sys.Fs.make_dir_all(res_dir)?
+    } catch { err => fail tl_io(err) }
+
+    let dst_bin = tl_join(macos_dir, "Deadbolt")
+    mc_copy(cfg.bin, dst_bin)?
+    mc_set_executable(dst_bin)?
+
+    mc_copy(icns, tl_join(res_dir, "Deadbolt.icns"))?
+    let car = tl_join(icon_dir, "Assets.car")
+    if mc_is_regular_file(car) {
+        mc_copy(car, tl_join(res_dir, "Assets.car"))?
+    }
+
+    let fonts_src = tl_join(root, "apps/deadbolt-ui/fonts")
+    if (try { std.sys.Fs.exists(fonts_src)? } catch { err => fail tl_io(err) }) {
+        let fonts_dst = tl_join(res_dir, "Fonts")
+        try { std.sys.Fs.make_dir_all(fonts_dst)? } catch { err => fail tl_io(err) }
+        let entries = try { std.sys.Fs.list(fonts_src)? } catch { err => fail tl_io(err) }
+        let names: Vec<str> = []
+        for e in entries {
+            if e.name.ends_with(".ttf") || e.name.ends_with("-LICENSE.txt") {
+                names.push(e.name.clone())
+            }
+        }
+        names.sort()
+        for name in names {
+            mc_copy(tl_join(fonts_src, name), tl_join(fonts_dst, name))?
+        }
+    }
+
+    let enclave = tl_join(root, ".build/deadbolt-enclave")
+    if mc_is_regular_file(enclave) {
+        let helpers_dir = tl_join(cfg.out, "Contents/Helpers")
+        try { std.sys.Fs.make_dir_all(helpers_dir)? } catch { err => fail tl_io(err) }
+        let dst_enc = tl_join(helpers_dir, "deadbolt-enclave")
+        mc_copy(enclave, dst_enc)?
+        mc_set_executable(dst_enc)?
+    }
+
+    try { std.sys.write_text(tl_join(cfg.out, "Contents/Info.plist"), mc_info_plist())? } catch {
+        err => fail tl_io(err)
+    }
+    // Keep the caller's cwd so a relative `out` path resolves the same way as above.
+    tk_run_quiet("codesign", ["--force", "--deep", "--sign", "-", cfg.out.clone()], "")?
+    tl_println("packaged ${cfg.out}")?
+}

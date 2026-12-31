@@ -1,0 +1,135 @@
+/// Entry point for Blood Deadbolt's `std`-only repository tools (`blood run tools.main -- <cmd>`).
+namespace tools
+
+@derive(std.Eq)
+priv enum ToolError {
+    Failed { message: str }
+    Exit { code: u8 }
+}
+
+priv fn tl_fail(message: str) -> ToolError {
+    .Failed { message: message.clone() }
+}
+
+priv fn tl_io(err: std.sys.IoError) -> ToolError {
+    .Failed { message: std.text.show(err) }
+}
+
+priv fn tl_println(line: str) needs { std.sys.Stdio } fails { ToolError } {
+    let out = "$line\n"
+    try { std.sys.Stdio.write_out(out)? } catch { err => fail tl_io(err) }
+}
+
+priv fn tl_join(base: str, rel: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, rel)
+}
+
+/// Walks upward from the current working directory to the workspace root holding `workspace.blood`.
+priv fn tl_repo_root() -> str needs { std.sys.Fs } fails { ToolError } {
+    let cur = try { std.sys.Fs.resolve(".")? } catch { err => fail tl_io(err) }
+    let flavor = std.path.host_flavor()
+    loop (dir: str = cur) {
+        let marker = std.path.join_in(flavor, dir, "workspace.blood")
+        let has = try { std.sys.Fs.exists(marker)? } catch { err => fail tl_io(err) }
+        if has { return dir }
+        let parent = std.path.parent_in(flavor, dir) catch {
+            NotFound => fail tl_fail("could not find workspace.blood from current directory")
+        }
+        if parent == dir || parent.is_empty() {
+            fail tl_fail("could not find workspace.blood from current directory")
+        }
+        continue(parent)
+    }
+}
+
+priv fn tl_usage() -> str {
+    """
+    usage: blood run tools.main -- <command> [args...]
+
+    commands:
+      hygiene                                     Run static hygiene checks and the Python ratchet
+      python-files                                Run the zero-new-Python ratchet only
+      check-all                                   Mirror CI locally (respects BLOOD and BLOOD_OFFLINE=1)
+      build-enclave                               Build, sign, and hash .build/deadbolt-enclave (macOS)
+      package-app [--icon NAME] [bin] [out.app]   Package and sign Deadbolt.app (macOS)
+      deploy-relay [wrangler args...]             Stage deadbolt.wasm, verify relay-cf, and run wrangler deploy
+      help                                        Show this message
+    """
+}
+
+priv fn tl_dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { ToolError } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln(tl_usage())
+        return 2u8
+    }
+    let cmd = args[0].clone()
+    let rest: Vec<str> = Vec.with_capacity(args.len() - 1)
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    match cmd {
+        "help" | "--help" | "-h" => {
+            tl_println(tl_usage())?
+            0u8
+        }
+        "hygiene" => {
+            if !rest.is_empty() { fail tl_fail("hygiene takes no arguments") }
+            let root = tl_repo_root()?
+            hy_run(root)?
+            0u8
+        }
+        "python-files" => {
+            if !rest.is_empty() { fail tl_fail("python-files takes no arguments") }
+            let root = tl_repo_root()?
+            pf_run(root)?
+            0u8
+        }
+        "check-all" => {
+            if !rest.is_empty() { fail tl_fail("check-all takes no arguments") }
+            let root = tl_repo_root()?
+            tk_check_all(root)?
+            0u8
+        }
+        "build-enclave" => {
+            if !rest.is_empty() { fail tl_fail("build-enclave takes no arguments") }
+            let root = tl_repo_root()?
+            mc_build_enclave(root)?
+            0u8
+        }
+        "package-app" => {
+            let root = tl_repo_root()?
+            mc_package_app(root, rest)?
+            0u8
+        }
+        "deploy-relay" => {
+            let root = tl_repo_root()?
+            tk_deploy_relay(root, rest)?
+            0u8
+        }
+        _ => {
+            std.sys.Stdio.eprintln("error: unknown command '$cmd'")
+            std.sys.Stdio.eprintln(tl_usage())
+            2u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+    } {
+        try {
+            tl_dispatch(std.os.args())?
+        } catch {
+            ToolError.Failed { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                1u8
+            }
+            ToolError.Exit { code } => code
+        }
+    }
+}

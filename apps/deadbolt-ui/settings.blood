@@ -165,10 +165,11 @@ priv fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, lock: 
 
 priv fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = dui_pref_group(p, mut v, "locking", "Security")
+    let bio_label = if std.os.target() is .Windows { "Windows Hello" } else { "Touch ID" }
     if s.touch.available && !s.is_demo {
-        dui_pref_toggle(p, mut v, "touch", "Touch ID", s.touch.enrolled, .ToggleTouchID)
+        dui_pref_toggle(p, mut v, "touch", bio_label, s.touch.enrolled, .ToggleTouchID)
     } else {
-        let touch = dui_pref(p, mut v, "touch", "Touch ID")
+        let touch = dui_pref(p, mut v, "touch", bio_label)
         dui_lbl(p, mut v, "state", if s.is_demo { "Unavailable in demo" } else { s.touch.status },
             .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
         v.end(move touch)
@@ -188,7 +189,7 @@ priv fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         v.end(move note)
     }
     dui_pref_rule(p, mut v, "screen_rule")
-    let lock = dui_pref(p, mut v, "lock", "⌘L")
+    let lock = dui_pref(p, mut v, "lock", if std.os.target() is .Windows { "Ctrl+L" } else { "⌘L" })
     dui_btn(p, s, mut v, "now", "Lock vault", .Fixed(96.0), 28.0, .Secondary, .Lock)
     v.end(move lock)
     dui_pref_end(mut v, move group)
@@ -230,7 +231,7 @@ priv fn dui_draw_settings(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_pref_sync(p, s, mut v)
     let access = dui_pref_group(p, mut v, "access", "Quick access")
     let panel = dui_pref(p, mut v, "search", "Search")
-    dui_lbl(p, mut v, "key", "⌘K", .Hug, 20.0, 13.0, DUI_TEXT, .Quiet)
+    dui_lbl(p, mut v, "key", if std.os.target() is .Windows { "Ctrl+K" } else { "⌘K" }, .Hug, 20.0, 13.0, DUI_TEXT, .Quiet)
     v.end(move panel)
     if s.is_demo {
         dui_pref_rule(p, mut v, "name_rule")

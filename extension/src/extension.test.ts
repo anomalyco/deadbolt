@@ -84,6 +84,190 @@ describe("deadbolt.wasm module & manifest", () => {
     const unk = wasm.call({ op: "does_not_exist" });
     expect(unk.ok).toBe(false);
   });
+
+  test("retires and skips blood_free on trapped export while wiping buffers", () => {
+    const makeMock = (opts: {
+      allocTrapAt?: number;
+      allocNullAt?: number;
+      callTrap?: boolean;
+      callRc?: number;
+      freeTrap?: boolean;
+      selftestTrap?: boolean;
+    }) => {
+      const memory = new WebAssembly.Memory({ initial: 2 });
+      let bump = 64;
+      let allocCalls = 0;
+      let selftestCalls = 0;
+      const allocs: Array<{ ptr: number; size: number }> = [];
+      const frees: Array<{ ptr: number; size: number }> = [];
+      const exports: WebAssembly.Exports = {
+        memory,
+        blood_alloc: (size: number, align: number) => {
+          allocCalls += 1;
+          if (opts.allocTrapAt === allocCalls) throw new WebAssembly.RuntimeError("alloc trap");
+          if (opts.allocNullAt === allocCalls) return 0;
+          const mask = Math.max(1, align) - 1;
+          bump = (bump + mask) & ~mask;
+          const ptr = bump;
+          bump += size;
+          allocs.push({ ptr, size });
+          return ptr;
+        },
+        blood_free: (ptr: number, size: number) => {
+          frees.push({ ptr, size });
+          if (opts.freeTrap) throw new WebAssembly.RuntimeError("free trap");
+        },
+        dbw_selftest: () => {
+          selftestCalls += 1;
+          if (opts.selftestTrap) throw new WebAssembly.RuntimeError("selftest trap");
+          return 0;
+        },
+        dbw_call: (_rp: number, _rl: number, op: number, ol: number, wp: number) => {
+          new Uint8Array(memory.buffer, op, Math.min(ol, 16)).fill(0x5a);
+          new DataView(memory.buffer, wp, 8).setBigUint64(0, 11n, true);
+          if (opts.callTrap) throw new WebAssembly.RuntimeError("call trap");
+          if (opts.callRc !== undefined) return opts.callRc;
+          const body = new TextEncoder().encode('{"ok":true}');
+          new Uint8Array(memory.buffer, op, body.length).set(body);
+          new DataView(memory.buffer, wp, 8).setBigUint64(0, BigInt(body.length), true);
+          return 0;
+        },
+      };
+      const allZero = () =>
+        allocs.every(({ ptr, size }) =>
+          new Uint8Array(memory.buffer, ptr, size).every((b) => b === 0),
+        );
+      return {
+        core: DeadboltWasm.fromExports(exports),
+        allocs,
+        frees,
+        allZero,
+        getAllocCalls: () => allocCalls,
+        getSelftestCalls: () => selftestCalls,
+      };
+    };
+
+    // 1. dbw_call traps: original error kept, all buffers wiped, blood_free skipped, instance retired.
+    const m1 = makeMock({ callTrap: true });
+    expect(() => m1.core.call({ op: "version", secret: "top-secret" }, { initialCap: 64 })).toThrow(
+      "call trap",
+    );
+    expect(m1.core.isRetired).toBe(true);
+    expect(m1.allocs.length).toBe(3);
+    expect(m1.frees.length).toBe(0);
+    expect(m1.allZero()).toBe(true);
+    const prevAllocs = m1.getAllocCalls();
+    expect(() => m1.core.call({ op: "version" })).toThrow(/retired/);
+    expect(() => m1.core.selftest()).toThrow(/retired/);
+    expect(m1.getAllocCalls()).toBe(prevAllocs);
+    expect(m1.getSelftestCalls()).toBe(0);
+
+    // 2. blood_alloc traps after req bytes were copied: earlier buffers wiped, blood_free skipped.
+    const m2 = makeMock({ allocTrapAt: 3 });
+    expect(() => m2.core.call({ op: "version", secret: "top-secret" }, { initialCap: 64 })).toThrow(
+      "alloc trap",
+    );
+    expect(m2.core.isRetired).toBe(true);
+    expect(m2.allocs.length).toBe(2);
+    expect(m2.frees.length).toBe(0);
+    expect(m2.allZero()).toBe(true);
+
+    // 3. blood_alloc returns 0 (no trap): instance stays usable and earlier buffers are freed.
+    const m3 = makeMock({ allocNullAt: 3 });
+    expect(() => m3.core.call({ op: "version", secret: "top-secret" }, { initialCap: 64 })).toThrow(
+      /returned null/,
+    );
+    expect(m3.core.isRetired).toBe(false);
+    expect(m3.frees.length).toBe(2);
+    expect(m3.allZero()).toBe(true);
+    expect(m3.core.call({ op: "version" }, { initialCap: 64 })).toEqual({ ok: true });
+
+    // 4. blood_free traps on output buffer: remaining buffers still wiped, no second blood_free.
+    const m4 = makeMock({ freeTrap: true });
+    expect(() => m4.core.call({ op: "version", secret: "top-secret" }, { initialCap: 64 })).toThrow(
+      "free trap",
+    );
+    expect(m4.core.isRetired).toBe(true);
+    expect(m4.frees.length).toBe(1);
+    expect(m4.allZero()).toBe(true);
+
+    // 5. blood_free traps during cleanup after an earlier error: original error is not masked.
+    const m5 = makeMock({ callRc: 99, freeTrap: true });
+    expect(() => m5.core.call({ op: "version", secret: "top-secret" }, { initialCap: 64 })).toThrow(
+      "dbw_call returned unexpected status 99",
+    );
+    expect(m5.core.isRetired).toBe(true);
+    expect(m5.frees.length).toBe(1);
+    expect(m5.allZero()).toBe(true);
+
+    // 6. selftest traps: retires instance and preserves error.
+    const m6 = makeMock({ selftestTrap: true });
+    expect(() => m6.core.selftest()).toThrow("selftest trap");
+    expect(m6.core.isRetired).toBe(true);
+
+    // 7. Real deadbolt.wasm retires on trap and rejects re-entry (Blood v0.0.27+).
+    const rawInst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {});
+    const re = rawInst.exports as {
+      blood_alloc: (s: number, a: number) => number;
+      blood_free: (p: number, s: number) => void;
+      dbw_call: (rp: number, rl: number, op: number, ol: number, wp: number) => number;
+    };
+    const p = re.blood_alloc(16, 1);
+    expect(p).toBeGreaterThan(0);
+    const expectTrap = (fn: () => unknown) => {
+      let caught: unknown = null;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught instanceof WebAssembly.RuntimeError).toBe(true);
+    };
+    expectTrap(() => re.dbw_call(0xffff_fff0, 16, 0, 0, 0));
+    expectTrap(() => re.blood_free(p, 16));
+    expectTrap(() => re.blood_alloc(16, 1));
+  });
+
+  test("ExtensionController discards a retired Wasm instance and reloads once", async () => {
+    const memory = new WebAssembly.Memory({ initial: 2 });
+    let bump = 64;
+    const trapping = DeadboltWasm.fromExports({
+      memory,
+      blood_alloc: (size: number) => {
+        const ptr = bump;
+        bump += size;
+        return ptr;
+      },
+      blood_free: () => {
+        throw new Error("blood_free must not run after trap");
+      },
+      dbw_selftest: () => 0,
+      dbw_call: () => {
+        throw new WebAssembly.RuntimeError("boom");
+      },
+    });
+    let loads = 0;
+    const ctrl = new ExtensionController({
+      loadWasm: async () => {
+        loads += 1;
+        await Promise.resolve();
+        return loads === 1 ? trapping : wasm;
+      },
+      storage: new VaultStorage(new MemoryStorage()),
+    });
+    const first = await ctrl.handle({ type: "selftest" });
+    expect(first.ok).toBe(false);
+    expect(trapping.isRetired).toBe(true);
+    expect(loads).toBe(1);
+
+    const [st, tpls] = await Promise.all([
+      ctrl.handle({ type: "selftest" }),
+      ctrl.handle({ type: "templates" }),
+    ]);
+    expect(st).toEqual({ ok: true, passed: true });
+    expect(tpls.ok).toBe(true);
+    expect(loads).toBe(2);
+  });
 });
 
 describe("stateless crypto & protocol ops", () => {
