@@ -5,12 +5,12 @@
 Package {
     name: "deadbolt_cli"
     entry: "deadbolt_cli.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
     test_caps: []
     deps: [
         Dep { name: "crypto", source: .Blood }
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
-        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler] }
     ]
 }

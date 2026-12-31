@@ -1,0 +1,364 @@
+/// Native host for Deadbolt's `blood-p2p` transport (prefix `np_`): one authenticated WebSocket
+/// to the `p2p-relay`, one UDP socket per peer link, and the pump that moves bytes between them
+/// and the sans-IO `db_p2p.Link`s. Everything protocol-level lives in `pkg/db_p2p`.
+namespace deadbolt
+
+pub const NP_RELAY_ENV: str = "DEADBOLT_RELAY"
+pub const NP_STUN_ENV: str = "DEADBOLT_STUN"
+priv const NP_PING_NS: u64 = 15_000_000_000u64
+priv const NP_STUN_TIMEOUT_MS: u64 = 1200u64
+priv const NP_MAX_EVENTS: u64 = 256u64
+priv const NP_MAX_OFFERS: u64 = 16u64
+
+pub struct NpOffer {
+    peer: [u8; 32]
+    sdp: str
+    protocol: str
+}
+
+pub linear struct NpPeer {
+    key: [u8; 32]
+    link: db_p2p.Link
+    udp: Option<NuUdp>
+}
+
+pub linear struct NpHost {
+    ws: http.WsConn
+    seed: [u8; 32]
+    pub_key: [u8; 32]
+    relay_url: str
+    stun: str
+    use_udp: bool
+    quiet: bool
+    peers: Vec<NpPeer>
+    offers: std.VecDeque<NpOffer>
+    sigs: std.VecDeque<db_p2p.SigIn>
+    rx: std.bytes.Bytes
+    last_ping_ns: u64
+}
+
+pub fn np_now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+priv fn np_deadline(ms: u64) -> u64 needs { std.sys.Clock } { np_now_ns().saturating_add(ms.saturating_mul(1_000_000u64)) }
+
+priv fn np_rand_fill(mut out: [u8]) needs { std.sys.Random } fails { CliError } {
+    let v = std.sys.Random.bytes(out.len()) catch { std.os.Errno { .. } => fail CliError.Crypto }
+    if v.len() != out.len() { fail CliError.Crypto }
+    for i in 0u64..out.len() { out[i] = v[i] }
+}
+
+pub fn np_rand64() -> [u8; 64] needs { std.sys.Random } fails { CliError } {
+    let out: [u8; 64] = [0u8; 64]
+    np_rand_fill(mut out)?
+    out
+}
+
+pub fn np_rand96() -> [u8; 96] needs { std.sys.Random } fails { CliError } {
+    let out: [u8; 96] = [0u8; 96]
+    np_rand_fill(mut out)?
+    out
+}
+
+/// Relay URL: `--relay` flag, else `DEADBOLT_RELAY`, else production `p2p.anoma.ly`.
+pub fn np_relay_url(flag: Option<str>) -> str needs { std.sys.Env } {
+    if flag is .Some(f) && !f.is_empty() { return np_expand_relay(f) }
+    if std.sys.Env.var(NP_RELAY_ENV) is .Some(v) && !v.is_empty() { return np_expand_relay(v) }
+    db_p2p.DP_RELAY_PROD
+}
+
+priv fn np_expand_relay(v: str) -> str {
+    if v == "prod" { return db_p2p.DP_RELAY_PROD }
+    if v == "dev" { return db_p2p.DP_RELAY_DEV }
+    if v.starts_with("ws://") || v.starts_with("wss://") { return v.clone() }
+    "wss://$v/ws"
+}
+
+/// STUN server: `DEADBOLT_STUN`, else the relay host on 3478.
+pub fn np_stun_for(relay_url: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(NP_STUN_ENV) is .Some(v) { return v.clone() }
+    if relay_url == db_p2p.DP_RELAY_DEV { return db_p2p.DP_STUN_DEV }
+    if relay_url == db_p2p.DP_RELAY_PROD { return db_p2p.DP_STUN_PROD }
+    let rest: str = if relay_url.starts_with("wss://") { relay_url[6..].clone() } else if relay_url.starts_with("ws://") { relay_url[5..].clone() } else { relay_url.clone() }
+    let host_end = rest.find("/") ?? rest.len()
+    let host = rest[0..host_end].clone()
+    let colon = host.find(":") ?? host.len()
+    "${host[0..colon]}:3478"
+}
+
+priv fn np_log(h: NpHost, line: str) needs { std.sys.Stdio } {
+    if !h.quiet { std.sys.Stdio.eprintln(line) }
+}
+
+priv fn np_ws_text(mut ws: http.WsConn, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { CliError } {
+    ws.send_text(text, np_deadline(5000u64)) catch { _ => fail CliError.Net }
+}
+
+/// Connects and authenticates to the relay as `identity_seed`'s Ed25519 key.
+pub fn np_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bool) -> NpHost
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let plain = relay_url.starts_with("ws://")
+    let cfg = http.WsDialConfig { allow_insecure: plain, allow_private_ips: plain, connect_timeout_ms: 10000u64, client: http.WsClientConfig {} }
+    let ws = http.WsConn.connect(relay_url, [], .None, cfg) catch {
+        _ => { std.sys.Stdio.eprintln("error: cannot reach relay $relay_url"); fail CliError.Net }
+    }
+    let dl = np_deadline(10000u64)
+    let authed = false
+    let sent_auth = false
+    while !authed {
+        let ev = try { ws.next_event(dl)? }
+        let .Ok(.Some(e)) = move ev else { ws.abort(); fail CliError.Net }
+        let .Message(msg) = move e else { ws.abort(); fail CliError.Net }
+        let .Text(txt) = move msg else { continue }
+        match db_p2p.dp_sig_parse(txt) {
+            .Challenge { nonce } => {
+                if sent_auth { continue }
+                let reply = db_p2p.dp_sig_auth(identity_seed, nonce)
+                if (try { np_ws_text(mut ws, reply)? }) is .Err(_) { ws.abort(); fail CliError.Net }
+                sent_auth = true
+            }
+            .Authed => { authed = true }
+            .Error { code, message } => {
+                std.sys.Stdio.eprintln("error: relay rejected auth: $code $message")
+                ws.abort()
+                fail CliError.Auth
+            }
+            _ => (),
+        }
+    }
+    let pub_key = p2p_core.mc_ed25519_public(identity_seed)
+    NpHost {
+        ws, seed: identity_seed, pub_key, relay_url: relay_url.clone(), stun: np_stun_for(relay_url), use_udp, quiet,
+        peers: [], offers: std.VecDeque.new(), sigs: std.VecDeque.new(), rx: std.bytes.Bytes.with_capacity(2048u64),
+        last_ping_ns: np_now_ns(),
+    }
+}
+
+priv fn np_drop_peer_value(move p: NpPeer) needs { std.sys.Net } {
+    let NpPeer { link, udp, .. } = move p
+    let l = link
+    db_p2p.dp_link_wipe(mut l)
+    nu_close_opt(move udp)
+}
+
+/// Closes the relay connection and every link.
+pub fn np_close(move h: NpHost) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let NpHost { ws, peers, seed, .. } = move h
+    let s = seed
+    db_crypto.wipe_bytes(mut s)
+    for p in move peers { np_drop_peer_value(move p) }
+    ws.close(http.WsClose.normal(), 1000u64)
+}
+
+priv fn np_find(h: NpHost, key: [u8; 32]) -> Option<u64> {
+    for i in 0u64..h.peers.len() {
+        if h.peers[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn np_bind_udp(h: NpHost) -> (Option<NuUdp>, Vec<p2p_ice.Candidate>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } {
+    if !h.use_udp { return (.None, []) }
+    let res = try { NuUdp.bind_dual_stack()? }
+    match move res {
+        .Err(_) => (.None, []),
+        .Ok(u) => {
+            let stun: Option<str> = if h.stun.is_empty() { .None } else { .Some(h.stun.clone()) }
+            let cands = nu_gather_local_candidates(mut u, stun, NP_STUN_TIMEOUT_MS)
+            (.Some(move u), cands)
+        }
+    }
+}
+
+/// Removes and wipes the link to `key` (if any).
+pub fn np_drop(mut h: NpHost, key: [u8; 32]) needs { std.sys.Net } {
+    let .Some(i) = np_find(h, key) else { return }
+    let res = try { h.peers.swap_remove(i)? }
+    match move res {
+        .Ok(p) => np_drop_peer_value(move p),
+        .Err(_) => (),
+    }
+}
+
+/// Dials `peer` for `protocol`.
+pub fn np_dial(mut h: NpHost, peer: [u8; 32], protocol: str)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    np_drop(mut h, peer)
+    let rnd = np_rand64()?
+    let (udp, cands) = np_bind_udp(h)
+    let wall = hx_now_secs()
+    let link = db_p2p.dp_link_dial(h.seed, peer, protocol, cands.view_of(), rnd, wall, np_now_ns())
+    h.peers.push(NpPeer { key: peer, link, udp })
+    np_flush(mut h)?
+}
+
+/// Accepts an inbound offer.
+pub fn np_accept(mut h: NpHost, offer: NpOffer)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    np_drop(mut h, offer.peer)
+    let rnd = np_rand64()?
+    let (udp, cands) = np_bind_udp(h)
+    let res = try { db_p2p.dp_link_accept(h.seed, offer.peer, offer.protocol, offer.sdp, cands.view_of(), rnd, hx_now_secs(), np_now_ns())? }
+    match move res {
+        .Ok(link) => h.peers.push(NpPeer { key: offer.peer, link, udp }),
+        .Err(_) => { nu_close_opt(move udp); fail CliError.Net }
+    }
+    np_flush(mut h)?
+}
+
+/// Refuses an inbound offer before any handshake.
+pub fn np_reject(mut h: NpHost, offer: NpOffer, reason: p2p_conn.CloseReason)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { CliError } {
+    np_ws_text(mut h.ws, db_p2p.dp_sig_reject(offer.peer, reason, offer.protocol))?
+}
+
+pub fn np_send_text(mut h: NpHost, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { CliError } {
+    np_ws_text(mut h.ws, text)?
+}
+
+priv fn np_flush(mut h: NpHost) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { CliError } {
+    for i in 0u64..h.peers.len() {
+        let outs = db_p2p.dp_link_take_out(mut h.peers[i].link)
+        for o in move outs {
+            match move o {
+                .WsText { text } => np_ws_text(mut h.ws, text)?,
+                .WsBinary { bytes } => h.ws.send_binary(bytes.view_of(), np_deadline(5000u64)) catch { _ => fail CliError.Net },
+                .Udp { to, bytes } => {
+                    if h.peers[i].udp is .Some(u) { let _ = u.send_to(to, bytes.view_of()) }
+                }
+            }
+        }
+        let logs = db_p2p.dp_link_take_path_log(mut h.peers[i].link)
+        if !logs.is_empty() {
+            let who = hx_encode(h.peers[i].key)[0..16].clone()
+            for l in logs { np_log(h, "link $who: $l") }
+        }
+    }
+}
+
+priv fn np_route_sig(mut h: NpHost, msg: db_p2p.SigIn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { CliError } {
+    let now = np_now_ns()
+    match msg {
+        .Offer { from, sdp, protocol } => {
+            if h.offers.len() < NP_MAX_OFFERS { h.offers.push_back(NpOffer { peer: from, sdp: sdp.clone(), protocol: protocol.clone() }) }
+        }
+        .Answer { from, .. } | .Candidate { from, .. } | .Reject { from, .. } => {
+            if np_find(h, from) is .Some(i) { db_p2p.dp_link_on_sig(mut h.peers[i].link, msg, now) }
+        }
+        .Ping => np_ws_text(mut h.ws, db_p2p.dp_sig_pong())?,
+        .Ignored | .Challenge { .. } | .Authed => (),
+        _ => h.sigs.push_back(msg.clone()),
+    }
+}
+
+/// Moves bytes for up to `wait_ms`: UDP, relay frames, timers. Fails `.Net` if the relay drops.
+pub fn np_pump(mut h: NpHost, wait_ms: u64)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    for i in 0u64..h.peers.len() {
+        if h.peers[i].udp is .Some(u) {
+            for _ in 0u64..NU_MAX_UDP_DRAIN {
+                let got = try { u.recv_v4(mut h.rx)? }
+                let .Ok(.Some((remote, n))) = got else { break }
+                db_p2p.dp_link_on_udp(mut h.peers[i].link, u.v4_local, remote, h.rx.view_range(0u64, n), np_now_ns())
+            }
+            if u.v6_local is .Some(local6) {
+                for _ in 0u64..NU_MAX_UDP_DRAIN {
+                    let got = try { u.recv_v6(mut h.rx)? }
+                    let .Ok(.Some((remote, n))) = got else { break }
+                    db_p2p.dp_link_on_udp(mut h.peers[i].link, local6, remote, h.rx.view_range(0u64, n), np_now_ns())
+                }
+            }
+        }
+        db_p2p.dp_link_tick(mut h.peers[i].link, np_now_ns())
+    }
+    np_flush(mut h)?
+    let now = np_now_ns()
+    if now.saturating_sub(h.last_ping_ns) >= NP_PING_NS {
+        h.last_ping_ns = now
+        np_ws_text(mut h.ws, db_p2p.dp_sig_ping())?
+    }
+    let dl = np_deadline(wait_ms)
+    for k in 0u64..NP_MAX_EVENTS {
+        let res = try { h.ws.next_event(if k == 0u64 { dl } else { np_now_ns() })? }
+        match move res {
+            .Ok(.Some(ev)) => match move ev {
+                .Message(msg) => match move msg {
+                    .Text(txt) => np_route_sig(mut h, db_p2p.dp_sig_parse(txt))?,
+                    .Binary(raw) => {
+                        if db_p2p.dp_sig_relay_parse(raw.view_of()) is .Some((from, payload)) {
+                            if np_find(h, from) is .Some(i) { db_p2p.dp_link_on_relay(mut h.peers[i].link, payload.view_of(), np_now_ns()) }
+                        }
+                    }
+                },
+                .Closed(_) => fail CliError.Net,
+                _ => (),
+            },
+            .Ok(.None) => fail CliError.Net,
+            .Err(http.WsConnError.Transport(http.FetchError.Timeout {})) => break,
+            .Err(http.WsConnError.Transport(http.FetchError.Network { err })) => {
+                if err.kind is .TimedOut || err.kind is .WouldBlock { break }
+                fail CliError.Net
+            }
+            .Err(_) => fail CliError.Net,
+        }
+    }
+    np_flush(mut h)?
+}
+
+pub fn np_take_offer(mut h: NpHost) -> Option<NpOffer> { h.offers.pop_front() }
+
+pub fn np_take_sig(mut h: NpHost) -> Option<db_p2p.SigIn> { h.sigs.pop_front() }
+
+pub fn np_peer_send(mut h: NpHost, key: [u8; 32], frame: [u8]) -> bool needs { crypto.Crypto, std.sys.Clock } {
+    let .Some(i) = np_find(h, key) else { return false }
+    db_p2p.dp_link_send(mut h.peers[i].link, frame, np_now_ns())
+}
+
+pub fn np_peer_recv(mut h: NpHost, key: [u8; 32]) -> Option<Vec<u8>> {
+    let .Some(i) = np_find(h, key) else { return .None }
+    db_p2p.dp_link_recv(mut h.peers[i].link)
+}
+
+pub fn np_peer_connected(h: NpHost, key: [u8; 32]) -> bool {
+    let .Some(i) = np_find(h, key) else { return false }
+    db_p2p.dp_link_connected(h.peers[i].link)
+}
+
+pub fn np_peer_closed(h: NpHost, key: [u8; 32]) -> Option<p2p_conn.CloseReason> {
+    let .Some(i) = np_find(h, key) else { return .Some(.LocalClose) }
+    db_p2p.dp_link_closed(h.peers[i].link)
+}
+
+pub fn np_peer_drained(h: NpHost, key: [u8; 32]) -> bool {
+    let .Some(i) = np_find(h, key) else { return true }
+    db_p2p.dp_link_drained(h.peers[i].link)
+}
+
+pub fn np_peer_mode(h: NpHost, key: [u8; 32]) -> str {
+    let .Some(i) = np_find(h, key) else { return "none" }
+    db_p2p.dp_mode_label(db_p2p.dp_link_mode(h.peers[i].link))
+}
+
+pub fn np_peer_keys(h: NpHost) -> Vec<[u8; 32]> {
+    let out: Vec<[u8; 32]> = []
+    for i in 0u64..h.peers.len() { out.push(h.peers[i].key) }
+    out
+}
+
+/// Closes the link gracefully, pumping until the close completes (bounded).
+pub fn np_peer_finish(mut h: NpHost, key: [u8; 32], timeout_ms: u64)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    let dl = np_deadline(timeout_ms)
+    while np_now_ns() < dl && !np_peer_drained(h, key) {
+        if (try { np_pump(mut h, 20u64)? }) is .Err(_) { break }
+    }
+    if np_find(h, key) is .Some(i) { db_p2p.dp_link_close(mut h.peers[i].link, np_now_ns()) }
+    let dl2 = np_deadline(1500u64)
+    while np_now_ns() < dl2 && np_peer_closed(h, key) is .None {
+        if (try { np_pump(mut h, 20u64)? }) is .Err(_) { break }
+    }
+    np_drop(mut h, key)
+}
