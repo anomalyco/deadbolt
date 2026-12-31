@@ -23,7 +23,7 @@ priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, st
     }
 }
 
-priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let i: u64 = 0u64
     while i < tries {
         let got = nws_recv_poll(mut c)?
@@ -71,11 +71,11 @@ priv fn nws_t_client_roundtrip(port: u16) -> bool
     fails { CliError } {
     let c = nws_connect_ws("127.0.0.1", port, "/ws/relay", false, 3000u64)?
     defer nws_close(move c)
-    let got_hello: db_mesh.WsFrame = match nws_t_wait(mut c, 2000u64)? {
+    let got_hello: WsFrame = match nws_t_wait(mut c, 2000u64)? {
         Option.Some { value: f } => f,
         Option.None => fail .Timeout,
     }
-    if !(got_hello.opcode == db_mesh.WsOpcode.Binary && nws_t_bytes_eq(got_hello.payload.view_of(), b"hello")) {
+    if !(got_hello.opcode == WsOpcode.Binary && nws_t_bytes_eq(got_hello.payload.view_of(), b"hello")) {
         fail CliError.Net
     }
     nws_send_binary(mut c, b"reply")?
@@ -85,11 +85,11 @@ priv fn nws_t_client_roundtrip(port: u16) -> bool
     while i < 4000u64 && !saw_close {
         let f = nws_t_wait(mut c, 25u64)?
         if f is Option.Some { value: frame } {
-            if frame.opcode == db_mesh.WsOpcode.Ping {
+            if frame.opcode == WsOpcode.Ping {
                 nws_send_pong(mut c, frame.payload.view_of())?
-            } else if frame.opcode == db_mesh.WsOpcode.Binary {
-                let dec: Result<(u64, str), db_mesh.MeshError> = try {
-                    Result.Ok { value: db_mesh.ws_decode_throttle(frame.payload.view_of())? }
+            } else if frame.opcode == WsOpcode.Binary {
+                let dec: Result<(u64, str), WsError> = try {
+                    Result.Ok { value: ws_decode_throttle(frame.payload.view_of())? }
                 } catch {
                     err => Result.Err { error: err }
                 }
@@ -101,16 +101,16 @@ priv fn nws_t_client_roundtrip(port: u16) -> bool
                     }
                     Result.Err { .. } => fail CliError.Net,
                 }
-            } else if frame.opcode == db_mesh.WsOpcode.Close {
-                let dec: Result<(u16, str), db_mesh.MeshError> = try {
-                    Result.Ok { value: db_mesh.ws_decode_close(frame.payload.view_of())? }
+            } else if frame.opcode == WsOpcode.Close {
+                let dec: Result<(u16, str), WsError> = try {
+                    Result.Ok { value: ws_decode_close(frame.payload.view_of())? }
                 } catch {
                     err => Result.Err { error: err }
                 }
                 match dec {
                     Result.Ok { value: v } => {
                         let (code, reason) = v
-                        if code != db_mesh.WS_CLOSE_THROTTLE || reason != "busy" { fail CliError.Net }
+                        if code != WS_CLOSE_THROTTLE || reason != "busy" { fail CliError.Net }
                         saw_close = true
                     }
                     Result.Err { .. } => fail CliError.Net,
@@ -130,19 +130,19 @@ priv fn nws_t_server_roundtrip(move listener: std.os.Fd) -> bool
         let srv = nws_accept_ws(move srv_fd, 3000u64)?
         defer nws_close(move srv)
         nws_send_binary(mut srv, b"hello")?
-        let got_reply: db_mesh.WsFrame = match nws_t_wait(mut srv, 3000u64)? {
+        let got_reply: WsFrame = match nws_t_wait(mut srv, 3000u64)? {
             Option.Some { value: f } => f,
             Option.None => fail CliError.Net,
         }
-        if !(got_reply.opcode == db_mesh.WsOpcode.Binary && nws_t_bytes_eq(got_reply.payload.view_of(), b"reply")) {
+        if !(got_reply.opcode == WsOpcode.Binary && nws_t_bytes_eq(got_reply.payload.view_of(), b"reply")) {
             fail CliError.Net
         }
         nws_send_ping(mut srv)?
-        let got_pong: db_mesh.WsFrame = match nws_t_wait(mut srv, 3000u64)? {
+        let got_pong: WsFrame = match nws_t_wait(mut srv, 3000u64)? {
             Option.Some { value: f } => f,
             Option.None => fail CliError.Net,
         }
-        if got_pong.opcode != db_mesh.WsOpcode.Pong { fail CliError.Net }
+        if got_pong.opcode != WsOpcode.Pong { fail CliError.Net }
         nws_send_throttle_close(mut srv, 5000u64, "busy")?
         Result.Ok { value: true }
     } catch {
@@ -279,8 +279,8 @@ test "nws_rejects_unmasked_client_frame" {
         defer std.sys.Net.close_quiet(move listener)
         let client_fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?
         defer std.sys.Net.close_quiet(move client_fd)
-        let request: Result<(str, Vec<u8>), db_mesh.MeshError> = try {
-            Result.Ok { value: db_mesh.ws_encode_client_handshake("127.0.0.1", "/ws", [0x11u8; 16])? }
+        let request: Result<(str, Vec<u8>), WsError> = try {
+            Result.Ok { value: ws_encode_client_handshake("127.0.0.1", "/ws", [0x11u8; 16])? }
         } catch {
             err => Result.Err { error: err }
         }
@@ -371,12 +371,12 @@ priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.Session, mut raw: std.
             let n: u64 = try { std.sys.Net.recv(fd, mut raw)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
             if n == 0u64 { tls.Session.abort(move s); fail .Net }
         }
-        let parsed: Result<Option<(str, str, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_client_handshake(plain.view_of())? } } catch { err => Result.Err { error: err } }
+        let parsed: Result<Option<(str, str, u64)>, WsError> = try { Result.Ok { value: ws_parse_client_handshake(plain.view_of())? } } catch { err => Result.Err { error: err } }
         match parsed {
             Result.Err { .. } => { tls.Session.abort(move s); fail .Net }
             Result.Ok { value: Option.Some { value: v } } => {
                 let (_, key, consumed) = v
-                let resp: Vec<u8> = db_mesh.ws_encode_server_handshake(key)
+                let resp: Vec<u8> = ws_encode_server_handshake(key)
                 let rb = std.bytes.Bytes.from_vec(resp)
                 tx.reserve(tls.sealed_len(rb.len()))
                 let sealed: Result<(), tls.Error> = s.seal(rb.view_of(), mut tx)
@@ -391,15 +391,15 @@ priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.Session, mut raw: std.
     }
     // Echo one binary frame.
     loop {
-        let dec: Result<Option<(db_mesh.WsFrame, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_decode_frame(plain.view_of(), true)? } } catch { err => Result.Err { error: err } }
+        let dec: Result<Option<(WsFrame, u64)>, WsError> = try { Result.Ok { value: ws_decode_frame(plain.view_of(), true)? } } catch { err => Result.Err { error: err } }
         match dec {
             Result.Err { .. } => { tls.Session.abort(move s); fail .Net }
             Result.Ok { value: Option.Some { value: pair } } => {
                 let (frame, consumed) = pair
                 plain.consume(consumed)
-                if frame.opcode != db_mesh.WsOpcode.Binary { tls.Session.abort(move s); fail .Net }
+                if frame.opcode != WsOpcode.Binary { tls.Session.abort(move s); fail .Net }
                 let pv: [u8] = frame.payload.view_of()
-                let out: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_frame(db_mesh.WsOpcode.Binary, pv, Option.None)? } } catch { err => Result.Err { error: err } }
+                let out: Result<Vec<u8>, WsError> = try { Result.Ok { value: ws_encode_frame(WsOpcode.Binary, pv, Option.None)? } } catch { err => Result.Err { error: err } }
                 let ob: Vec<u8> = match out { Result.Ok { value: v } => v, Result.Err { .. } => { tls.Session.abort(move s); fail .Net } }
                 let obb = std.bytes.Bytes.from_vec(ob)
                 tx.reserve(tls.sealed_len(obb.len()))
@@ -453,11 +453,11 @@ priv fn nws_t_tls_client(port: u16) -> bool needs { std.sys.Clock, std.sys.Dns, 
         let c = nws_connect_ws("example.test", port, "/tls", true, 4000u64)?
         defer nws_close(move c)
         nws_send_binary(mut c, b"tls-ok")?
-        let f: db_mesh.WsFrame = match nws_t_wait(mut c, 4000u64)? {
+        let f: WsFrame = match nws_t_wait(mut c, 4000u64)? {
             Option.Some { value: x } => x,
             Option.None => fail CliError.Timeout,
         }
-        Result.Ok { value: f.opcode == db_mesh.WsOpcode.Binary && nws_t_bytes_eq(f.payload.view_of(), b"tls-ok") }
+        Result.Ok { value: f.opcode == WsOpcode.Binary && nws_t_bytes_eq(f.payload.view_of(), b"tls-ok") }
     } catch {
         err => Result.Err { error: err }
     }
@@ -502,7 +502,7 @@ test "nws_eof_marks_closed_immediately" {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         defer std.sys.Net.close_quiet(move listener)
         let (_, req): (str, Vec<u8>) = try {
-            db_mesh.ws_encode_client_handshake("127.0.0.1", "/ws", [0x22u8; 16])?
+            ws_encode_client_handshake("127.0.0.1", "/ws", [0x22u8; 16])?
         } catch { _ => fail CliError.Net }
         let rb = std.bytes.Bytes.from_vec(req)
         let client_fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?

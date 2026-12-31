@@ -28,17 +28,17 @@ jobs:
         run: blood --no-color check --all-errors
 
       - name: Lint
-        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm pkg/db_ffi tools
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm pkg/db_ffi tools
 
       - name: Test (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
-        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm pkg/db_ffi tools
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt apps/deadbolt-wasm pkg/db_ffi tools
 
       - name: Test (native, no-cache)
         env:
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm pkg/db_ffi tools
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt apps/deadbolt-wasm pkg/db_ffi tools
 
       - name: Build CLI and selftest
         run: |
@@ -173,7 +173,7 @@ jobs:
         run: blood --no-color check --all-errors
 
       - name: Lint
-        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm apps/deadbolt-ui
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm apps/deadbolt-ui
 
       - name: Test core, CLI and WASM (native, scrubbed)
         env:
@@ -184,7 +184,7 @@ jobs:
           $env:HOME = "$iso\home"; $env:USERPROFILE = "$iso\home"
           $env:APPDATA = "$iso\appdata"; $env:LOCALAPPDATA = "$iso\localappdata"
           $env:TMP = "$iso\tmp"; $env:TEMP = "$iso\tmp"; $env:TMPDIR = "$iso\tmp"
-          blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+          blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt apps/deadbolt-wasm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build CLI and UI, verify PE subsystems

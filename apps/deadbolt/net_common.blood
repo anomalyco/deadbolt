@@ -71,7 +71,7 @@ pub fn nc_timed_out(start_ms: u64, timeout_ms: Option<u64>) -> bool needs { std.
     }
 }
 
-pub fn nc_valid_src(ep: db_mesh.Endpoint) -> bool {
+pub fn nc_valid_src(ep: NcEndpoint) -> bool {
     ep.port != 0u16 && ep.ip != 0u32 && ep.ip != 0xffff_ffffu32
 }
 
@@ -95,8 +95,25 @@ priv fn nc_expect(s: str, mut pos: u64, end: u64, want: u8) fails { CliError } {
     pos += 1u64
 }
 
+/// IPv4 socket endpoint with host-order address (`127.0.0.1` = `0x7f00_0001`).
+@derive(Copy, Eq)
+pub struct NcEndpoint {
+    pub ip: u32,
+    pub port: u16,
+}
+
+/// Formats an `NcEndpoint` as `a.b.c.d:port`.
+pub fn nc_format_endpoint(ep: NcEndpoint) -> str {
+    let a: u32 = (ep.ip >> 24u32) & 0xffu32
+    let b: u32 = (ep.ip >> 16u32) & 0xffu32
+    let c: u32 = (ep.ip >> 8u32) & 0xffu32
+    let d: u32 = ep.ip & 0xffu32
+    let p: u16 = ep.port
+    "$a.$b.$c.$d:$p"
+}
+
 /// Parses `a.b.c.d:port`, allowing `port == 0` for ephemeral binds.
-pub fn nc_parse_bind_addr(s: str) -> db_mesh.Endpoint fails { CliError } {
+pub fn nc_parse_bind_addr(s: str) -> NcEndpoint fails { CliError } {
     let end: u64 = s.len()
     let pos: u64 = 0u64
     let a = nc_parse_dec(s, mut pos, end, 255u64)?
@@ -109,18 +126,21 @@ pub fn nc_parse_bind_addr(s: str) -> db_mesh.Endpoint fails { CliError } {
     nc_expect(s, mut pos, end, 58u8)?
     let p = nc_parse_dec(s, mut pos, end, 65535u64)?
     if pos != end { fail .Usage }
-    db_mesh.Endpoint { ip: db_mesh.ms_ipv4(a.to_u8(), b.to_u8(), c.to_u8(), d.to_u8()), port: p.to_u16() }
+    let ip: u32 = (a.to_u32() << 24u32) | (b.to_u32() << 16u32) | (c.to_u32() << 8u32) | d.to_u32()
+    NcEndpoint { ip: ip, port: p.to_u16() }
 }
 
 pub fn nc_sockaddr4(ip: u32, port: u16) -> std.sys.SocketAddr {
     std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port)
 }
 
-pub fn nc_parse_peer_addr(s: str) -> db_mesh.Endpoint fails { CliError } {
-    try { db_mesh.ms_parse_endpoint(s)? } catch { _ => fail .Usage }
+pub fn nc_parse_peer_addr(s: str) -> NcEndpoint fails { CliError } {
+    let ep = nc_parse_bind_addr(s)?
+    if ep.port == 0u16 { fail .Usage }
+    ep
 }
 
-pub fn nc_bind_udp_quiet(addr_str: str) -> (std.os.Fd, db_mesh.Endpoint) needs { std.sys.Net } fails { CliError } {
+pub fn nc_bind_udp_quiet(addr_str: str) -> (std.os.Fd, NcEndpoint) needs { std.sys.Net } fails { CliError } {
     let want = nc_parse_bind_addr(addr_str)?
     let fd: std.os.Fd = try { std.sys.bind_udp(nc_sockaddr4(want.ip, want.port))? } catch { _ => fail .Net }
     let port: u16 = 0u16
@@ -131,7 +151,7 @@ pub fn nc_bind_udp_quiet(addr_str: str) -> (std.os.Fd, db_mesh.Endpoint) needs {
             port = std.sys.Net.local_port(fd)?
         } catch { _ => fail .Net }
     }
-    (move fd, db_mesh.Endpoint { ip: want.ip, port: port })
+    (move fd, NcEndpoint { ip: want.ip, port: port })
 }
 
 /// Binds a non-blocking UDP socket, writes `<prefix>listening: <ip>:<port>\n`
@@ -143,19 +163,19 @@ pub fn nc_bind_udp_labeled(
     let (fd, ep) = nc_bind_udp_quiet(addr_str)?
     {
         errdefer std.sys.Net.close_quiet(move fd)
-        let formatted: str = db_mesh.ms_format_endpoint(ep)
+        let formatted: str = nc_format_endpoint(ep)
         hx_write_out("${prefix}listening: $formatted\n")?
     }
     (move fd, ep.port)
 }
 
-pub fn nc_send_raw(fd: std.os.Fd, dst: db_mesh.Endpoint, bytes: [u8]) needs { std.sys.Net } fails { CliError } {
+pub fn nc_send_raw(fd: std.os.Fd, dst: NcEndpoint, bytes: [u8]) needs { std.sys.Net } fails { CliError } {
     try { let _ = std.sys.Net.send_to(fd, nc_sockaddr4(dst.ip, dst.port), bytes)? } catch { _ => fail .Net }
 }
 
 pub fn nc_send_tagged(
     fd: std.os.Fd,
-    dst: db_mesh.Endpoint,
+    dst: NcEndpoint,
     tag: u8,
     body: [u8],
 ) needs { std.sys.Net } fails { CliError } {
@@ -165,52 +185,15 @@ pub fn nc_send_tagged(
     nc_send_raw(fd, dst, buf.view_of())?
 }
 
-pub fn nc_try_recv(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<db_mesh.Endpoint> needs { std.sys.Net } {
+pub fn nc_try_recv(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<NcEndpoint> needs { std.sys.Net } {
     rx.clear()
     match try { std.sys.Net.recv_from(fd, mut rx, NC_MAX_UDP_RX)? } {
         Result.Ok { value: info } => match info.addr {
-            .V4 { ip, port } => Option.Some { value: db_mesh.Endpoint { ip: ip.bits(), port } },
+            .V4 { ip, port } => Option.Some { value: NcEndpoint { ip: ip.bits(), port } },
             .V6 => Option.None,
         },
         Result.Err { .. } => Option.None,
     }
-}
-
-pub fn nc_send_plain(
-    fd: std.os.Fd,
-    dst: db_mesh.Endpoint,
-    tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    plain: [u8],
-) needs { std.sys.Net } fails { CliError } {
-    let pkt = try { db_crypto.noise_dgram_encrypt(mut dg, b"", plain)? } catch { _ => fail .Crypto }
-    nc_send_tagged(fd, dst, tag, pkt.view_of())?
-}
-
-pub fn nc_send_sync(
-    fd: std.os.Fd,
-    dst: db_mesh.Endpoint,
-    tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    msg: db_sync.SyncMsg,
-) needs { std.sys.Net } fails { CliError } {
-    let raw = try { db_sync.sync_msg_encode(msg)? } catch { _ => fail .Crypto }
-    nc_send_plain(fd, dst, tag, mut dg, raw.view_of())?
-}
-
-pub fn nc_send_err(
-    fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
-    tag: u8,
-    mut dg: db_crypto.NoiseDatagram,
-    msg_seq: u64,
-    code: u8,
-) needs { std.sys.Net } {
-    let buf = std.bytes.Bytes.with_capacity(NC_NODE_ERR_LEN)
-    buf.push_byte(NC_TAG_NODE_ERR)
-    hx_push_u64_le(mut buf, msg_seq)
-    buf.push_byte(code)
-    let _ = try { nc_send_plain(fd, peer, tag, mut dg, buf.view_of())? }
 }
 
 pub fn nc_decode_err(pv: [u8]) -> Option<(u64, u8)> {

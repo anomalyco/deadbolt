@@ -1,5 +1,5 @@
 /// Wave 3a sync tests: 16-ary RBSR, `sync_wire` codec, lossy/reordered/forged 2-peer
-/// `NoiseDatagram` sync convergence, and `BlindNode` quota/pin/replay/zero-overlap tests
+/// lossy datagram sync convergence, and `BlindNode` quota/pin/replay/zero-overlap tests
 /// (prefix `st_`).
 namespace db_sync
 
@@ -423,15 +423,11 @@ priv fn st_send(
     mut net: StNet,
     tick: u64,
     to_b: bool,
-    mut dg: db_crypto.NoiseDatagram,
+    mut dg: StDg,
     msg: SyncMsg,
 ) fails { SyncError } {
     let wire = sync_msg_encode(msg)?
-    let pkt = try {
-        db_crypto.noise_dgram_encrypt(mut dg, b"sync-v1", wire.view_of())?
-    } catch {
-        _ => fail .Crypto
-    }
+    let pkt = st_dg_encrypt(mut dg, b"sync-v1", wire.view_of())?
     let r = st_rand(mut net)
     // Deterministic 20% drop.
     if (r % 5u64) == 0u64 {
@@ -481,7 +477,7 @@ priv fn st_handle_wire(
     mut net: StNet,
     tick: u64,
     reply_to_b: bool,
-    mut dg: db_crypto.NoiseDatagram,
+    mut dg: StDg,
     msg: SyncMsg,
 ) fails { SyncError } {
     match msg {
@@ -527,7 +523,7 @@ priv fn st_drive_fetches(
     mut net: StNet,
     tick: u64,
     to_b: bool,
-    mut dg: db_crypto.NoiseDatagram,
+    mut dg: StDg,
 ) fails { SyncError } {
     let sent: u64 = 0u64
     let i: u64 = 0u64
@@ -543,42 +539,44 @@ priv fn st_drive_fetches(
     }
 }
 
-priv fn st_make_dg_pair() -> (db_crypto.NoiseDatagramPair, db_crypto.NoiseDatagramPair) needs { crypto.Crypto } fails { SyncError } {
-    let k_epoch = st_a32(0x7au8)
-    let psk = sync_derive_psk(k_epoch)?
-    let a_sk = st_a32(0x11u8)
-    let a_ek = st_a32(0x12u8)
-    let b_sk = st_a32(0x21u8)
-    let b_ek = st_a32(0x22u8)
-    let b_pk = db_crypto.x25519_public(b_sk)
-
-    let a_hs = try {
-        db_crypto.noise_init_handshake(
-            db_crypto.NoisePattern.IKpsk2,
-            db_crypto.NoiseRole.Initiator,
-            b"deadbolt.v1.sync",
-            a_sk,
-            a_ek,
-            Option.Some { value: b_pk },
-            psk,
-        )?
-    } catch { _ => fail .Crypto }
-    let m0 = try { db_crypto.noise_write_message(mut a_hs, b"")? } catch { _ => fail .Crypto }
-    let acc = try {
-        db_crypto.noise_accept_ikpsk2(b_sk, b_ek, psk, b"deadbolt.v1.sync", m0.view_of())?
-    } catch { _ => fail .Crypto }
-    let m1 = try { db_crypto.noise_write_message(mut acc.hs, b"")? } catch { _ => fail .Crypto }
-    let _ = try { db_crypto.noise_read_message(mut a_hs, m1.view_of())? } catch { _ => fail .Crypto }
-    let dg_a = try { db_crypto.noise_split_datagram(mut a_hs)? } catch { _ => fail .Crypto }
-    let dg_b = try { db_crypto.noise_split_datagram(mut acc.hs)? } catch { _ => fail .Crypto }
-    (dg_a, dg_b)
+priv struct StDg {
+    key: [u8; 32],
+    ctr: u64,
 }
 
-test "st_lossy_two_peer_noise_datagram_convergence" {
+priv struct StDgPair {
+    direct: StDg,
+    relay: StDg,
+}
+
+priv fn st_dg_encrypt(mut dg: StDg, aad: [u8], pt: [u8]) -> Vec<u8> fails { SyncError } {
+    let nonce: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..8u64 { nonce[i] = ((dg.ctr >> (8u64 * i).to_u32()) & 0xffu64).to_u8() }
+    dg.ctr += 1u64
+    let ct = try { db_crypto.cmt_seal(dg.key, nonce, aad, pt)? } catch { _ => fail .Crypto }
+    let out = std.bytes.Bytes.with_capacity(24u64 + ct.len())
+    out.push_bytes(nonce)
+    out.push_bytes(ct.view_of())
+    out.into_vec()
+}
+
+priv fn st_dg_decrypt(dg: StDg, aad: [u8], pkt: [u8]) -> Vec<u8> fails { SyncError } {
+    if pkt.len() < 24u64 { fail .InvalidFormat }
+    let nonce: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24u64 { nonce[i] = pkt[i] }
+    try { db_crypto.cmt_open(dg.key, nonce, aad, pkt[24u64..pkt.len()])? } catch { _ => fail .Crypto }
+}
+
+// Both ends of a test link share one AEAD key per path (the transport is not under test).
+priv fn st_make_dg_pair() -> (StDgPair, StDgPair) {
+    let a = StDgPair { direct: StDg { key: st_a32(0x7au8), ctr: 0u64 }, relay: StDg { key: st_a32(0x7bu8), ctr: 0u64 } }
+    let b = StDgPair { direct: StDg { key: st_a32(0x7au8), ctr: 1u64 << 32u32 }, relay: StDg { key: st_a32(0x7bu8), ctr: 1u64 << 32u32 } }
+    (a, b)
+}
+
+test "st_lossy_two_peer_datagram_convergence" {
     provide { crypto.Unaudited } {
-        let (dg_a, dg_b) = st_make_dg_pair()?
-        defer db_crypto.noise_wipe_datagram_pair(mut dg_a)
-        defer db_crypto.noise_wipe_datagram_pair(mut dg_b)
+        let (dg_a, dg_b) = st_make_dg_pair()
 
         let peer_a = StPeer { blobs: [], want: [], partials: [] }
         let peer_b = StPeer { blobs: [], want: [], partials: [] }
@@ -617,7 +615,7 @@ test "st_lossy_two_peer_noise_datagram_convergence" {
                 let to_b = due[di].to_b
                 let raw: [u8] = due[di].bytes.view_of()
                 if to_b {
-                    match try { db_crypto.noise_dgram_decrypt(mut dg_b.direct, b"sync-v1", raw)? } {
+                    match try { st_dg_decrypt(dg_b.direct, b"sync-v1", raw)? } {
                         Result.Ok { value: pt } => {
                             let dec = sync_msg_decode(pt.view_of())?
                             st_handle_wire(mut peer_b, mut net, tick, false, mut dg_b.direct, dec)?
@@ -625,7 +623,7 @@ test "st_lossy_two_peer_noise_datagram_convergence" {
                         Result.Err { .. } => { rejected_pkts += 1u64 }
                     }
                 } else {
-                    match try { db_crypto.noise_dgram_decrypt(mut dg_a.direct, b"sync-v1", raw)? } {
+                    match try { st_dg_decrypt(dg_a.direct, b"sync-v1", raw)? } {
                         Result.Ok { value: pt } => {
                             let dec = sync_msg_decode(pt.view_of())?
                             st_handle_wire(mut peer_a, mut net, tick, true, mut dg_a.direct, dec)?
@@ -1174,11 +1172,9 @@ test "st_rbsr_600_disjoint_budgeted_and_adversarial_idlist" {
     assert ao_e.len() == 0u64 && st_hashes_eq(bo_e.view_of(), left.view_of())
 }
 
-test "st_chunked_handoff_70kb_over_noise_datagram" {
+test "st_chunked_handoff_70kb_over_datagram" {
     provide { crypto.Unaudited } {
-        let (dg_a, dg_b) = st_make_dg_pair()?
-        defer db_crypto.noise_wipe_datagram_pair(mut dg_a)
-        defer db_crypto.noise_wipe_datagram_pair(mut dg_b)
+        let (dg_a, dg_b) = st_make_dg_pair()
 
         let (_, manifest) = st_make_blob(9001u64, 70000u64)?
         let e0 = db_vault.EpochId { bytes: st_a32(0x10u8) }
@@ -1193,8 +1189,8 @@ test "st_chunked_handoff_70kb_over_noise_datagram" {
             let req_wire = sync_msg_encode(SyncMsg.HandoffReq {
                 from_epoch: e0, offset: off, len: SYNC_WS_CHUNK_MAX.to_u32(),
             })?
-            let req_pkt = db_crypto.noise_dgram_encrypt(mut dg_a.relay, b"ho", req_wire.view_of())?
-            let req_pt = db_crypto.noise_dgram_decrypt(mut dg_b.relay, b"ho", req_pkt.view_of())?
+            let req_pkt = st_dg_encrypt(mut dg_a.relay, b"ho", req_wire.view_of())?
+            let req_pt = st_dg_decrypt(dg_b.relay, b"ho", req_pkt.view_of())?
             let (fe, ro, rl) = match sync_msg_decode(req_pt.view_of())? {
                 SyncMsg.HandoffReq { from_epoch, offset, len } => (from_epoch, offset, len),
                 _ => fail SyncError.InvalidFormat,
@@ -1204,8 +1200,8 @@ test "st_chunked_handoff_70kb_over_noise_datagram" {
                 next_epoch: nx, offset: ro, total_len: tot, data: part,
             })?
             assert resp_wire.len() <= SYNC_DGRAM_MAX_PLAIN
-            let resp_pkt = db_crypto.noise_dgram_encrypt(mut dg_b.relay, b"ho", resp_wire.view_of())?
-            let resp_pt = db_crypto.noise_dgram_decrypt(mut dg_a.relay, b"ho", resp_pkt.view_of())?
+            let resp_pkt = st_dg_encrypt(mut dg_b.relay, b"ho", resp_wire.view_of())?
+            let resp_pt = st_dg_decrypt(dg_a.relay, b"ho", resp_pkt.view_of())?
             match sync_msg_decode(resp_pt.view_of())? {
                 SyncMsg.HandoffResp { next_epoch, offset, total_len, data } => {
                     assert next_epoch == e1 && offset == off && total_len == 70000u64

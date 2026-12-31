@@ -108,9 +108,9 @@ pub fn nh_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bo
         let got = try { nws_recv_poll(mut ws)? }
         let .Ok(fo) = got else { failed = .Some(CliError.Net); break }
         let .Some(f) = fo else { std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000i64 }); continue }
-        if f.opcode == db_mesh.WsOpcode.Close { failed = .Some(CliError.Net); break }
-        if f.opcode == db_mesh.WsOpcode.Ping { let _ = try { nws_send_pong(mut ws, f.payload.view_of())? }; continue }
-        if !(f.opcode == db_mesh.WsOpcode.Text) { continue }
+        if f.opcode == WsOpcode.Close { failed = .Some(CliError.Net); break }
+        if f.opcode == WsOpcode.Ping { let _ = try { nws_send_pong(mut ws, f.payload.view_of())? }; continue }
+        if !(f.opcode == WsOpcode.Text) { continue }
         let txt = std.text.from_utf8_slice(f.payload.view_of()) ?? ""
         match db_p2p.dp_sig_parse(txt) {
             .Challenge { nonce } => {
@@ -289,16 +289,16 @@ pub fn nh_pump(mut h: NhHost, wait_ms: u64)
     for _ in 0u64..NH_MAX_EVENTS {
         let .Some(f) = nws_recv_poll(mut h.ws)? else { break }
         got_any = true
-        if f.opcode == db_mesh.WsOpcode.Text {
+        if f.opcode == WsOpcode.Text {
             let txt = std.text.from_utf8_slice(f.payload.view_of()) ?? ""
             nh_route_sig(mut h, db_p2p.dp_sig_parse(txt))?
-        } else if f.opcode == db_mesh.WsOpcode.Binary {
+        } else if f.opcode == WsOpcode.Binary {
             if db_p2p.dp_sig_relay_parse(f.payload.view_of()) is .Some((from, payload)) {
                 if nh_find(h, from) is .Some(i) { db_p2p.dp_link_on_relay(mut h.peers[i].link, payload.view_of(), nh_now_ns()) }
             }
-        } else if f.opcode == db_mesh.WsOpcode.Ping {
+        } else if f.opcode == WsOpcode.Ping {
             nws_send_pong(mut h.ws, f.payload.view_of())?
-        } else if f.opcode == db_mesh.WsOpcode.Close {
+        } else if f.opcode == WsOpcode.Close {
             fail CliError.Net
         }
     }

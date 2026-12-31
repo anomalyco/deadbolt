@@ -8,7 +8,6 @@ Package {
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
-        Dep { name: "db_mesh", caps: [.Fs] }
         Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "db_store", caps: [.Fs] }

@@ -283,7 +283,7 @@ priv fn ao_wait_request(
     vault_id: db_vault.VaultId,
     members: [db_vault.DeviceRecord],
     deadline: u64,
-) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
+) -> (NcEndpoint, db_sync.CredRequest) needs { crypto.Crypto, std.sys.Clock, std.sys.Net } fails { CliError } {
     let rx = std.bytes.Bytes.new()
     loop {
         if nc_now_ms() >= deadline { fail .Timeout }
@@ -349,7 +349,7 @@ priv fn ao_build_signed_grant(
 
 priv fn ao_send_grant_reply(
     fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
+    peer: NcEndpoint,
     u: UnlockedVault,
     req: db_sync.CredRequest,
     slot: rp_ItemSlot,
@@ -367,7 +367,7 @@ priv fn ao_send_grant_reply(
 
 priv fn ao_send_deny_reply(
     fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
+    peer: NcEndpoint,
     u: UnlockedVault,
     req: db_sync.CredRequest,
     reason: str,
@@ -635,7 +635,7 @@ pub fn ao_approve_cli(
     ao_approve(vault, listen, pick_opt, deny_opt, allow_pk_opt, timeout_ms)?
 }
 
-priv fn ao_bind_for_target(target: db_mesh.Endpoint) -> std.os.Fd needs { std.sys.Net } fails { CliError } {
+priv fn ao_bind_for_target(target: NcEndpoint) -> std.os.Fd needs { std.sys.Net } fails { CliError } {
     let bind_str: str = if ((target.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
     let (fd, _) = nc_bind_udp_quiet(bind_str)?
     move fd

@@ -81,13 +81,13 @@ priv fn np_pump_in(mut ws: NwsConn, mut h: np_Host, now_ns: u64) -> bool needs {
     loop {
         let Option.Some { value: f } = nws_recv_poll(mut ws)? else { break }
         progress = true
-        if f.opcode == db_mesh.WsOpcode.Text {
+        if f.opcode == WsOpcode.Text {
             if (try { std.text.from_utf8_slice(f.payload.view_of())? }) is Result.Ok { value: t } { np_on_text(mut h, t, now_ns) }
-        } else if f.opcode == db_mesh.WsOpcode.Binary {
+        } else if f.opcode == WsOpcode.Binary {
             np_on_bin(mut h, f.payload.view_of(), now_ns)
-        } else if f.opcode == db_mesh.WsOpcode.Ping {
+        } else if f.opcode == WsOpcode.Ping {
             nws_send_pong(mut ws, f.payload.view_of())?
-        } else if f.opcode == db_mesh.WsOpcode.Close {
+        } else if f.opcode == WsOpcode.Close {
             fail .Net
         }
     }

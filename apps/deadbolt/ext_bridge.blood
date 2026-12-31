@@ -441,9 +441,9 @@ priv fn eb_ws_poll_bin(mut ws: NwsConn) -> Option<Vec<u8>>
     needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     loop {
         let .Some(frame) = nws_recv_poll(mut ws)? else { return Option.None }
-        if frame.opcode == db_mesh.WsOpcode.Close { fail .Net }
-        if frame.opcode == db_mesh.WsOpcode.Ping { nws_send_pong(mut ws, frame.payload.view_of())?; continue }
-        if frame.opcode == db_mesh.WsOpcode.Binary {
+        if frame.opcode == WsOpcode.Close { fail .Net }
+        if frame.opcode == WsOpcode.Ping { nws_send_pong(mut ws, frame.payload.view_of())?; continue }
+        if frame.opcode == WsOpcode.Binary {
             let pv: [u8] = frame.payload.view_of()
             if pv.len() > 0u64 && pv[0u64] == 0x54u8 { fail .Net }
             return Option.Some(std.slice.to_vec(pv))

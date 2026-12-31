@@ -400,7 +400,7 @@ priv fn aks_asm_finish(asm: aks_GrantAsm) -> (Vec<u8>, Vec<u8>) fails { CliError
 
 priv fn aks_send_grant_chunks(
     fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
+    peer: NcEndpoint,
     req_id: [u8; 16],
     enc: [u8],
     ct: [u8],

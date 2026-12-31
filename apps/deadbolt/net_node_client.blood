@@ -204,38 +204,27 @@ pub fn nl_fetch_obj(
     hash: db_vault.BlobHash,
     deadline_ms: u64,
 ) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
-    let recv_opt: Option<db_mesh.ChunkReceiver> = Option.None
+    let buf = std.bytes.Bytes.new()
+    errdefer buf.zeroize()
+    let total: u64 = 0u64
     let idx: u64 = 0u64
-    let done: bool = false
-    while !done {
+    loop {
         let want_off: u64 = idx * NN_LINK_CHUNK
         let req = db_sync.SyncMsg.FetchReq { hash: hash, offset: want_off, len: NN_LINK_CHUNK.to_u32() }
         let msg = nl_rpc_msg(mut link, req, 0u64, CliError.NotFound, deadline_ms)?
         let db_sync.SyncMsg.FetchResp { hash: rh, offset, total_len, data } = msg else { fail .Corrupt }
-        if !(rh == hash) || offset != want_off { fail .Corrupt }
-        done = nl_fetch_apply_chunk(mut recv_opt, hash, total_len, mut idx, data.view_of())?
+        if !(rh == hash) || offset != want_off || total_len > db_sync.SYNC_MAX_OBJECT { fail .Corrupt }
+        if idx == 0u64 { total = total_len } else if total_len != total { fail .Corrupt }
+        let rem: u64 = total - want_off
+        let expect: u64 = if rem < NN_LINK_CHUNK { rem } else { NN_LINK_CHUNK }
+        if data.len() != expect { fail .Corrupt }
+        buf.push_bytes(data.view_of())
+        idx += 1u64
+        if buf.len() == total { break }
     }
-    let Option.Some { value: cwr } = move recv_opt else { fail .Corrupt }
-    try { db_mesh.cwr_finish(move cwr)? } catch { _ => fail .Corrupt }
-}
-
-priv fn nl_fetch_apply_chunk(
-    mut recv_opt: Option<db_mesh.ChunkReceiver>, hash: db_vault.BlobHash, total_len: u64, mut idx: u64, data: [u8],
-) -> bool fails { CliError } {
-    let prev = move recv_opt
-    recv_opt = Option.None
-    let cwr = match move prev {
-        Option.Some { value: r } => move r,
-        Option.None => try { db_mesh.cwr_new(hash, total_len, NN_LINK_CHUNK)? } catch { _ => fail .Corrupt },
-    }
-    if total_len == 0u64 {
-        recv_opt = Option.Some { value: move cwr }
-        return true
-    }
-    let done = try { db_mesh.cwr_on_chunk(mut cwr, idx, data)? } catch { _ => fail .Corrupt }
-    recv_opt = Option.Some { value: move cwr }
-    idx += 1u64
-    done
+    let digest = try { db_crypto.blake3_hash(buf.view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(digest, hash.bytes) { fail .Corrupt }
+    buf.into_vec()
 }
 
 pub fn nl_push_obj(

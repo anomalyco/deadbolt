@@ -5,7 +5,6 @@ Workspace {
         "pkg/db_vault",
         "pkg/db_store",
         "pkg/db_sync",
-        "pkg/db_mesh",
         "pkg/db_p2p",
         "pkg/db_broker",
         "apps/deadbolt",

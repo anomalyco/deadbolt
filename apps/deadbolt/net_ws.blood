@@ -1,4 +1,4 @@
-/// TCP + optional TLS 1.3 (`pkg/tls`) + RFC 6455 WebSocket (`db_mesh`) connection adapter
+/// TCP + optional TLS 1.3 (`pkg/tls`) + RFC 6455 WebSocket (`ws_frame`) connection adapter
 /// (Wave 3cd hole `net_ws`, prefix `nws_`).
 /// See `INTERFACE.md` §8.2.
 namespace deadbolt
@@ -367,7 +367,7 @@ priv fn nws_client_upgrade(mut c: NwsConn, host: str, path: str, deadline: u64)
     fails { CliError } {
     let nonce: [u8; 16] = nws_rand16()?
     defer db_crypto.wipe_bytes(mut nonce)
-    let encoded: Result<(str, Vec<u8>), db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_client_handshake(host, path, nonce)? } } catch { err => Result.Err { error: err } }
+    let encoded: Result<(str, Vec<u8>), WsError> = try { Result.Ok { value: ws_encode_client_handshake(host, path, nonce)? } } catch { err => Result.Err { error: err } }
     let (accept, req): (str, Vec<u8>) = match encoded {
         Result.Ok { value: v } => v,
         Result.Err { .. } => fail .Usage,
@@ -377,7 +377,7 @@ priv fn nws_client_upgrade(mut c: NwsConn, host: str, path: str, deadline: u64)
     nws_write_plain(mut c, req_bytes.view_of())?
     loop {
         if c.closed { fail .Net }
-        let parsed: Result<Option<u64>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_server_handshake(c.plain_buf.view_of(), accept)? } } catch { err => Result.Err { error: err } }
+        let parsed: Result<Option<u64>, WsError> = try { Result.Ok { value: ws_parse_server_handshake(c.plain_buf.view_of(), accept)? } } catch { err => Result.Err { error: err } }
         match parsed {
             Result.Err { .. } => fail .Net,
             Result.Ok { value: Option.Some { value: consumed } } => {
@@ -437,7 +437,7 @@ priv fn nws_accept_wait(fd: std.os.Fd, deadline: u64) -> (str, str, u64, std.byt
     needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let rx = std.bytes.Bytes.new()
     loop {
-        let p: Result<Option<(str, str, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_client_handshake(rx.view_of())? } } catch { err => Result.Err { error: err } }
+        let p: Result<Option<(str, str, u64)>, WsError> = try { Result.Ok { value: ws_parse_client_handshake(rx.view_of())? } } catch { err => Result.Err { error: err } }
         match p {
             Result.Err { .. } => { rx.zeroize(); fail .Net }
             Result.Ok { value: Option.Some { value: v } } => {
@@ -469,7 +469,7 @@ pub fn nws_accept_ws(
     try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail .Net }
     let (path, client_key, consumed, rx): (str, str, u64, std.bytes.Bytes) = nws_accept_wait(fd, deadline)?
     let _ = path
-    let response: Vec<u8> = db_mesh.ws_encode_server_handshake(client_key)
+    let response: Vec<u8> = ws_encode_server_handshake(client_key)
     let resp_bytes = std.bytes.Bytes.from_vec(response)
     defer resp_bytes.zeroize()
     try { nws_write_all(fd, resp_bytes.view_of())? } catch { _ => { rx.zeroize(); fail .Net } }
@@ -480,12 +480,12 @@ pub fn nws_accept_ws(
     }
 }
 
-priv fn nws_send_frame(mut c: NwsConn, opcode: db_mesh.WsOpcode, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+priv fn nws_send_frame(mut c: NwsConn, opcode: WsOpcode, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     if c.closed { fail .Net }
     let m4: [u8; 4] = if c.is_client { nws_rand4()? } else { [0u8; 4] }
     defer db_crypto.wipe_bytes(mut m4)
     let mask_opt: Option<[u8; 4]> = if c.is_client { Option.Some { value: m4 } } else { Option.None }
-    let frame: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_frame(opcode, payload, mask_opt)? } } catch { err => Result.Err { error: err } }
+    let frame: Result<Vec<u8>, WsError> = try { Result.Ok { value: ws_encode_frame(opcode, payload, mask_opt)? } } catch { err => Result.Err { error: err } }
     let raw: Vec<u8> = match frame { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
     let frame_bytes = std.bytes.Bytes.from_vec(raw)
     defer frame_bytes.zeroize()
@@ -494,22 +494,22 @@ priv fn nws_send_frame(mut c: NwsConn, opcode: db_mesh.WsOpcode, payload: [u8]) 
 
 /// Encodes `payload` as a binary WebSocket frame and flushes it.
 pub fn nws_send_binary(mut c: NwsConn, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
-    nws_send_frame(mut c, db_mesh.WsOpcode.Binary, payload)?
+    nws_send_frame(mut c, WsOpcode.Binary, payload)?
 }
 
 /// Encodes `text` as a text WebSocket frame and flushes it.
 pub fn nws_send_text(mut c: NwsConn, text: str) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
-    nws_send_frame(mut c, db_mesh.WsOpcode.Text, std.bytes.of_str(text).view_of())?
+    nws_send_frame(mut c, WsOpcode.Text, std.bytes.of_str(text).view_of())?
 }
 
 /// Sends a WebSocket Ping frame.
 pub fn nws_send_ping(mut c: NwsConn) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
-    nws_send_frame(mut c, db_mesh.WsOpcode.Ping, b"")?
+    nws_send_frame(mut c, WsOpcode.Ping, b"")?
 }
 
 /// Sends a WebSocket Pong frame echoing `payload`.
 pub fn nws_send_pong(mut c: NwsConn, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
-    nws_send_frame(mut c, db_mesh.WsOpcode.Pong, payload)?
+    nws_send_frame(mut c, WsOpcode.Pong, payload)?
 }
 
 priv fn nws_utf8_clip(s: str, max: u64) -> str {
@@ -526,15 +526,15 @@ pub fn nws_send_throttle_close(
     reason: str,
 ) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     if c.closed { fail .Net }
-    let th = db_mesh.ws_encode_throttle(retry_after_ms, reason)
+    let th = ws_encode_throttle(retry_after_ms, reason)
     let th_bytes = std.bytes.Bytes.from_vec(th)
     defer th_bytes.zeroize()
-    nws_send_frame(mut c, db_mesh.WsOpcode.Binary, th_bytes.view_of())?
+    nws_send_frame(mut c, WsOpcode.Binary, th_bytes.view_of())?
     let clipped: str = nws_utf8_clip(reason, 123u64)
     let m4: [u8; 4] = if c.is_client { nws_rand4()? } else { [0u8; 4] }
     defer db_crypto.wipe_bytes(mut m4)
     let masked: Option<[u8; 4]> = if c.is_client { Option.Some { value: m4 } } else { Option.None }
-    let close_res: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_close(db_mesh.WS_CLOSE_THROTTLE, clipped, masked)? } } catch { err => Result.Err { error: err } }
+    let close_res: Result<Vec<u8>, WsError> = try { Result.Ok { value: ws_encode_close(WS_CLOSE_THROTTLE, clipped, masked)? } } catch { err => Result.Err { error: err } }
     let close_raw: Vec<u8> = match close_res { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
     let close_bytes = std.bytes.Bytes.from_vec(close_raw)
     defer close_bytes.zeroize()
@@ -545,10 +545,10 @@ pub fn nws_send_throttle_close(
 /// Non-blocking drain from TCP/TLS and decode at most one complete `WsFrame`.
 /// Returns `WsOpcode.Ping` to the caller so relays can apply rate limits before replying.
 /// Fails with `CliError.Net` immediately on TCP EOF or TLS `PeerClosed`.
-pub fn nws_recv_poll(mut c: NwsConn) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+pub fn nws_recv_poll(mut c: NwsConn) -> Option<WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     if c.closed { fail .Net }
     loop {
-        let dec: Result<Option<(db_mesh.WsFrame, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_decode_frame(c.plain_buf.view_of(), !c.is_client)? } } catch { err => Result.Err { error: err } }
+        let dec: Result<Option<(WsFrame, u64)>, WsError> = try { Result.Ok { value: ws_decode_frame(c.plain_buf.view_of(), !c.is_client)? } } catch { err => Result.Err { error: err } }
         match dec {
             Result.Err { .. } => {
                 c.closed = true
@@ -557,7 +557,7 @@ pub fn nws_recv_poll(mut c: NwsConn) -> Option<db_mesh.WsFrame> needs { std.sys.
             Result.Ok { value: Option.Some { value: pair } } => {
                 let (frame, consumed) = pair
                 c.plain_buf.consume(consumed)
-                if frame.opcode == db_mesh.WsOpcode.Close {
+                if frame.opcode == WsOpcode.Close {
                     c.closed = true
                 }
                 return Option.Some { value: frame }

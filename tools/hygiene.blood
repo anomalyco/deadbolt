@@ -221,7 +221,7 @@ priv fn hy_check_static(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { T
         root,
         .NoHostService,
         "found forbidden host service, effect, or TrustStore reference in pure core/wasm package",
-        ["pkg/db_crypto", "pkg/db_vault", "pkg/db_sync", "pkg/db_mesh", "pkg/db_broker"],
+        ["pkg/db_crypto", "pkg/db_vault", "pkg/db_sync", "pkg/db_broker"],
         [],
     )?
 

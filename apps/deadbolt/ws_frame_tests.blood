@@ -1,6 +1,5 @@
 /// Unit tests for RFC 6455 WebSocket handshake and frame codec (prefix `wst_`).
-/// Runs strictly under `caps: []` / `test_caps: []`.
-namespace db_mesh
+namespace deadbolt
 
 priv fn wst_bytes_eq(a: [u8], b: [u8]) -> bool {
     a.len() == b.len() && db_crypto.ct_eq(a, b)
@@ -81,35 +80,35 @@ test "wst_handshake_case_insensitive_and_rejections" {
 
     let nonce: [u8; 16] = [0x42u8; 16]
     // CRLF, NUL, space, empty, and non-slash path rejections.
-    assert (try { let _ = ws_encode_client_handshake("a\r\nb", "/", nonce)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = ws_encode_client_handshake("a\nb", "/", nonce)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = ws_encode_client_handshake("a", "/\r\nX: 1", nonce)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = ws_encode_client_handshake("a", "/bad path", nonce)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = ws_encode_client_handshake("", "/", nonce)?; false } catch { e => e == MeshError.InvalidParam })
-    assert (try { let _ = ws_encode_client_handshake("a", "noslash", nonce)?; false } catch { e => e == MeshError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a\r\nb", "/", nonce)?; false } catch { e => e == WsError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a\nb", "/", nonce)?; false } catch { e => e == WsError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a", "/\r\nX: 1", nonce)?; false } catch { e => e == WsError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a", "/bad path", nonce)?; false } catch { e => e == WsError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("", "/", nonce)?; false } catch { e => e == WsError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a", "noslash", nonce)?; false } catch { e => e == WsError.InvalidParam })
     let nul_host: str = "a"
     nul_host.push_byte(0u8)
-    assert (try { let _ = ws_encode_client_handshake(nul_host, "/", nonce)?; false } catch { e => e == MeshError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake(nul_host, "/", nonce)?; false } catch { e => e == WsError.InvalidParam })
     let nul_path: str = "/"
     nul_path.push_byte(0u8)
-    assert (try { let _ = ws_encode_client_handshake("a", nul_path, nonce)?; false } catch { e => e == MeshError.InvalidParam })
+    assert (try { let _ = ws_encode_client_handshake("a", nul_path, nonce)?; false } catch { e => e == WsError.InvalidParam })
 
     // Missing/bad client request fields.
-    assert (try { let _ = ws_parse_client_handshake("POST / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: short==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("POST / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: short==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_parse_client_handshake("GET / HTTP/1.1\r\nUpgrade: websocket\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?; false } catch { e => e == WsError.InvalidFormat })
 
     // Server response wrong accept, non-101, and >4096 bytes.
     let good_resp = ws_encode_server_handshake("dGhlIHNhbXBsZSBub25jZQ==")
-    assert (try { let _ = ws_parse_server_handshake(good_resp.view_of(), "wrongAcceptValue00000000000=")?; false } catch { e => e == MeshError.HashMismatch })
-    assert (try { let _ = ws_parse_server_handshake("HTTP/1.1 403 Forbidden\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_parse_server_handshake(good_resp.view_of(), "wrongAcceptValue00000000000=")?; false } catch { e => e == WsError.HashMismatch })
+    assert (try { let _ = ws_parse_server_handshake("HTTP/1.1 403 Forbidden\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?; false } catch { e => e == WsError.InvalidFormat })
 
     let big = wst_pattern(4097u64)
-    assert (try { let _ = ws_parse_client_handshake(big.view_of())?; false } catch { e => e == MeshError.TooLarge })
-    assert (try { let _ = ws_parse_server_handshake(big.view_of(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?; false } catch { e => e == MeshError.TooLarge })
+    assert (try { let _ = ws_parse_client_handshake(big.view_of())?; false } catch { e => e == WsError.TooLarge })
+    assert (try { let _ = ws_parse_server_handshake(big.view_of(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")?; false } catch { e => e == WsError.TooLarge })
 }
 
 test "wst_frame_sizes_masked_and_streaming" {
@@ -170,29 +169,29 @@ test "wst_frame_sizes_masked_and_streaming" {
 
 test "wst_frame_rejections_and_close_throttle" {
     let over = wst_pattern(65537u64)
-    assert (try { let _ = ws_encode_frame(WsOpcode.Binary, over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
+    assert (try { let _ = ws_encode_frame(WsOpcode.Binary, over.view_of(), Option.None)?; false } catch { e => e == WsError.TooLarge })
     let ctrl_over = wst_pattern(126u64)
-    assert (try { let _ = ws_encode_frame(WsOpcode.Ping, ctrl_over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
-    assert (try { let _ = ws_encode_frame(WsOpcode.Pong, ctrl_over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
-    assert (try { let _ = ws_encode_frame(WsOpcode.Close, ctrl_over.view_of(), Option.None)?; false } catch { e => e == MeshError.TooLarge })
+    assert (try { let _ = ws_encode_frame(WsOpcode.Ping, ctrl_over.view_of(), Option.None)?; false } catch { e => e == WsError.TooLarge })
+    assert (try { let _ = ws_encode_frame(WsOpcode.Pong, ctrl_over.view_of(), Option.None)?; false } catch { e => e == WsError.TooLarge })
+    assert (try { let _ = ws_encode_frame(WsOpcode.Close, ctrl_over.view_of(), Option.None)?; false } catch { e => e == WsError.TooLarge })
 
     // FIN = 0 (fragmented), RSV != 0, unknown opcode (reserved 0x3), wrong mask bit.
-    assert (try { let _ = ws_decode_frame([0x02u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x92u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0xc2u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x83u8, 0x00u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x82u8, 0x00u8], true)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x82u8, 0x80u8, 0u8, 0u8, 0u8, 0u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x02u8, 0x00u8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x92u8, 0x00u8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0xc2u8, 0x00u8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x83u8, 0x00u8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x82u8, 0x00u8], true)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x82u8, 0x80u8, 0u8, 0u8, 0u8, 0u8], false)?; false } catch { e => e == WsError.InvalidFormat })
 
     // Control frame with length 126 rejected on decode.
-    assert (try { let _ = ws_decode_frame([0x89u8, 126u8, 0x00u8, 126u8], false)?; false } catch { e => e == MeshError.TooLarge })
+    assert (try { let _ = ws_decode_frame([0x89u8, 126u8, 0x00u8, 126u8], false)?; false } catch { e => e == WsError.TooLarge })
 
     // Non-minimal length encodings (126 for 125; 127 for 65535) and MSB-set 64-bit length.
-    assert (try { let _ = ws_decode_frame([0x82u8, 126u8, 0x00u8, 125u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0xffu8, 0xffu8], false)?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0x80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x00u8, 0x01u8], false)?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x82u8, 126u8, 0x00u8, 125u8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0xffu8, 0xffu8], false)?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0x80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x00u8, 0x01u8], false)?; false } catch { e => e == WsError.InvalidFormat })
     // 65537 rejected as TooLarge even before payload arrives.
-    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x01u8, 0x00u8, 0x01u8], false)?; false } catch { e => e == MeshError.TooLarge })
+    assert (try { let _ = ws_decode_frame([0x82u8, 127u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x01u8, 0x00u8, 0x01u8], false)?; false } catch { e => e == WsError.TooLarge })
 
     // Close 4029 round-trip (masked) and bad close payloads.
     let mask: [u8; 4] = [0xaau8, 0xbbu8, 0xccu8, 0xddu8]
@@ -202,8 +201,8 @@ test "wst_frame_rejections_and_close_throttle" {
     assert frame.opcode == WsOpcode.Close && consumed == cf.len()
     let (code, reason) = ws_decode_close(frame.payload.view_of())?
     assert code == 4029u16 && reason == "slow down"
-    assert (try { let _ = ws_decode_close([0x03u8])?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_close([0x03u8, 0xe8u8, 0xffu8])?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_decode_close([0x03u8])?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_close([0x03u8, 0xe8u8, 0xffu8])?; false } catch { e => e == WsError.InvalidFormat })
 
     // THROTTLE round-trip and rejections.
     let th = ws_encode_throttle(12_345u64, "rate limited")
@@ -228,6 +227,6 @@ test "wst_frame_rejections_and_close_throttle" {
     let (r3, s3) = ws_decode_throttle(th_u8.view_of())?
     assert r3 == 7u64 && s3.len() == 115u64
 
-    assert (try { let _ = ws_decode_throttle(b"short")?; false } catch { e => e == MeshError.InvalidFormat })
-    assert (try { let _ = ws_decode_throttle(b"X12345678")?; false } catch { e => e == MeshError.InvalidFormat })
+    assert (try { let _ = ws_decode_throttle(b"short")?; false } catch { e => e == WsError.InvalidFormat })
+    assert (try { let _ = ws_decode_throttle(b"X12345678")?; false } catch { e => e == WsError.InvalidFormat })
 }

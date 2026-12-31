@@ -111,21 +111,21 @@ priv fn tk_check_all(root: str)
     tl_println("==> lint")?
     tk_run(blood, [
         "--no-color", "lint",
-        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "pkg/db_mesh",
+        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker",
         "apps/deadbolt", "apps/deadbolt-cli", "apps/deadbolt-wasm", "tools",
     ], root)?
 
     tl_println("==> test (native, scrubbed, all-reaching)")?
     tk_run_cmd(blood, [
         "--no-color", "test", "--engine", "native", "--all-reaching",
-        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "pkg/db_mesh",
+        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker",
         "apps/deadbolt", "apps/deadbolt-wasm", "tools",
     ], root, .Some(scrub.clone()), false)?
 
     tl_println("==> test (native, no-cache, all-reaching)")?
     tk_run_cmd(blood, [
         "--no-color", "test", "--engine", "native", "--all-reaching",
-        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "pkg/db_mesh",
+        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker",
         "apps/deadbolt", "apps/deadbolt-wasm", "tools",
     ], root, .Some(nocache.clone()), false)?
 

@@ -10,7 +10,6 @@ Package {
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
-        Dep { name: "db_mesh", caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "db_p2p", caps: [.Fs] }
         Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "880c67b9aea52466862b127a8a0843bce7bd1628", path: "pkg/p2p_core" }, caps: [.Fs] }

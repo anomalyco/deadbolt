@@ -38,7 +38,7 @@ pub const SYNC_INFLIGHT_TTL_SECS: u64 = 300u64
 pub const SYNC_MAX_BLOBS_PER_ROUTE: u64 = 16384u64
 /// Fixed per-blob metadata overhead (bytes) counted toward `BlindNode` route quota.
 pub const SYNC_BLOB_OVERHEAD: u64 = 64u64
-/// Maximum plaintext bytes carried in one `NoiseDatagram` (`65535 - 25`).
+/// Maximum plaintext bytes carried in one sync datagram (`65535 - 25`).
 pub const SYNC_DGRAM_MAX_PLAIN: u64 = 65510u64
 
 /// Node role announced in `SyncMsg.Hello`.
