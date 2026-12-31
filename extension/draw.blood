@@ -328,6 +328,18 @@ priv fn draw_detail(s: State, mut v: web.View<Msg>) {
                 v.h2(class: "card-title", id: "detail-title") { v => v.text(d.title) }
                 v.span(class: "badge") { v => v.text(d.template) }
             }
+            if !d.conflicts.is_empty() {
+                v.div(class: "stack", id: "detail-conflicts") { v =>
+                    v.p(class: "muted") { v => v.text("Edited on two devices at once. Edit the item to keep one value.") }
+                    for c in d.conflicts {
+                        let name: str = if c.notes { "notes" } else { c.field.clone() }
+                        v.p(class: "conflict") { v => v.text("Conflict: $name has ${c.values.len()} values") }
+                        for val in c.values {
+                            v.p(class: "mono truncate") { v => v.text(if c.secret && !s.show_password { "••••••••••" } else { val }) }
+                        }
+                    }
+                }
+            }
             kv("Username", mut v) { v =>
                 v.div(class: "row between") { v =>
                     v.span(class: "mono truncate", id: "detail-username") { v => v.text(d.username) }

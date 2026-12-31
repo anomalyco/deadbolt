@@ -27,6 +27,15 @@ pub struct ItemField {
     pub secret: bool = false
 }
 
+/// Every value of a field (or the notes) that two devices edited at once.
+@derive(std.Json, Eq, Show, Default)
+pub struct ItemConflict {
+    pub field: str = ""
+    pub notes: bool = false
+    pub secret: bool = false
+    pub values: Vec<str> = []
+}
+
 @derive(std.Json, Eq, Show, Default)
 priv struct ItemDetail {
     id: str = ""
@@ -34,6 +43,7 @@ priv struct ItemDetail {
     template: str = ""
     notes: str = ""
     fields: Vec<ItemField> = []
+    conflicts: Vec<ItemConflict> = []
 }
 
 /// One item as the popup shows it: the login fields pulled out, the rest in `extra`.
@@ -48,6 +58,7 @@ pub struct ItemFull {
     pub template: str = ""
     pub tags: Vec<str> = []
     pub extra: Vec<ItemField> = []
+    pub conflicts: Vec<ItemConflict> = []
 }
 
 @derive(std.Json, Default)
@@ -310,7 +321,7 @@ pub fn core_get(mut core: Core, mut p: Pool, now: u64, row: ItemRow) -> Result<I
     .Ok(ItemFull {
         id: d.id.clone(), title: d.title.clone(), template: d.template.clone(), notes: d.notes.clone(),
         username: field_of(d.fields, "username"), password: field_of(d.fields, "password"),
-        url: row.url.clone(), tags: row.tags.clone(), extra,
+        url: row.url.clone(), tags: row.tags.clone(), extra, conflicts: d.conflicts.clone(),
     })
 }
 
