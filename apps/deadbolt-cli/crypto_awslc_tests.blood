@@ -1,0 +1,27 @@
+/// Runs the shared `db_crypto` known-answer vectors and the CLI selftest on the native
+/// `crypto.awslc.Live` backend (the same vectors run on `crypto.Unaudited` in `pkg/db_crypto`).
+namespace deadbolt_cli
+
+test "crypto_kat_on_awslc" {
+    provide { crypto.awslc.Sys, crypto.awslc.Live } {
+        assert db_crypto.kat_hmac_sha256()
+        assert db_crypto.kat_hkdf_sha256()
+        assert db_crypto.kat_ed25519()
+        assert db_crypto.kat_argon2id()
+        assert deadbolt.mn_selftest()
+    }
+}
+
+test "crypto_awslc_and_unaudited_agree_on_2skd_and_signatures" {
+    let p = db_crypto.Argon2Params { mem_kib: 64u32, time_cost: 2u32, lanes: 2u32 }
+    let seed: [u8; 32] = [0x5au8; 32]
+    let salt: [u8; 16] = [0x11u8; 16]
+    let (a_kdf, a_sig) = provide { crypto.awslc.Sys, crypto.awslc.Live } {
+        (db_crypto.argon2id_derive(p, b"pw", salt, [7u8; 32], b"ad", 32u64)?, db_crypto.ed25519_sign(seed, b"m"))
+    }
+    let (u_kdf, u_sig) = provide { crypto.Unaudited } {
+        (db_crypto.argon2id_derive(p, b"pw", salt, [7u8; 32], b"ad", 32u64)?, db_crypto.ed25519_sign(seed, b"m"))
+    }
+    assert db_crypto.ct_eq(a_kdf.view_of(), u_kdf.view_of())
+    assert db_crypto.ct_eq(a_sig, u_sig)
+}

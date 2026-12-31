@@ -1,4 +1,5 @@
-/// Blood Deadbolt CLI binary entry point (zero C FFI).
+/// Blood Deadbolt CLI binary entry point. Links AWS-LC through `crypto.awslc` as the
+/// `crypto.Crypto` backend (the only native code in the binary).
 /// Kept as a separate leaf member from `apps/deadbolt` because `apps/deadbolt-ui`
 /// depends on `deadbolt`, and Blood v0.0.26+ treats depended-on members as non-roots.
 Package {
@@ -8,6 +9,7 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "crypto", source: .Blood }
+        Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]

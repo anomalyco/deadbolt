@@ -43,6 +43,9 @@ priv fn mn_selftest_broker() -> bool {
 }
 
 pub fn mn_selftest() -> bool needs { crypto.Crypto } {
+    if !db_crypto.crypto_kat() {
+        return false
+    }
     if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256u64 {
         return false
     }
@@ -93,7 +96,7 @@ pub fn mn_selftest() -> bool needs { crypto.Crypto } {
     mn_selftest_broker()
 }
 
-priv fn mn_bench_argon2() -> bool {
+priv fn mn_bench_argon2() -> bool needs { crypto.Crypto } {
     let params = db_crypto.argon2_default()
     let salt: [u8; 16] = [0x02u8; 16]
     let derived = db_crypto.argon2id_derive(params, b"deadbolt-bench-pass", salt, b"", b"", 32u64) ?? return false

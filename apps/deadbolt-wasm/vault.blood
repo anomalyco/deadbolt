@@ -85,7 +85,7 @@ priv fn dbw_derive_unlock(
     salt: [u8; 16],
     kdf: db_crypto.Argon2Params,
     secret_key: [u8; 32],
-) -> [u8; 32] fails { DbwErr } {
+) -> [u8; 32] needs { crypto.Crypto } fails { DbwErr } {
     let work: u64 = kdf.mem_kib.to_u64() * kdf.time_cost.to_u64()
     if kdf.mem_kib > db_crypto.ARGON2_MAX_M_COST_KIB
         || kdf.time_cost > db_crypto.ARGON2_MAX_T_COST
@@ -321,7 +321,7 @@ pub fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str f
     hex
 }
 
-pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {
+pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) needs { crypto.Crypto } fails { DbwErr } {
     let cached_key_opt = dbw_opt_str(req, "unlock_key_hex")?
     let blob_raw = dbw_req_str(req, "state_blob")?
     if blob_raw.len() > DBW_MAX_STATE_BLOB_HEX { fail .TooLarge }
@@ -515,7 +515,7 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str needs { crypto.Crypto } fai
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
@@ -571,7 +571,7 @@ pub fn dbw_op_vault_route(req: std.json.Value) -> str needs { crypto.Crypto } fa
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_add(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "item_id_hex")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     let title = dbw_req_str(req, "title")?
@@ -613,7 +613,7 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_get(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_get(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
@@ -644,7 +644,7 @@ pub fn dbw_op_vault_get(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_edit(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     let new_title = dbw_opt_str(req, "title")?
@@ -688,7 +688,7 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
-pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_delete(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.

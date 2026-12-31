@@ -69,7 +69,7 @@ priv fn la_normalize_send_base(relay_url: str) -> str fails { CliError } {
 /// Seals a Send payload and uploads it to `<base>/send` over HTTPS, returning the `<base>/s/<id>#<key>` link.
 pub fn la_create_send_online(
     relay_url: str, title: str, body: str, max_views: u32, ttl_secs: u64, passphrase: str,
-) -> LaSendResult needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.TlsRoots } fails { CliError } {
+) -> LaSendResult needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.TlsRoots } fails { CliError } {
     if body.len() > db_sync.SND_MAX_BODY_BYTES { fail .Usage }
     let base: str = la_normalize_send_base(relay_url)?
     let body_vec: Vec<u8> = hx_str_to_vec(body)

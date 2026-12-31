@@ -183,7 +183,7 @@ priv fn dbw_decode_verified_record(entry: std.json.Value) -> ([u8; 32], DbwItem)
 }
 
 /// Returns sorted unique canonical 32-byte BLAKE3 hashes for all items in the snapshot.
-pub fn dbw_op_vault_inventory(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_inventory(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
@@ -218,7 +218,7 @@ pub fn dbw_op_vault_inventory(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Exports canonical serialized records (optionally filtered by `hashes`, capped at 256 per call).
-pub fn dbw_op_vault_export_records(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_export_records(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let has_filter: bool = false
     let want: Vec<[u8; 32]> = []
     match dbw_opt_str_arr(req, "hashes")? {
@@ -253,7 +253,7 @@ pub fn dbw_op_vault_export_records(req: std.json.Value) -> str fails { DbwErr } 
 
 /// Verifies `blake3(record_bytes) == hash_hex`, merges canonical items using CRDT LWW
 /// (`updated_at`, then delete-bias, then lexicographical hash tie-break), and re-seals the snapshot.
-pub fn dbw_op_vault_import_records(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_vault_import_records(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     let .Some(.List { items: entries }) = dbw_get_opt(req, "records") else { fail .InvalidInput }
     if entries.len() > DBW_MAX_IMPORT_RECORDS { fail .TooLarge }

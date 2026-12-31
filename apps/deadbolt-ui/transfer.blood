@@ -236,7 +236,7 @@ priv fn dui_request_send(mut s: AppState) {
     } else { s.pending_ops.push(.CreateSend) }
 }
 
-priv fn dui_exec_send(mut s: AppState) needs { std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_send(mut s: AppState) needs { crypto.Crypto, std.sys.Random, std.sys.Clock } {
     if s.modal != .Send || s.send.link.len() != 0 || !dui_can_send(s) { return }
     let .Some(d) = s.detail else { return }
     if d.id != s.send.id { return }

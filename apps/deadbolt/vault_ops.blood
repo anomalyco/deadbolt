@@ -185,7 +185,7 @@ pub fn vo_derive_unlock_key(
     salt: [u8; 16],
     params: db_crypto.Argon2Params,
     secret_key: [u8; 32],
-) -> [u8; 32] fails { CliError } {
+) -> [u8; 32] needs { crypto.Crypto } fails { CliError } {
     let work: u64 = params.mem_kib.to_u64() * params.time_cost.to_u64()
     if params.mem_kib > db_crypto.ARGON2_MAX_M_COST_KIB
         || params.time_cost > db_crypto.ARGON2_MAX_T_COST
@@ -298,7 +298,7 @@ pub fn vo_build_bootstrap_bytes(
     password: [u8], secret_key: [u8; 32], dev_ed_seed: [u8; 32], dev_kem_sk: [u8; 32],
     dev_noise_sk: [u8; 32], k_epoch: [u8; 32], genesis_nonce: [u8; 32],
     hist_keys: [(db_vault.EpochId, [u8; 32])],
-) -> Vec<u8> fails { CliError } {
+) -> Vec<u8> needs { crypto.Crypto } fails { CliError } {
     let k_unlock = vo_derive_unlock_key(password, salt, kdf, secret_key)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     vo_seal_bootstrap_with_key(
@@ -331,7 +331,7 @@ priv fn vo_reseal_bootstrap_with_key(
 priv fn vo_reseal_bootstrap(
     boot: Bootstrap, u: UnlockedVault, new_eid: db_vault.EpochId,
     child_hash: db_vault.BlobHash, k_next: [u8; 32], pw: [u8], sk: [u8; 32],
-) -> Vec<u8> needs { std.sys.Random } fails { CliError } {
+) -> Vec<u8> needs { crypto.Crypto, std.sys.Random } fails { CliError } {
     let k_unlock = vo_derive_unlock_key(pw, boot.salt, boot.kdf, sk)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     vo_reseal_bootstrap_with_key(boot, u, new_eid, child_hash, k_next, mut k_unlock)?

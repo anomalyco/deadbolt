@@ -13,8 +13,6 @@ pub const CHACHA20_KEY_LEN: u64 = 32
 pub const CHACHA20_NONCE_LEN: u64 = 12
 pub const XCHACHA20_NONCE_LEN: u64 = 24
 pub const POLY1305_TAG_LEN: u64 = 16
-pub const BLAKE2B_MAX_OUT_LEN: u64 = 64
-pub const BLAKE2B_MAX_KEY_LEN: u64 = 64
 pub const BLAKE3_OUT_LEN: u64 = 32
 pub const BLAKE3_KEY_LEN: u64 = 32
 

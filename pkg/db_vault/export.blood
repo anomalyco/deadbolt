@@ -115,7 +115,7 @@ priv fn exp_validate_kdf(kdf: db_crypto.Argon2Params) fails { ExportErr } {
     if kdf.mem_kib.to_u64() * kdf.time_cost.to_u64() > db_crypto.ARGON2_MAX_WORK_KIB { fail .InvalidFormat }
 }
 
-priv fn exp_derive_key(passphrase: str, salt: [u8; 16], kdf: db_crypto.Argon2Params) -> [u8; 32] fails { ExportErr } {
+priv fn exp_derive_key(passphrase: str, salt: [u8; 16], kdf: db_crypto.Argon2Params) -> [u8; 32] needs { crypto.Crypto } fails { ExportErr } {
     let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(passphrase))
     defer pw.zeroize()
     let ikm_vec: Vec<u8> = try {
@@ -249,7 +249,7 @@ pub fn exp_seal_backup(
     salt: [u8; 16],
     nonce: [u8; 24],
     kdf: db_crypto.Argon2Params,
-) -> Vec<u8> fails { ExportErr } {
+) -> Vec<u8> needs { crypto.Crypto } fails { ExportErr } {
     if passphrase.len() == 0u64 { fail .InvalidFormat }
     if items.len() > EXP_MAX_ITEMS { fail .TooLarge }
     exp_validate_kdf(kdf)?
@@ -278,7 +278,7 @@ pub fn exp_seal_backup(
 }
 
 /// Validates, decrypts, and strictly decodes a `DBBK` v1 backup blob created by `exp_seal_backup`.
-pub fn exp_open_backup(blob: [u8], passphrase: str) -> Vec<ExportItem> fails { ExportErr } {
+pub fn exp_open_backup(blob: [u8], passphrase: str) -> Vec<ExportItem> needs { crypto.Crypto } fails { ExportErr } {
     if blob.len() < EXP_HEADER_LEN + db_crypto.CMT_OVERHEAD_LEN { fail .InvalidFormat }
     if !exp_is_backup_magic(blob) || blob[4u64] != EXP_BACKUP_VERSION { fail .InvalidFormat }
     let salt: [u8; 16] = [0u8; 16]

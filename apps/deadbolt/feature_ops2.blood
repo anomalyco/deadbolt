@@ -87,7 +87,7 @@ priv fn fo_send_load_body(ca: fo_SendCreateArgs) -> Vec<u8> needs { std.sys.Fs }
 
 priv fn fo_send_create_offline(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let ca = fo_parse_send_create(args, false)?
     let body: Vec<u8> = fo_send_load_body(ca)?
     defer hx_wipe_vec_mut(mut body)
@@ -128,7 +128,7 @@ priv fn fo_parse_send_open(args: Vec<str>, allow_server: bool) -> fo_SendOpenArg
 
 priv fn fo_send_decrypt_emit(
     id: [u8; 16], frag_key: [u8; 32], wire: [u8], pw: Option<str>,
-) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let env = try { db_sync.snd_decode_envelope(wire)? } catch { e => fail la_map_send_err(e) }
     if !db_crypto.ct_eq(env.id, id) { fail .Corrupt }
     let (_, plain) = try { db_sync.snd_open(env, frag_key, pw, hx_now_secs(), fo_fast_kdf())? }
@@ -153,7 +153,7 @@ priv fn fo_split_sub(args: Vec<str>) -> (str, Vec<str>) fails { CliError } {
 
 priv fn fo_send_offline(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let (sub, rest) = fo_split_sub(args)?
     if sub == "create" {
         fo_send_create_offline(rest)?
@@ -206,7 +206,7 @@ priv fn fo_send_delete(
 /// Runs `deadbolt send create|open|delete ...` (offline or against a `--server`).
 pub fn fo_send_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let (sub, rest) = fo_split_sub(args)?
     if sub == "create" {
         let ca = fo_parse_send_create(rest, true)?

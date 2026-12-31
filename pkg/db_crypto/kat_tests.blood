@@ -1,0 +1,13 @@
+/// Runs the shared `db_crypto` known-answer vectors on `crypto.Unaudited`
+/// (`apps/deadbolt/crypto_awslc_tests.blood` runs the same vectors on `crypto.awslc.Live`).
+namespace db_crypto
+
+test "kat_all_vectors_on_unaudited" {
+    provide { crypto.Unaudited } {
+        assert kat_hmac_sha256()
+        assert kat_hkdf_sha256()
+        assert kat_ed25519()
+        assert kat_argon2id()
+        assert crypto_kat()
+    }
+}

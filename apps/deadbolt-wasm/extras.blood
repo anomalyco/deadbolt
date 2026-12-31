@@ -120,7 +120,7 @@ priv fn dbw_ex_pk_err(e: db_vault.PasskeyErr) -> DbwErr {
 }
 
 /// Unlocks a vault snapshot and runs password health analysis without emitting plaintext passwords.
-pub fn dbw_op_health_check(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_health_check(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let now_secs: u64 = dbw_req_u64(req, "now_secs")?
     let salt: [u8; 32] = dbw_hex_32(dbw_req_str(req, "salt_hex")?)?
     defer db_crypto.wipe_bytes(mut salt)
@@ -215,7 +215,7 @@ pub fn dbw_op_import_parse(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Seals a Deadbolt Send payload into a fragment-key link and base64url CMT-4 envelope.
-pub fn dbw_op_send_seal(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_send_seal(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let base_url = dbw_req_str(req, "base_url")?
     let name = dbw_req_str(req, "name")?
     let body_raw = dbw_ex_b64url_decode(dbw_req_str(req, "body_b64url")?)?
@@ -244,7 +244,7 @@ pub fn dbw_op_send_seal(req: std.json.Value) -> str fails { DbwErr } {
 }
 
 /// Parses a Deadbolt Send link and opens its CMT-4 envelope, checking ID binding and expiry.
-pub fn dbw_op_send_open(req: std.json.Value) -> str fails { DbwErr } {
+pub fn dbw_op_send_open(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
     let link = dbw_req_str(req, "link")?
     let env_b64 = dbw_req_str(req, "envelope_b64url")?
     let passphrase = dbw_ex_opt_str(req, "passphrase")?

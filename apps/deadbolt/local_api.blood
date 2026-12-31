@@ -702,7 +702,7 @@ priv fn la_import_write(
 priv fn la_seal_send_ex(
     name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
     passphrase: Option<str>, fast_kdf: bool,
-) -> (str, str, str, u64) needs { std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> (str, str, str, u64) needs { crypto.Crypto, std.sys.Random, std.sys.Clock } fails { CliError } {
     if max_views == 0u32 || ttl_secs == 0u64 || ttl_secs > db_sync.SND_MAX_TTL_SECS { fail .Usage }
     let now: u64 = hx_now_secs()
     if now > std.u64.MAX - ttl_secs { fail .Usage }
@@ -763,7 +763,7 @@ pub fn la_import_csv(
 /// Seals a Send payload offline with a fresh random fragment key, returning `(link, envelope_b64)`.
 pub fn la_create_send_offline(
     name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
-) -> (str, str) needs { std.sys.Random, std.sys.Clock } fails { CliError } {
+) -> (str, str) needs { crypto.Crypto, std.sys.Random, std.sys.Clock } fails { CliError } {
     let (_, link, env_b64, _) = la_seal_send_ex(name, body, max_views, ttl_secs, base_url, Option.None, false)?
     (link, env_b64)
 }

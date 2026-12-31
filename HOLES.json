@@ -11,8 +11,6 @@
     "pkg/db_crypto/package.blood",
     "pkg/db_crypto/spine.blood",
     "pkg/db_crypto/spine_tests.blood",
-    "pkg/db_crypto/blake2b.blood",
-    "pkg/db_crypto/blake2b_tests.blood",
     "pkg/db_crypto/blake3.blood",
     "pkg/db_crypto/blake3_tests.blood",
     "pkg/db_crypto/xchacha20.blood",

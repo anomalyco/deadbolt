@@ -1,280 +1,15 @@
-/// Argon2id v0x13 per RFC 9106 (Wave 1a hole `argon2id`, prefix `a2id_`).
+/// Argon2id v0x13 per RFC 9106 via `crypto.Crypto` (prefix `a2id_`).
 /// See `INTERFACE.md` §2.7.
 namespace db_crypto
 
-priv const a2id_VERSION: u32 = 19
-priv const a2id_TYPE_ID: u32 = 2
-priv const a2id_BLOCK_WORDS: u64 = 128
-priv const a2id_BLOCK_BYTES: u64 = 1024
-priv const a2id_ADDRESSES_IN_BLOCK: u64 = 128
-priv const a2id_SYNC_POINTS: u64 = 4
+/// BLAKE3 derive-key context binding the RFC 9106 `secret` and `ad` inputs to the Argon2id tag.
+pub const A2ID_BIND_DOMAIN: str = "deadbolt.v1.argon2id-bind"
 
-/// Four little-endian bytes of a 32-bit word.
-priv fn a2id_le32(x: u32) -> [u8; 4] {
-    [
-        (x & 0xff).to_u8(),
-        ((x >> 8) & 0xff).to_u8(),
-        ((x >> 16) & 0xff).to_u8(),
-        ((x >> 24) & 0xff).to_u8(),
-    ]
-}
-
-/// Stores a 64-bit word little-endian into `out` at byte offset `at`.
-priv fn a2id_put_le64(mut out: [u8], at: u64, w: u64) requires at + 8 <= out.len() {
-    for b: u64 in 0..8 {
-        out[at + b] = ((w >> (b * 8).to_u32()) & 0xff).to_u8()
+priv fn a2id_map_error(err: crypto.Error) -> CryptoError {
+    match err {
+        .InvalidOutputLength => .OutputTooLong,
+        _ => .BadParam,
     }
-}
-
-/// Volatile-zeroes a 128-word Argon2 block with opaque read-back.
-priv fn a2id_wipe_block(mut b: [u64; 128]) {
-    for i: u64 in 0..a2id_BLOCK_WORDS { b[i] = 0u64.black_box() }
-    let seen: u64 = 0
-    for i: u64 in 0..a2id_BLOCK_WORDS { seen = seen | b[i.black_box()] }
-    let _kept: u64 = seen.black_box()
-}
-
-/// Zeroes the full Argon2 memory matrix with a SeqCst fence and opaque read-back
-/// so LLVM cannot dead-store-eliminate the wipe without per-word barrier overhead.
-priv fn a2id_wipe_matrix(mut mem: Vec<u64>) {
-    let n: u64 = mem.len()
-    let zero: u64 = 0u64.black_box()
-    for i: u64 in 0..n { mem[i] = zero }
-    std.sync.fence(std.sync.Ordering.SeqCst)
-    let seen: u64 = 0
-    for i: u64 in 0..n { seen = seen | mem[i] }
-    let _kept: u64 = seen.black_box()
-}
-
-/// Wipes a byte vector's contents (the buffer is consumed by the caller).
-priv fn a2id_wipe_owned(move v: Vec<u8>) {
-    let bytes = std.bytes.Bytes.from_vec(move v)
-    bytes.zeroize()
-}
-
-/// fBlaMka(x, y) = x + y + 2 * trunc32(x) * trunc32(y) mod 2^64 (RFC 9106 §3.6).
-@inline
-priv fn a2id_mka(x: u64, y: u64) -> u64 {
-    let xl: u64 = x & 0xffff_ffff
-    let yl: u64 = y & 0xffff_ffff
-    let prod: u64 = xl.wrapping_mul(yl)
-    x.wrapping_add(y).wrapping_add(prod.wrapping_add(prod))
-}
-
-/// One GB mixing step on four words of a 128-word block.
-@inline
-priv fn a2id_gb(mut b: [u64; 128], ia: u64, ib: u64, ic: u64, id: u64) {
-    let a: u64 = a2id_mka(b[ia], b[ib])
-    b[ia] = a
-    let d: u64 = (b[id] ^ a).rotate_right(32)
-    b[id] = d
-    let c: u64 = a2id_mka(b[ic], d)
-    b[ic] = c
-    let bb: u64 = (b[ib] ^ c).rotate_right(24)
-    b[ib] = bb
-
-    let a2: u64 = a2id_mka(a, bb)
-    b[ia] = a2
-    let d2: u64 = (d ^ a2).rotate_right(16)
-    b[id] = d2
-    let c2: u64 = a2id_mka(c, d2)
-    b[ic] = c2
-    let b2: u64 = (bb ^ c2).rotate_right(63)
-    b[ib] = b2
-}
-
-/// Applies permutation P rowwise (RFC 9106 §3.5-3.6).
-@inline
-priv fn a2id_permute_rows(mut b: [u64; 128]) {
-    for r: u64 in 0..8 {
-        let o: u64 = r * 16
-        a2id_gb(mut b, o + 0, o + 4, o + 8, o + 12)
-        a2id_gb(mut b, o + 1, o + 5, o + 9, o + 13)
-        a2id_gb(mut b, o + 2, o + 6, o + 10, o + 14)
-        a2id_gb(mut b, o + 3, o + 7, o + 11, o + 15)
-        a2id_gb(mut b, o + 0, o + 5, o + 10, o + 15)
-        a2id_gb(mut b, o + 1, o + 6, o + 11, o + 12)
-        a2id_gb(mut b, o + 2, o + 7, o + 8, o + 13)
-        a2id_gb(mut b, o + 3, o + 4, o + 9, o + 14)
-    }
-}
-
-/// Applies permutation P columnwise (RFC 9106 §3.5-3.6).
-@inline
-priv fn a2id_permute_cols(mut b: [u64; 128]) {
-    for c: u64 in 0..8 {
-        let o: u64 = c * 2
-        a2id_gb(mut b, o + 0, o + 32, o + 64, o + 96)
-        a2id_gb(mut b, o + 1, o + 33, o + 65, o + 97)
-        a2id_gb(mut b, o + 16, o + 48, o + 80, o + 112)
-        a2id_gb(mut b, o + 17, o + 49, o + 81, o + 113)
-        a2id_gb(mut b, o + 0, o + 33, o + 80, o + 113)
-        a2id_gb(mut b, o + 1, o + 48, o + 81, o + 96)
-        a2id_gb(mut b, o + 16, o + 49, o + 64, o + 97)
-        a2id_gb(mut b, o + 17, o + 32, o + 65, o + 112)
-    }
-}
-
-/// Permutes a whole 1024-byte block: rows then columns.
-@inline
-priv fn a2id_permute_block(mut b: [u64; 128]) {
-    a2id_permute_rows(mut b)
-    a2id_permute_cols(mut b)
-}
-
-/// Compression function G(prev, ref), optionally XORing into the old destination block.
-@inline
-priv fn a2id_fill_matrix(
-    mut mem: Vec<u64>,
-    prev_block: u64,
-    ref_block: u64,
-    dst_block: u64,
-    with_xor: bool,
-    mut rblock: [u64; 128],
-    mut scratch: [u64; 128],
-) {
-    let prev_off: u64 = prev_block * a2id_BLOCK_WORDS
-    let ref_off: u64 = ref_block * a2id_BLOCK_WORDS
-    let dst_off: u64 = dst_block * a2id_BLOCK_WORDS
-    for i: u64 in 0..a2id_BLOCK_WORDS {
-        let r: u64 = mem[prev_off + i] ^ mem[ref_off + i]
-        rblock[i] = r
-        scratch[i] = r
-    }
-    a2id_permute_block(mut scratch)
-    if with_xor {
-        for i: u64 in 0..a2id_BLOCK_WORDS {
-            mem[dst_off + i] = mem[dst_off + i] ^ scratch[i] ^ rblock[i]
-        }
-    } else {
-        for i: u64 in 0..a2id_BLOCK_WORDS {
-            mem[dst_off + i] = scratch[i] ^ rblock[i]
-        }
-    }
-}
-
-/// Computes G(ZERO, G(ZERO, Z || LE64(counter) || ZERO(968))) for one address block.
-priv fn a2id_next_address(
-    pass: u64,
-    lane: u64,
-    slice: u64,
-    m_prime: u64,
-    passes: u64,
-    counter: u64,
-    mut input: [u64; 128],
-    mut tmp: [u64; 128],
-    mut addr: [u64; 128],
-) {
-    for i: u64 in 0..a2id_BLOCK_WORDS { input[i] = 0 }
-    input[0] = pass
-    input[1] = lane
-    input[2] = slice
-    input[3] = m_prime
-    input[4] = passes
-    input[5] = a2id_TYPE_ID.to_u64()
-    input[6] = counter
-    for i: u64 in 0..a2id_BLOCK_WORDS { tmp[i] = input[i] }
-    a2id_permute_block(mut tmp)
-    for i: u64 in 0..a2id_BLOCK_WORDS { tmp[i] = tmp[i] ^ input[i] }
-    for i: u64 in 0..a2id_BLOCK_WORDS { addr[i] = tmp[i] }
-    a2id_permute_block(mut addr)
-    for i: u64 in 0..a2id_BLOCK_WORDS { addr[i] = addr[i] ^ tmp[i] }
-}
-
-/// RFC 9106 §3.3 variable-length hash H'^T over `input`.
-priv fn a2id_h_prime(out_len: u64, input: [u8]) -> Vec<u8> fails { CryptoError } {
-    let t_le: [u8; 4] = a2id_le32(out_len.to_u32())
-    if out_len <= 64 {
-        let st = blake2b_init(out_len)?
-        defer blake2b_wipe(mut st)
-        blake2b_update(mut st, t_le)?
-        blake2b_update(mut st, input)?
-        return blake2b_finish(mut st)?
-    }
-
-    let out = std.bytes.Bytes.with_capacity(out_len)
-    try {
-        let r: u64 = (out_len + 31) / 32 - 2
-
-        let st1 = blake2b_init(64)?
-        defer blake2b_wipe(mut st1)
-        blake2b_update(mut st1, t_le)?
-        blake2b_update(mut st1, input)?
-        let v1 = blake2b_finish(mut st1)?
-        for i: u64 in 0..32 { out.push_byte(v1[i]) }
-        let prev: [u8; 64] = [0; 64]
-        defer wipe_bytes(mut prev)
-        for i: u64 in 0..64 { prev[i] = v1[i] }
-        a2id_wipe_owned(move v1)
-
-        let j: u64 = 2
-        while j <= r {
-            let stj = blake2b_init(64)?
-            defer blake2b_wipe(mut stj)
-            blake2b_update(mut stj, prev)?
-            let vj = blake2b_finish(mut stj)?
-            for i: u64 in 0..32 { out.push_byte(vj[i]) }
-            for i: u64 in 0..64 { prev[i] = vj[i] }
-            a2id_wipe_owned(move vj)
-            j += 1
-        }
-
-        let final_len: u64 = out_len - 32 * r
-        let stf = blake2b_init(final_len)?
-        defer blake2b_wipe(mut stf)
-        blake2b_update(mut stf, prev)?
-        let vf = blake2b_finish(mut stf)?
-        for i: u64 in 0..final_len { out.push_byte(vf[i]) }
-        a2id_wipe_owned(move vf)
-    } catch {
-        err => {
-            out.zeroize()
-            fail err
-        }
-    }
-    out.into_vec()
-}
-
-/// Absorbs a 32-bit word into a BLAKE2b state, little-endian.
-priv fn a2id_absorb_u32(mut st: Blake2bState, v: u32) fails { CryptoError } {
-    let b: [u8; 4] = a2id_le32(v)
-    blake2b_update(mut st, b)?
-}
-
-/// Absorbs LE32(len(data)) || data into a BLAKE2b state.
-priv fn a2id_absorb_len_data(mut st: Blake2bState, data: [u8]) fails { CryptoError } {
-    a2id_absorb_u32(mut st, data.len().to_u32())?
-    blake2b_update(mut st, data)?
-}
-
-/// Computes H_0 (RFC 9106 §3.2 step 1).
-priv fn a2id_initial_hash(
-    p: u32,
-    out_len: u32,
-    m: u32,
-    t: u32,
-    password: [u8],
-    salt: [u8],
-    secret: [u8],
-    ad: [u8],
-) -> [u8; 64] fails { CryptoError } {
-    let st = blake2b_init(64)?
-    defer blake2b_wipe(mut st)
-    a2id_absorb_u32(mut st, p)?
-    a2id_absorb_u32(mut st, out_len)?
-    a2id_absorb_u32(mut st, m)?
-    a2id_absorb_u32(mut st, t)?
-    a2id_absorb_u32(mut st, a2id_VERSION)?
-    a2id_absorb_u32(mut st, a2id_TYPE_ID)?
-    a2id_absorb_len_data(mut st, password)?
-    a2id_absorb_len_data(mut st, salt)?
-    a2id_absorb_len_data(mut st, secret)?
-    a2id_absorb_len_data(mut st, ad)?
-    let digest = blake2b_finish(mut st)?
-    let h0: [u8; 64] = [0; 64]
-    for i: u64 in 0..64 { h0[i] = digest[i] }
-    a2id_wipe_owned(move digest)
-    h0
 }
 
 /// Validates Argon2id parameters against minimum/maximum bounds for untrusted headers.
@@ -303,13 +38,18 @@ pub fn argon2id_derive_checked(
     secret: [u8],
     ad: [u8],
     out_len: u64,
-) -> Vec<u8> fails { CryptoError } {
+) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError } {
     argon2id_validate_params(params)?
     argon2id_derive(params, password, salt, secret, ad, out_len)?
 }
 
-/// Low-level unbounded RFC 9106 Argon2id v0x13 entry point (for RFC test vectors and
-/// caller-pinned parameters). Untrusted headers MUST call `argon2id_derive_checked`.
+/// Low-level unbounded Argon2id v0x13 entry point (for RFC test vectors and caller-pinned
+/// parameters). Untrusted headers MUST call `argon2id_derive_checked`.
+///
+/// With empty `secret` and `ad` this is exactly RFC 9106 Argon2id. `crypto.Crypto` has no
+/// `secret`/`ad` inputs, so when either is non-empty the 32-byte Argon2id tag is bound to them with
+/// `blake3_derive_key_xof(A2ID_BIND_DOMAIN, u64le(|secret|) || secret || u64le(|ad|) || ad || tag)`:
+/// without `secret` an attacker still faces a 256-bit search per password guess (2SKD).
 pub fn argon2id_derive(
     params: Argon2Params,
     password: [u8],
@@ -317,170 +57,45 @@ pub fn argon2id_derive(
     secret: [u8],
     ad: [u8],
     out_len: u64,
-) -> Vec<u8> fails { CryptoError } {
-    if params.lanes < 1 || params.lanes > 0x00ff_ffff {
+) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError } {
+    if params.lanes < 1 || params.lanes > 0x00ff_ffff || params.time_cost < 1 {
         fail .BadParam
     }
-    if params.time_cost < 1 {
+    if params.mem_kib.to_u64() < 8u64 * params.lanes.to_u64() || salt.len() < 8 {
         fail .BadParam
     }
-    let lanes: u64 = params.lanes.to_u64()
-    let mem_kib: u64 = params.mem_kib.to_u64()
-    let passes: u64 = params.time_cost.to_u64()
-    if mem_kib < 8 * lanes {
+    if out_len < 4 || out_len > 0xffff_ffffu64 {
         fail .BadParam
     }
-    if salt.len() < 8 || salt.len() > 0xffff_ffff {
-        fail .BadParam
+    let cp = crypto.argon2.Params {
+        mem_kib: params.mem_kib,
+        iterations: params.time_cost,
+        parallelism: params.lanes,
+        variant: crypto.argon2.Variant.Argon2id,
     }
-    if password.len() > 0xffff_ffff {
-        fail .BadParam
-    }
-    if secret.len() > 0xffff_ffff {
-        fail .BadParam
-    }
-    if ad.len() > 0xffff_ffff {
-        fail .BadParam
-    }
-    if out_len < 4 || out_len > 0xffff_ffff {
-        fail .BadParam
-    }
-
-    let seg_len: u64 = mem_kib / (a2id_SYNC_POINTS * lanes)
-    let m_prime: u64 = a2id_SYNC_POINTS * lanes * seg_len
-    let q: u64 = m_prime / lanes
-
-    let h0: [u8; 64] = a2id_initial_hash(
-        params.lanes,
-        out_len.to_u32(),
-        params.mem_kib,
-        params.time_cost,
-        password,
-        salt,
-        secret,
-        ad,
-    )?
-    defer wipe_bytes(mut h0)
-
-    let mem: Vec<u64> = std.Vec.filled(m_prime * a2id_BLOCK_WORDS, 0u64)
-    defer a2id_wipe_matrix(mut mem)
-
-    let seed: [u8; 72] = [0; 72]
-    defer wipe_bytes(mut seed)
-    for i: u64 in 0..64 { seed[i] = h0[i] }
-    for lane: u64 in 0..lanes {
-        for j: u64 in 0..2 {
-            let jb: [u8; 4] = a2id_le32(j.to_u32())
-            for k: u64 in 0..4 { seed[64 + k] = jb[k] }
-            let lb: [u8; 4] = a2id_le32(lane.to_u32())
-            for k: u64 in 0..4 { seed[68 + k] = lb[k] }
-            let hb = a2id_h_prime(a2id_BLOCK_BYTES, seed)?
-            let off: u64 = (lane * q + j) * a2id_BLOCK_WORDS
-            for w: u64 in 0..a2id_BLOCK_WORDS {
-                mem[off + w] = std.bytes.load_u64_le(hb, w * 8)
-            }
-            a2id_wipe_owned(move hb)
+    let bind: bool = secret.len() != 0 || ad.len() != 0
+    let tag_len: u64 = if bind { 32 } else { out_len }
+    let tag: Vec<u8> = std.Vec.zeroed_u8(tag_len)
+    defer std.crypto.Wipe.wipe_in_place(mut tag)
+    {
+        let dst: [u8] = Vec.slice_mut<u8>(mut tag, 0, tag_len)
+        match try crypto.Crypto.argon2_hash_into(password, salt, cp, mut dst) {
+            .Ok(()) => {},
+            .Err(err) => fail a2id_map_error(err),
         }
     }
-
-    let addr_input: [u64; 128] = [0; 128]
-    let addr_tmp: [u64; 128] = [0; 128]
-    let addr_block: [u64; 128] = [0; 128]
-    let rblock: [u64; 128] = [0; 128]
-    let scratch: [u64; 128] = [0; 128]
-    defer a2id_wipe_block(mut addr_input)
-    defer a2id_wipe_block(mut addr_tmp)
-    defer a2id_wipe_block(mut addr_block)
-    defer a2id_wipe_block(mut rblock)
-    defer a2id_wipe_block(mut scratch)
-
-    for pass: u64 in 0..passes {
-        for slice: u64 in 0..a2id_SYNC_POINTS {
-            let data_independent: bool = pass == 0 && slice < 2
-            for lane: u64 in 0..lanes {
-                let first: u64 = if pass == 0 && slice == 0 { 2 } else { 0 }
-                let addr_ready: u64 = 0
-                let addr_counter: u64 = 0
-                for index: u64 in first..seg_len {
-                    let cur_col: u64 = slice * seg_len + index
-                    let cur_block: u64 = lane * q + cur_col
-                    let prev_col: u64 = if cur_col == 0 { q - 1 } else { cur_col - 1 }
-                    let prev_block: u64 = lane * q + prev_col
-
-                    let rand: u64 = 0
-                    if data_independent {
-                        let group: u64 = index / a2id_ADDRESSES_IN_BLOCK
-                        if group >= addr_ready {
-                            addr_counter += 1
-                            addr_ready += 1
-                            a2id_next_address(
-                                pass,
-                                lane,
-                                slice,
-                                m_prime,
-                                passes,
-                                addr_counter,
-                                mut addr_input,
-                                mut addr_tmp,
-                                mut addr_block,
-                            )
-                        }
-                        rand = addr_block[index % a2id_ADDRESSES_IN_BLOCK]
-                    } else {
-                        rand = mem[prev_block * a2id_BLOCK_WORDS]
-                    }
-
-                    let ref_lane: u64 = if pass == 0 && slice == 0 {
-                        lane
-                    } else {
-                        (rand >> 32) % lanes
-                    }
-                    let same_lane: bool = ref_lane == lane
-                    let ref_area: u64 = if pass == 0 {
-                        if slice == 0 {
-                            index - 1
-                        } else if same_lane {
-                            slice * seg_len + index - 1
-                        } else {
-                            slice * seg_len - (if index == 0 { 1 } else { 0 })
-                        }
-                    } else {
-                        if same_lane {
-                            q - seg_len + index - 1
-                        } else {
-                            q - seg_len - (if index == 0 { 1 } else { 0 })
-                        }
-                    }
-
-                    let j1: u64 = rand & 0xffff_ffff
-                    let sq: u64 = j1.wrapping_mul(j1) >> 32
-                    let mapped: u64 = ref_area.wrapping_mul(sq) >> 32
-                    let rel: u64 = ref_area - 1 - mapped
-                    let start: u64 = if pass != 0 && slice != a2id_SYNC_POINTS - 1 {
-                        (slice + 1) * seg_len
-                    } else {
-                        0
-                    }
-                    let lane_pos: u64 = (start + rel) % q
-                    let ref_block: u64 = ref_lane * q + lane_pos
-                    a2id_fill_matrix(mut mem, prev_block, ref_block, cur_block, pass > 0, mut rblock, mut scratch)
-                }
-            }
-        }
+    if !bind {
+        return tag.clone()
     }
-
-    let cblock: [u64; 128] = [0; 128]
-    defer a2id_wipe_block(mut cblock)
-    for lane: u64 in 0..lanes {
-        let off: u64 = (lane * q + q - 1) * a2id_BLOCK_WORDS
-        for w: u64 in 0..a2id_BLOCK_WORDS {
-            cblock[w] = cblock[w] ^ mem[off + w]
-        }
-    }
-    let cbytes: [u8; 1024] = [0; 1024]
-    defer wipe_bytes(mut cbytes)
-    for w: u64 in 0..a2id_BLOCK_WORDS {
-        a2id_put_le64(mut cbytes, w * 8, cblock[w])
-    }
-    a2id_h_prime(out_len, cbytes)?
+    let m: Vec<u8> = Vec.with_capacity(16 + secret.len() + ad.len() + 32)
+    defer std.crypto.Wipe.wipe_in_place(mut m)
+    let len_le: [u8; 8] = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut len_le, 0, secret.len())
+    std.Vec.push_bytes(mut m, len_le[0..8])
+    std.Vec.push_bytes(mut m, secret)
+    std.bytes.store_u64_le_slice(mut len_le, 0, ad.len())
+    std.Vec.push_bytes(mut m, len_le[0..8])
+    std.Vec.push_bytes(mut m, ad)
+    std.Vec.push_bytes(mut m, tag.view_of())
+    blake3_derive_key_xof(A2ID_BIND_DOMAIN, m.view_of(), out_len)?
 }

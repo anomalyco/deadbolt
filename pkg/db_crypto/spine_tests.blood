@@ -235,26 +235,26 @@ test "sp_ct_eq wipe_bytes and argon2_default" {
 
 // Wave 1a wired smoke check: every previously-stubbed primitive now succeeds on valid input.
 test "sp_wave1a_primitives_wired" {
-    let msg: [u8] = b"abc"
-    let key: [u8; 32] = [0x42; 32]
-    let nonce16: [u8; 16] = [0x11; 16]
-    let nonce24: [u8; 24] = [0x22; 24]
-    let salt: [u8; 16] = [0x01; 16]
-    let empty: [u8] = b""
-    let fast = Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
+    provide { crypto.Unaudited } {
+        let msg: [u8] = b"abc"
+        let key: [u8; 32] = [0x42; 32]
+        let nonce16: [u8; 16] = [0x11; 16]
+        let nonce24: [u8; 24] = [0x22; 24]
+        let salt: [u8; 16] = [0x01; 16]
+        let empty: [u8] = b""
+        let fast = Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
 
-    let b2 = try blake2b_hash(msg, 32)
-    assert match b2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
-    let b3 = try blake3_hash(msg)
-    assert match b3 { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
-    let b3k = try blake3_derive_key("deadbolt-smoke", msg)
-    assert match b3k { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
-    let hc = try hchacha20(key, nonce16)
-    assert match hc { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
-    let sealed = try xchacha20_poly1305_seal(key, nonce24, empty, msg)
-    assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
-    let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
-    assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+        let b3 = try blake3_hash(msg)
+        assert match b3 { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+        let b3k = try blake3_derive_key("deadbolt-smoke", msg)
+        assert match b3k { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+        let hc = try hchacha20(key, nonce16)
+        assert match hc { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+        let sealed = try xchacha20_poly1305_seal(key, nonce24, empty, msg)
+        assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
+        let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
+        assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+    }
 }
 
 test "sp_sha512 matches FIPS 180-4 empty and abc vectors" {

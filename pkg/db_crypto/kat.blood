@@ -1,0 +1,143 @@
+/// Known-answer vectors for every primitive `db_crypto` routes through `crypto.Crypto` (HMAC-SHA-256,
+/// HKDF-SHA-256, strict Ed25519, Argon2id). `crypto_kat` runs them against whichever backend the
+/// caller provides, so the same vectors gate `crypto.Unaudited` (package tests, wasm) and
+/// `crypto.awslc.Live` (native tests and `deadbolt selftest`).
+namespace db_crypto
+
+priv fn kat_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn kat_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push(kat_nibble(s.byte(i)) * 16u8 + kat_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn kat_hex32(s: str) -> [u8; 32] {
+    let v = kat_hex(s)
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v[i] }
+    out
+}
+
+priv fn kat_hex64(s: str) -> [u8; 64] {
+    let v = kat_hex(s)
+    let out: [u8; 64] = [0; 64]
+    for i: u64 in 0..64 { out[i] = v[i] }
+    out
+}
+
+priv fn kat_eq(got: [u8], want_hex: str) -> bool {
+    let want = kat_hex(want_hex)
+    ct_eq(got, want.view_of())
+}
+
+/// RFC 4231 test cases 1 and 2, plus empty key and message.
+pub fn kat_hmac_sha256() -> bool needs { crypto.Crypto } {
+    let k1 = kat_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    kat_eq(hmac_sha256(k1.view_of(), b"Hi There"), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+        && kat_eq(hmac_sha256(b"Jefe", b"what do ya want for nothing?"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+        && kat_eq(hmac_sha256(b"", b""), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")
+}
+
+/// RFC 5869 A.1 and A.3.
+pub fn kat_hkdf_sha256() -> bool needs { crypto.Crypto } {
+    let ikm = kat_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt = kat_hex("000102030405060708090a0b0c")
+    let info = kat_hex("f0f1f2f3f4f5f6f7f8f9")
+    let prk = hkdf_sha256_extract(salt.view_of(), ikm.view_of())
+    if !kat_eq(prk, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5") { return false }
+    let okm = hkdf_sha256_expand(prk, info.view_of(), 42) ?? return false
+    if !kat_eq(okm.view_of(), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865") { return false }
+    let prk3 = hkdf_sha256_extract(b"", ikm.view_of())
+    if !kat_eq(prk3, "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04") { return false }
+    let okm3 = hkdf_sha256_expand(prk3, b"", 42) ?? return false
+    kat_eq(okm3.view_of(), "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+}
+
+/// RFC 8032 §7.1 tests 1 and 2, then strict rejection of every small-order point, both `-0`
+/// encodings, `y >= p` (as `A` and as `R`), and `S >= L`.
+pub fn kat_ed25519() -> bool needs { crypto.Crypto } {
+    let seed1 = kat_hex32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let pub1 = kat_hex32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let sig1 = kat_hex64("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+    if !ct_eq(ed25519_public(seed1), pub1) || !ct_eq(ed25519_sign(seed1, b""), sig1) { return false }
+    if !ed25519_verify(pub1, b"", sig1) || ed25519_verify(pub1, b"x", sig1) { return false }
+    let seed2 = kat_hex32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    let pub2 = kat_hex32("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    let sig2 = kat_hex64("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+    if !ct_eq(ed25519_public(seed2), pub2) || !ct_eq(ed25519_sign(seed2, [0x72u8]), sig2) { return false }
+    if !ed25519_verify(pub2, [0x72u8], sig2) || ed25519_verify(pub2, [0x73u8], sig2) { return false }
+
+    let bad: [str; 13] = [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "0100000000000000000000000000000000000000000000000000000000000080",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ]
+    for h in bad {
+        let k = kat_hex32(h)
+        let triv: [u8; 64] = [0; 64]
+        triv[0] = 1
+        if ed25519_verify(k, b"deadbolt", triv) || ed25519_verify(k, b"", [0u8; 64]) { return false }
+        let bad_r = sig1
+        for i: u64 in 0..32 { bad_r[i] = k[i] }
+        if ed25519_verify(pub1, b"", bad_r) { return false }
+        let self_sig: [u8; 64] = [0; 64]
+        for i: u64 in 0..32 { self_sig[i] = k[i] }
+        if ed25519_verify(k, b"deadbolt", self_sig) { return false }
+    }
+    let order_l = kat_hex32("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+    let malleable: [u8; 64] = sig1
+    let carry: u16 = 0
+    for i: u64 in 0..32 {
+        let sum: u16 = malleable[32 + i].to_u16() + order_l[i].to_u16() + carry
+        malleable[32 + i] = (sum & 0xff).to_u8()
+        carry = sum >> 8
+    }
+    if ed25519_verify(pub1, b"", malleable) { return false }
+    let s_eq_l: [u8; 64] = sig1
+    for i: u64 in 0..32 { s_eq_l[32 + i] = order_l[i] }
+    !ed25519_verify(pub1, b"", s_eq_l)
+}
+
+priv fn kat_a2id(mem_kib: u32, time_cost: u32, lanes: u32, pw: [u8], salt: [u8], out_len: u64, want: str) -> bool needs { crypto.Crypto } {
+    let p = Argon2Params { mem_kib, time_cost, lanes }
+    let out = argon2id_derive(p, pw, salt, b"", b"", out_len) ?? return false
+    out.len() == out_len && kat_eq(out.view_of(), want)
+}
+
+/// RFC 9106 Argon2id v0x13 vectors (phc-winner-argon2 reference outputs) across lanes, passes,
+/// tag lengths below and above 64 bytes, multiple address blocks, and unaligned memory.
+pub fn kat_argon2id() -> bool needs { crypto.Crypto } {
+    let s0: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let sa0: [u8; 16] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf]
+    kat_a2id(32, 3, 4, [1u8; 32], [2u8; 16], 32, "03aab965c12001c9d7d0d2de33192c0494b684bb148196d73c1df1acaf6d0c2e")
+        && kat_a2id(8, 1, 1, b"password", s0, 16, "6deb08eb7caafe366f2f9ec06d8dbebd")
+        && kat_a2id(8, 1, 1, b"", [0x5au8; 16], 4, "3d279936")
+        && kat_a2id(16, 2, 2, b"blood-deadbolt", sa0, 32, "bae7a7b1db889adbd3dceee830fa11d88b02f89a39cca5b5eba8cffce6c4edb1")
+        && kat_a2id(64, 2, 4, b"password", s0, 64, "c77c5f2051f3b485072eeaa977985e6ee6c932c560f538f1a1e3b372328964e080ce0bc3ad258a5ea8a00261e9d1f7369afa915ebc908d1f7fd3c53a4a3e9bf3")
+        && kat_a2id(16, 1, 1, b"password", s0, 65, "61b201daef898ecb9d38cfe53ccc7afabf79db8926e1a3a9d9cb0faaf4ab05b6d96cfd150ba6679b0399ef2e7a9fe1311ed4a392ec64fab8385618211cf10feb85")
+        && kat_a2id(32, 3, 1, b"password", s0, 32, "e4ad288aefa12e982992b62b307306364076caba789b696062bdd844b7c8cfe2")
+        && kat_a2id(516, 1, 1, b"password", b"somesalt", 32, "02dfcd5e1d8896c074d638c95a1ea62875030781d39ad350a78bf8171687eb70")
+        && kat_a2id(100, 1, 3, b"password", b"somesalt", 32, "45356b8dff4c32a36487355dd557416897c4f669edb4374e4cca4b0ecbb39264")
+}
+
+/// Runs every `db_crypto` known-answer vector against the provided `crypto.Crypto` backend.
+pub fn crypto_kat() -> bool needs { crypto.Crypto } {
+    kat_hmac_sha256() && kat_hkdf_sha256() && kat_ed25519() && kat_argon2id()
+}
