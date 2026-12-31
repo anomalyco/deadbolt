@@ -567,30 +567,6 @@ priv fn mn_with_vault(rest: Vec<str>, vault: str, saw_vault: bool) -> Vec<str> {
     out
 }
 
-priv fn mn_parse_pair(
-    args: Vec<str>,
-    vault_in: str,
-) needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { CliError } {
-    if args.len() == 0u64 { fail .Usage }
-    let sub: str = args[0u64].clone()
-    let sub_rest: Vec<str> = []
-    for r in 1u64..args.len() { sub_rest.push(args[r].clone()) }
-    if sub == "host" {
-        if mn_has_flag(sub_rest, "--code") { pc_parse_pair_host(sub_rest, vault_in)? }
-        else { po_parse_pair_host(sub_rest, vault_in)? }
-    } else if sub == "join" {
-        let has_code_env: bool = std.sys.Env.var("DEADBOLT_PAIR_CODE") is Option.Some { value } && value.len() > 0u64
-        if mn_has_flag(sub_rest, "--code") || (!mn_has_flag(sub_rest, "--uri") && has_code_env) {
-            let c = pc_parse_join_config(sub_rest, vault_in)?
-            wa_prepare_join_dir(c.vault)?
-            pc_join_code(c.vault, c.code, c.peer, c.auto_yes, c.timeout_ms)?
-        } else {
-            let c = po_parse_join_config(sub_rest, vault_in)?
-            wa_prepare_join_dir(c.vault)?
-            po_pair_join(c.vault, c.uri, c.peer, c.auto_yes, c.timeout_ms)?
-        }
-    } else { fail .Usage }
-}
 
 priv fn mn_parse_revoke(
     args: Vec<str>,
@@ -630,9 +606,7 @@ priv fn mn_run_net(
         }
         nn_cli(rest)?
     }
-    else if cmd == "listen" { ns_listen_cli(rest, vault)? }
-    else if cmd == "sync" { ns_sync_cli(rest, vault)? }
-    else if cmd == "pair" { mn_parse_pair(rest, vault)? }
+    else if cmd == "listen" || cmd == "sync" || cmd == "pair" { mn_run_p2p(cmd, rest, vault)? }
     else if cmd == "ask" { ao_ask_cli(rest, vault)? }
     else if cmd == "approve" { ao_approve_cli(rest, vault)? }
     else if cmd == "health" { fo_health_cli(rest)? }
@@ -672,6 +646,59 @@ priv fn mn_run_net(
     else { mn_parse_revoke(rest, vault)? }
 }
 
+priv fn mn_flag_opt(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0u64..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() { return .Some(args[i + 1u64].clone()) }
+    }
+    .None
+}
+
+priv fn mn_run_p2p_inner(cmd: str, args: Vec<str>, vault_in: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let vault: str = vault_in.clone()
+    let relay: Option<str> = .None
+    let peer: Option<[u8; 32]> = .None
+    let code: Option<str> = .None
+    let timeout_ms: Option<u64> = .None
+    let use_udp: bool = true
+    let sub: str = ""
+    let i: u64 = 0u64
+    if cmd == "pair" {
+        if args.len() == 0u64 { fail .Usage }
+        sub = args[0u64].clone()
+        i = 1u64
+    }
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--vault" { vault = mn_next_arg(args, mut i)? }
+        else if a == "--relay" { relay = .Some(mn_next_arg(args, mut i)?) }
+        else if a == "--relay-only" { use_udp = false }
+        else if a == "--timeout-ms" { timeout_ms = .Some(hx_parse_u64(mn_next_arg(args, mut i)?)?) }
+        else if a == "--peer" && cmd == "sync" { peer = .Some(hx_decode_32(mn_next_arg(args, mut i)?)?) }
+        else if a == "--code" && sub == "join" { code = .Some(mn_next_arg(args, mut i)?) }
+        else if a == "--yes" || a == "-y" { }
+        else { fail .Usage }
+        i += 1u64
+    }
+    if cmd == "listen" { nps_listen(vault, relay, timeout_ms ?? 0u64, use_udp)? }
+    else if cmd == "sync" { nps_sync(vault, relay, peer, timeout_ms ?? NC_DEFAULT_SYNC_TIMEOUT_MS, use_udp)? }
+    else if sub == "host" { pp_pair_host(vault, relay, timeout_ms ?? PP_DEFAULT_TIMEOUT_MS, use_udp)? }
+    else if sub == "join" {
+        let c: str = if code is .Some(v) { v.clone() } else if std.sys.Env.var("DEADBOLT_PAIR_CODE") is .Some(v) { v.clone() } else { fail .Usage }
+        wa_prepare_join_dir(vault)?
+        pp_pair_join(vault, c, relay, timeout_ms ?? PP_DEFAULT_TIMEOUT_MS, use_udp)?
+    }
+    else { fail .Usage }
+}
+
+priv fn mn_run_p2p(cmd: str, args: Vec<str>, vault: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process }
+    fails { CliError } {
+    provide { std.sys.Poll.Live, crypto.Unaudited, tls.Unaudited, http.DnsLookup } {
+        mn_run_p2p_inner(cmd, args, vault)?
+    }
+}
 /// Dispatches a live CLI invocation against caller-provided host services.
 pub fn mn_dispatch_live(
     args: Vec<str>,

@@ -1,0 +1,276 @@
+/// `deadbolt pair host` / `deadbolt pair join` over `blood-p2p` (prefix `pp_`): the host
+/// publishes a four-word code on the relay, the joiner proves it with SPAKE2 on a
+/// `deadbolt-pair/1` link pinned to both device keys, and receives the onboarding bundle.
+namespace deadbolt
+
+pub const PP_DEFAULT_TIMEOUT_MS: u64 = 300_000u64
+priv const PP_PUBLISH_TTL: u64 = 300u64
+priv const PP_REPUBLISH_NS: u64 = 240_000_000_000u64
+priv const PP_PAIR_OPEN: u8 = 1u8
+
+priv fn pp_platform() -> str {
+    match std.os.target() {
+        .Windows => "windows",
+        .MacOs => "macos",
+        _ => "linux",
+    }
+}
+
+priv fn pp_device_name() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("DEADBOLT_DEVICE_NAME") is .Some(v) && !v.is_empty() { return v.clone() }
+    if std.sys.Env.var("HOSTNAME") is .Some(v) && !v.is_empty() { return v.clone() }
+    "deadbolt"
+}
+
+priv fn pp_secs_to_ns(ms: u64) -> u64 { ms.saturating_mul(1_000_000u64) }
+
+priv fn pp_host_loop(
+    mut h: NpHost,
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    pw: [u8],
+    sk: [u8; 32],
+    timeout_ms: u64,
+) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let ent = np_rand64()?
+    let e6: [u8; 6] = [ent[0], ent[1], ent[2], ent[3], ent[4], ent[5]]
+    let code = db_p2p.dp_pair_new_code(e6)
+    let lk = try { db_p2p.dp_pair_lookup_key(code, hx_now_secs())? } catch { _ => fail CliError.Crypto }
+    defer lk.wipe()
+    let ph = try { db_p2p.dp_ph_new(code, lk.pub_key, h.pub_key, np_now_ns())? } catch { _ => fail CliError.Crypto }
+    defer db_p2p.dp_ph_wipe(mut ph)
+    let seq: u64 = 1u64
+    np_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
+    let last_pub = np_now_ns()
+    hx_write_out("pair code: $code\n")?
+    std.sys.Stdio.eprintln("on the new device run: deadbolt pair join --code \"$code\"")
+    let deadline = np_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
+    let peer: Option<[u8; 32]> = .None
+    while np_now_ns() < deadline {
+        np_pump(mut h, 25u64)?
+        if np_now_ns().saturating_sub(last_pub) >= PP_REPUBLISH_NS && !db_p2p.dp_ph_claimed(ph) {
+            seq += 1u64
+            np_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
+            last_pub = np_now_ns()
+        }
+        while np_take_sig(mut h) is .Some(sig) {
+            if sig is .Error { code: ec, message } { std.sys.Stdio.eprintln("relay: $ec $message") }
+        }
+        while np_take_offer(mut h) is .Some(o) {
+            let busy = if peer is .Some(p) { !(p == o.peer) } else { false }
+            if o.protocol != db_p2p.DP_PROTO_PAIR || busy {
+                np_reject(mut h, o, .Busy)?
+                continue
+            }
+            if (try { np_accept(mut h, o)? }) is .Ok(_) { peer = .Some(o.peer) }
+        }
+        let .Some(pk) = peer else { continue }
+        while np_peer_recv(mut h, pk) is .Some(frame) {
+            let st = db_p2p.dp_ph_on_frame(mut ph, pk, frame.view_of(), np_rand96()?, h.relay_url, np_now_ns())
+            for f in move st.send { let _ = np_peer_send(mut h, pk, f.view_of()) }
+            match move st.need {
+                .None => (),
+                .Bundle { ed_pk, keys, name, .. } => {
+                    let dev = try {
+                        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_pk, keys.kem_pk, keys.noise_pk)?
+                    } catch { _ => fail CliError.Corrupt }
+                    let jr = db_vault.DeviceRecord { device_id: dev, role: db_vault.MemberRole.Admin, ed_pk, kem_lr_pk: keys.kem_pk, noise_pk: keys.noise_pk, active: true }
+                    let bundle = po_host_accept_joiner(sh, u, pw, sk, jr)?
+                    defer hx_wipe_vec_mut(mut bundle)
+                    for f in move db_p2p.dp_pair_bundle_frames(bundle.view_of()) { let _ = np_peer_send(mut h, pk, f.view_of()) }
+                    let id = hx_encode(dev.bytes)
+                    std.sys.Stdio.eprintln("enrolled $name as $id")
+                }
+                .Committed => {
+                    np_peer_finish(mut h, pk, 3000u64)
+                    hx_write_out("paired\n")?
+                    return ()
+                }
+                .Failed { reason } => {
+                    std.sys.Stdio.eprintln("error: $reason")
+                    np_drop(mut h, pk)
+                    fail CliError.Auth
+                }
+            }
+        }
+        if np_peer_closed(h, pk) is .Some(_) {
+            if db_p2p.dp_ph_claimed(ph) {
+                std.sys.Stdio.eprintln("error: joiner disconnected")
+                fail CliError.Net
+            }
+            np_drop(mut h, pk)
+            peer = .None
+        }
+    }
+    fail CliError.Timeout
+}
+
+pub fn pp_pair_host(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(.None, "DEADBOLT_PASSWORD")?)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let sk: [u8; 32] = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let relay = np_relay_url(relay_flag)
+    let h = np_open(relay, u.ed_seed, use_udp, true)?
+    let res = try { pp_host_loop(mut h, sh, u, pw_buf.view_of(), sk, timeout_ms)? }
+    np_close(move h)
+    if res is .Err(e) { fail e }
+}
+
+/// True if `host_pub` is an active Admin (or recovery root) in the bundle's latest manifest.
+priv fn pp_bundle_host_ok(bundle: [u8], host_pub: [u8; 32]) -> bool {
+    let res = try { po_decode_bundle(bundle)? }
+    let .Ok(b) = res else { return false }
+    let w = b
+    defer po_wipe_bundle(mut w)
+    if w.chain.len() == 0u64 { return false }
+    let mres = try { bt_decode_manifest(w.chain[w.chain.len() - 1u64].view_of())? }
+    let .Ok(m) = mres else { return false }
+    for i in 0u64..m.members.len() {
+        let r = m.members[i]
+        if r.active && db_crypto.ct_eq(r.ed_pk, host_pub)
+            && (r.role == db_vault.MemberRole.Admin || r.role == db_vault.MemberRole.RecoveryRoot) { return true }
+    }
+    false
+}
+
+priv fn pp_lookup(mut h: NpHost, code: str, deadline: u64) -> ([u8; 32], [u8; 32])
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let cands = db_p2p.dp_pair_lookup_candidates(code, hx_now_secs())
+    for c in 0u64..cands.len() {
+        np_send_text(mut h, db_p2p.dp_sig_pair_lookup(cands[c]))?
+        let answered = false
+        while !answered && np_now_ns() < deadline {
+            np_pump(mut h, 25u64)?
+            while np_take_sig(mut h) is .Some(sig) {
+                match sig {
+                    .PairFound { lookup_pub, peer_key, status, seq, sig: s } => {
+                        if !(lookup_pub == cands[c]) { continue }
+                        answered = true
+                        if !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, s) {
+                            std.sys.Stdio.eprintln("warning: ignoring a pairing record with a bad signature")
+                        } else if status != PP_PAIR_OPEN {
+                            std.sys.Stdio.eprintln("error: this code was already used")
+                            fail CliError.Auth
+                        } else {
+                            return (lookup_pub, peer_key)
+                        }
+                    }
+                    .Error { .. } => { answered = true }
+                    _ => (),
+                }
+            }
+            while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
+        }
+    }
+    std.sys.Stdio.eprintln("error: no device is waiting with that code (check the words, or run `deadbolt pair host` again)")
+    fail CliError.NotFound
+}
+
+priv fn pp_join_loop(
+    mut h: NpHost,
+    vault_dir: str,
+    code: str,
+    ed_seed: [u8; 32],
+    kem_sk: [u8; 32],
+    noise_sk: [u8; 32],
+    pw: [u8],
+    timeout_ms: u64,
+) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let deadline = np_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
+    std.sys.Stdio.eprintln("looking up code...")
+    let (lookup_pub, host_pub) = pp_lookup(mut h, code, deadline)?
+    np_dial(mut h, host_pub, db_p2p.DP_PROTO_PAIR)?
+    while !np_peer_connected(h, host_pub) {
+        if np_now_ns() >= deadline || np_peer_closed(h, host_pub) is .Some(_) {
+            std.sys.Stdio.eprintln("error: could not connect to the host device")
+            fail CliError.Net
+        }
+        np_pump(mut h, 20u64)?
+        while np_take_sig(mut h) is .Some(_) {}
+    }
+    let mode = np_peer_mode(h, host_pub)
+    std.sys.Stdio.eprintln("connected ($mode), verifying code...")
+    let keys = db_p2p.JoinKeys { kem_pk: db_crypto.x25519_public(kem_sk), noise_pk: db_crypto.x25519_public(noise_sk) }
+    let start = try {
+        db_p2p.dp_pj_start(code, lookup_pub, h.pub_key, host_pub, keys, pp_device_name(), pp_platform(), np_rand96()?)?
+    } catch { _ => fail CliError.Crypto }
+    let (pj, hello) = move start
+    defer db_p2p.dp_pj_wipe(mut pj)
+    let _ = np_peer_send(mut h, host_pub, hello.view_of())
+    while np_now_ns() < deadline {
+        np_pump(mut h, 20u64)?
+        while np_take_sig(mut h) is .Some(_) {}
+        while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
+        while np_peer_recv(mut h, host_pub) is .Some(frame) {
+            let st = db_p2p.dp_pj_on_frame(mut pj, frame.view_of())
+            for f in move st.send { let _ = np_peer_send(mut h, host_pub, f.view_of()) }
+            match move st.need {
+                .None => (),
+                .Failed { reason } => {
+                    std.sys.Stdio.eprintln("error: $reason")
+                    fail CliError.Auth
+                }
+                .Bundle { bytes } => {
+                    let b = bytes
+                    defer hx_wipe_vec_mut(mut b)
+                    if !pp_bundle_host_ok(b.view_of(), host_pub) {
+                        std.sys.Stdio.eprintln("error: the host is not an admin of the vault it sent")
+                        fail CliError.Auth
+                    }
+                    let eseq = po_join_apply_bundle(vault_dir, b.view_of(), ed_seed, kem_sk, noise_sk, pw)?
+                    let _ = np_peer_send(mut h, host_pub, db_p2p.dp_pair_commit_frame().view_of())
+                    np_peer_finish(mut h, host_pub, 3000u64)
+                    hx_write_out("paired (epoch_seq=$eseq)\n")?
+                    return ()
+                }
+            }
+        }
+        if np_peer_closed(h, host_pub) is .Some(_) {
+            std.sys.Stdio.eprintln("error: host disconnected")
+            fail CliError.Net
+        }
+    }
+    fail CliError.Timeout
+}
+
+pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str>, move password: Vec<u8>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let sh = vo_store_handle(vault_dir)?
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is .Some(_) { fail .Exists }
+    let .Some(code) = db_p2p.dp_pair_parse_code(code_in) else {
+        std.sys.Stdio.eprintln("error: invalid pairing code (expected four words)")
+        fail CliError.Usage
+    }
+    let ed_seed = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut ed_seed)
+    let kem_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut kem_sk)
+    let noise_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut noise_sk)
+    let relay = np_relay_url(relay_flag)
+    let h = np_open(relay, ed_seed, use_udp, true)?
+    let res = try { pp_join_loop(mut h, vault_dir, code, ed_seed, kem_sk, noise_sk, pw_buf.view_of(), timeout_ms)? }
+    np_close(move h)
+    if res is .Err(e) { fail e }
+}
+
+pub fn pp_pair_join(vault_dir: str, code_in: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let pw = hx_read_password(.None, "DEADBOLT_PASSWORD")?
+    pp_pair_join_with_pw(vault_dir, code_in, relay_flag, move pw, timeout_ms, use_udp)?
+}

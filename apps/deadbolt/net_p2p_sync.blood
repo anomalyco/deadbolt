@@ -1,0 +1,370 @@
+/// `deadbolt listen` and `deadbolt sync` over `blood-p2p` (prefix `nps_`): members find each
+/// other on the relay by their device Ed25519 key and run `deadbolt-sync/1` on a `p2p_conn` link.
+namespace deadbolt
+
+priv const NPS_CONNECT_MS: u64 = 15000u64
+priv const NPS_IDLE_MS: u64 = 120000u64
+priv const NPS_MAX_HOPS: u64 = 4u64
+
+priv struct NpsSrv {
+    key: [u8; 32]
+    srv: db_p2p.SyncServer
+    last_ns: u64
+    done: bool
+}
+
+priv enum NpsOutcome {
+    Done { sent: u64, recv: u64, rejected: u64 }
+    Offline
+    Failed { why: str }
+    Handoff { next_epoch: db_vault.EpochId, sealed: Vec<u8> }
+}
+
+priv fn nps_short(key: [u8; 32]) -> str { hx_encode(key)[0..16].clone() }
+
+priv fn nps_route_id(k: [u8; 32], vault_id: db_vault.VaultId) -> [u8; 32] fails { CliError } {
+    try { db_sync.sync_derive_route_id(k, vault_id)? } catch { _ => fail CliError.Crypto }
+}
+
+/// The current route plus one per prior epoch this device holds a handoff manifest for.
+priv fn nps_routes(u: UnlockedVault, ho: db_sync.HandoffStore) -> Vec<db_p2p.SsRoute> fails { CliError } {
+    let out: Vec<db_p2p.SsRoute> = []
+    out.push(db_p2p.SsRoute { route_id: nps_route_id(u.k_epoch, u.bootstrap.vault_id)?, epoch_id: u.bootstrap.current_epoch_id, current: true })
+    for i in 0u64..u.epoch_keys.len() {
+        let (eid, k) = u.epoch_keys[i]
+        if eid == u.bootstrap.current_epoch_id || db_sync.ho_get(ho, eid) is .None { continue }
+        out.push(db_p2p.SsRoute { route_id: nps_route_id(k, u.bootstrap.vault_id)?, epoch_id: eid, current: false })
+    }
+    out
+}
+
+/// 2 = active member now, 1 = member of an epoch we hold a handoff for (handoff only), 0 = unknown.
+priv fn nps_peer_status(u: UnlockedVault, ho: db_sync.HandoffStore, key: [u8; 32]) -> u8 {
+    if db_crypto.ct_eq(key, u.bootstrap.device_ed_pk) { return 0u8 }
+    for i in 0u64..u.manifest.members.len() {
+        let m = u.manifest.members[i]
+        if m.active && db_crypto.ct_eq(m.ed_pk, key) { return 2u8 }
+    }
+    for e in 0u64..u.epoch_chain.len() {
+        if e >= u.epoch_ids.len() || db_sync.ho_get(ho, u.epoch_ids[e]) is .None { continue }
+        let mf = u.epoch_chain[e]
+        for i in 0u64..mf.members.len() {
+            if mf.members[i].active && db_crypto.ct_eq(mf.members[i].ed_pk, key) { return 1u8 }
+        }
+    }
+    0u8
+}
+
+/// Ed25519 keys of every other active member that can sync.
+priv fn nps_member_keys(u: UnlockedVault) -> Vec<[u8; 32]> {
+    let out: Vec<[u8; 32]> = []
+    for i in 0u64..u.manifest.members.len() {
+        let m = u.manifest.members[i]
+        if !m.active || m.role == db_vault.MemberRole.RecoveryRoot { continue }
+        if m.device_id == u.bootstrap.device_id || db_crypto.ct_eq(m.ed_pk, u.bootstrap.device_ed_pk) { continue }
+        out.push(m.ed_pk)
+    }
+    out
+}
+
+priv fn nps_rand16() -> [u8; 16] needs { std.sys.Random } fails { CliError } {
+    let r = np_rand64()?
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { out[i] = r[i] }
+    out
+}
+
+priv fn nps_send_all(mut h: NpHost, key: [u8; 32], move frames: Vec<Vec<u8>>) -> bool needs { crypto.Crypto, std.sys.Clock } {
+    let ok = true
+    for f in move frames {
+        if ok && !np_peer_send(mut h, key, f.view_of()) { ok = false }
+    }
+    ok
+}
+
+priv fn nps_store_delta(sh: db_store.StoreHandle, u: UnlockedVault, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if nm_try_open_delta(u, bytes) is .None { return false }
+    (try { db_store.store_put_object(sh, bytes)? }) is .Ok(_)
+}
+
+// ---------------------------------------------------------------- listen
+
+priv fn nps_find_srv(list: [NpsSrv], key: [u8; 32]) -> Option<u64> {
+    for i in 0u64..list.len() {
+        if list[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn nps_remove_srv(mut list: Vec<NpsSrv>, i: u64) {
+    let res = try { list.swap_remove(i)? }
+    if res is .Ok(s) {
+        let w = s
+        db_p2p.dp_ss_wipe(mut w.srv)
+    }
+}
+
+priv fn nps_listen_loop(mut h: NpHost, sh: db_store.StoreHandle, u: UnlockedVault, timeout_ms: u64)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let ho = dv_load_handoff_store(sh)?
+    let routes = nps_routes(u, ho)?
+    let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
+    db_crypto.wipe_bytes(mut write_sk)
+    let start = np_now_ns()
+    let deadline: u64 = if timeout_ms == 0u64 { std.u64.MAX } else { start.saturating_add(timeout_ms.saturating_mul(1_000_000u64)) }
+    let srvs: Vec<NpsSrv> = []
+    while np_now_ns() < deadline {
+        np_pump(mut h, 25u64)?
+        while np_take_offer(mut h) is .Some(o) {
+            let who = nps_short(o.peer)
+            if o.protocol != db_p2p.DP_PROTO_SYNC {
+                np_reject(mut h, o, .WrongRole)?
+                continue
+            }
+            let status = nps_peer_status(u, ho, o.peer)
+            if status == 0u8 {
+                std.sys.Stdio.eprintln("refused $who: not a member of this vault")
+                np_reject(mut h, o, .PolicyDenied)?
+                continue
+            }
+            if (try { np_accept(mut h, o)? }) is .Err(_) {
+                std.sys.Stdio.eprintln("link $who: bad offer")
+                continue
+            }
+            if nps_find_srv(srvs.view_of(), o.peer) is .Some(i) { nps_remove_srv(mut srvs, i) }
+            let ids = nm_local_delta_hashes(sh, u)?
+            let srv = db_p2p.dp_ss_new(routes.view_of(), write_pk, nps_rand16()?, ids.view_of(), ho, status == 2u8)
+            srvs.push(NpsSrv { key: o.peer, srv, last_ns: np_now_ns(), done: false })
+            let kind = if status == 2u8 { "member" } else { "handoff only" }
+            std.sys.Stdio.eprintln("accepted $who ($kind)")
+        }
+        while np_take_sig(mut h) is .Some(_) {}
+        let i: u64 = srvs.len()
+        while i > 0u64 {
+            i -= 1u64
+            let key = srvs[i].key
+            while np_peer_recv(mut h, key) is .Some(frame) {
+                srvs[i].last_ns = np_now_ns()
+                let st = db_p2p.dp_ss_on_frame(mut srvs[i].srv, frame.view_of())
+                let _ = nps_send_all(mut h, key, move st.send)
+                match st.need {
+                    .None => (),
+                    .Bye => { srvs[i].done = true }
+                    .Fetch { hash, offset } => {
+                        let blob: Vec<u8> = try { db_store.store_get_object(sh, hash)? } catch { _ => [] }
+                        let reply = db_p2p.dp_ss_fetch_reply(hash, offset, blob.view_of())
+                        let _ = np_peer_send(mut h, key, reply.view_of())
+                    }
+                    .Store { msg_seq, hash, bytes } => {
+                        let ok = nps_store_delta(sh, u, bytes.view_of())
+                        if ok {
+                            for j in 0u64..srvs.len() { db_p2p.dp_ss_add_id(mut srvs[j].srv, hash) }
+                            if (try { nm_merge_deltas(sh, u)? }) is .Err(e) {
+                                let l = hx_error_label(e)
+                                std.sys.Stdio.eprintln("warning: merge failed: $l")
+                            }
+                        }
+                        let reply = db_p2p.dp_ss_store_done(mut srvs[i].srv, msg_seq, hash, ok)
+                        let _ = np_peer_send(mut h, key, reply.view_of())
+                    }
+                }
+            }
+            let closed = np_peer_closed(h, key) is .Some(_)
+            let idle = np_now_ns().saturating_sub(srvs[i].last_ns) > NPS_IDLE_MS * 1_000_000u64
+            if closed || idle {
+                let who = nps_short(key)
+                let how = if srvs[i].done { "synced" } else if idle { "idle timeout" } else { "closed" }
+                std.sys.Stdio.eprintln("link $who: $how")
+                np_drop(mut h, key)
+                nps_remove_srv(mut srvs, i)
+            }
+        }
+    }
+}
+
+pub fn nps_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u = io_unlock_env(sh, .None)?
+    defer vo_wipe_unlocked(mut u)
+    let relay = np_relay_url(relay_flag)
+    let h = np_open(relay, u.ed_seed, use_udp, false)?
+    let me = hx_encode(u.bootstrap.device_ed_pk)
+    let wrote = try { hx_write_out("listening as $me on $relay\n")? }
+    let res: Result<(), CliError> = if wrote is .Ok(_) { try { nps_listen_loop(mut h, sh, u, timeout_ms)? } } else { .Err(CliError.Io) }
+    np_close(move h)
+    if res is .Err(e) { fail e }
+}
+
+// ---------------------------------------------------------------- sync
+
+priv fn nps_wait_connected(mut h: NpHost, peer: [u8; 32], deadline: u64) -> bool
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    while np_now_ns() < deadline {
+        np_pump(mut h, 20u64)?
+        while np_take_sig(mut h) is .Some(sig) {
+            if sig is .Error { .. } { return false }
+        }
+        while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
+        if np_peer_connected(h, peer) { return true }
+        if np_peer_closed(h, peer) is .Some(_) { return false }
+    }
+    false
+}
+
+priv fn nps_sync_one(mut h: NpHost, sh: db_store.StoreHandle, u: UnlockedVault, peer: [u8; 32], timeout_ms: u64) -> NpsOutcome
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    np_dial(mut h, peer, db_p2p.DP_PROTO_SYNC)?
+    let conn_dl = np_now_ns().saturating_add(NPS_CONNECT_MS * 1_000_000u64)
+    if !nps_wait_connected(mut h, peer, conn_dl)? {
+        np_drop(mut h, peer)
+        return .Offline
+    }
+    let mode = np_peer_mode(h, peer)
+    let who = nps_short(peer)
+    std.sys.Stdio.eprintln("link $who: connected ($mode)")
+    let route = nps_route_id(u.k_epoch, u.bootstrap.vault_id)?
+    let (write_sk, _) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
+    let ids = nm_local_delta_hashes(sh, u)?
+    let c = db_p2p.dp_sc_new(route, u.bootstrap.current_epoch_id, write_sk, ids.view_of())
+    db_crypto.wipe_bytes(mut write_sk)
+    let hello = try { db_p2p.dp_sc_hello(c)? } catch { _ => fail CliError.Crypto }
+    let _ = np_peer_send(mut h, peer, hello.view_of())
+    let deadline = np_now_ns().saturating_add(timeout_ms.saturating_mul(1_000_000u64))
+    let outcome: Option<NpsOutcome> = .None
+    let recv: u64 = 0u64
+    while outcome is .None {
+        if np_now_ns() >= deadline { outcome = .Some(.Failed { why: "timed out" }); break }
+        np_pump(mut h, 20u64)?
+        while np_take_offer(mut h) is .Some(o) { np_reject(mut h, o, .Busy)? }
+        while outcome is .None && np_peer_recv(mut h, peer) is .Some(frame) {
+            let st = db_p2p.dp_sc_on_frame(mut c, frame.view_of())
+            let _ = nps_send_all(mut h, peer, move st.send)
+            match move st.need {
+                .None => (),
+                .Diff { we_want, peer_missing } => {
+                    let fetch: Vec<db_vault.BlobHash> = []
+                    for x in 0u64..we_want.len() {
+                        if !nm_in_chain(u.bootstrap, we_want[x]) { fetch.push(we_want[x]) }
+                    }
+                    let push: Vec<(db_vault.BlobHash, Vec<u8>)> = []
+                    for x in 0u64..peer_missing.len() {
+                        let hsh = peer_missing[x]
+                        if nm_in_chain(u.bootstrap, hsh) { continue }
+                        let got = try { db_store.store_get_object(sh, hsh)? }
+                        if got is .Ok(bytes) && nm_try_open_delta(u, bytes.view_of()) is .Some(_) { push.push((hsh, bytes.clone())) }
+                    }
+                    let t = db_p2p.dp_sc_transfer(mut c, fetch.view_of(), move push)
+                    let _ = nps_send_all(mut h, peer, move t.send)
+                    match move t.need {
+                        .Done { sent, recv: r2, rejected } => { outcome = .Some(.Done { sent, recv: recv + r2, rejected }) }
+                        .Failed { code } => { outcome = .Some(.Failed { why: db_p2p.dp_err_label(code) }) }
+                        _ => (),
+                    }
+                }
+                .Received { bytes, .. } => {
+                    if nps_store_delta(sh, u, bytes.view_of()) { recv += 1u64 }
+                    if db_p2p.dp_sc_finished(c) { outcome = .Some(.Done { sent: 0u64, recv, rejected: 0u64 }) }
+                }
+                .Handoff { next_epoch, sealed } => { outcome = .Some(.Handoff { next_epoch, sealed }) }
+                .Done { sent, rejected, .. } => { outcome = .Some(.Done { sent, recv, rejected }) }
+                .Failed { code } => { outcome = .Some(.Failed { why: db_p2p.dp_err_label(code) }) }
+            }
+        }
+        if outcome is .None && np_peer_closed(h, peer) is .Some(_) { outcome = .Some(.Failed { why: "link closed" }) }
+    }
+    db_p2p.dp_sc_wipe(mut c)
+    np_peer_finish(mut h, peer, 3000u64)
+    outcome ?? .Failed { why: "no result" }
+}
+
+priv fn nps_sync_loop(
+    mut h: NpHost,
+    vault_dir: str,
+    sh: db_store.StoreHandle,
+    mut u: UnlockedVault,
+    pw: [u8],
+    sk: [u8; 32],
+    peer_opt: Option<[u8; 32]>,
+    timeout_ms: u64,
+) needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let targets: Vec<[u8; 32]> = if peer_opt is .Some(p) { [p] } else { nps_member_keys(u) }
+    if targets.is_empty() {
+        hx_write_out("no other devices in this vault\n")?
+        return ()
+    }
+    let reached: u64 = 0u64
+    let sent_total: u64 = 0u64
+    let recv_total: u64 = 0u64
+    let hops: u64 = 0u64
+    let t: u64 = 0u64
+    while t < targets.len() {
+        let peer = targets[t]
+        let who = nps_short(peer)
+        match move nps_sync_one(mut h, sh, u, peer, timeout_ms)? {
+            .Done { sent, recv, rejected } => {
+                reached += 1u64
+                sent_total += sent
+                recv_total += recv
+                let extra = if rejected > 0u64 { " rejected=$rejected" } else { "" }
+                std.sys.Stdio.eprintln("link $who: sent=$sent recv=$recv$extra")
+                t += 1u64
+            }
+            .Offline => {
+                std.sys.Stdio.eprintln("link $who: offline")
+                t += 1u64
+            }
+            .Failed { why } => {
+                std.sys.Stdio.eprintln("link $who: $why")
+                t += 1u64
+            }
+            .Handoff { next_epoch, sealed } => {
+                if hops >= NPS_MAX_HOPS { fail CliError.Vault }
+                hops += 1u64
+                let next = try { dv_apply_handoff(vault_dir, u, next_epoch, sealed.view_of(), pw, sk)? } catch {
+                    e => {
+                        if e == CliError.Auth || e == CliError.Vault || e == CliError.NotFound {
+                            std.sys.Stdio.eprintln("error: this device was removed from the vault")
+                        }
+                        fail e
+                    }
+                }
+                vo_wipe_unlocked(mut u)
+                u = move next
+                std.sys.Stdio.eprintln("link $who: caught up to a newer vault epoch")
+            }
+        }
+    }
+    let merged = nm_merge_deltas(sh, u)?
+    hx_write_out("synced (peers=$reached sent=$sent_total recv=$recv_total merged=$merged)\n")?
+    if reached == 0u64 { fail CliError.Net }
+}
+
+pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 32]>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto }
+    fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let pw_vec = hx_read_password(.None, "DEADBOLT_PASSWORD")?
+    let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw_buf.zeroize()
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let relay = np_relay_url(relay_flag)
+    let h = np_open(relay, u.ed_seed, use_udp, false)?
+    let res = try { nps_sync_loop(mut h, vault_dir, sh, mut u, pw_buf.view_of(), sk, peer_opt, timeout_ms)? }
+    np_close(move h)
+    if res is .Err(e) { fail e }
+}
+
+pub fn nps_whoami(vault_dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { CliError } {
+    let boot = vo_read_bootstrap(vault_dir)?
+    let k = hx_encode(boot.device_ed_pk)
+    hx_write_out("$k\n")?
+}
