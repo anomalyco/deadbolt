@@ -172,6 +172,7 @@ jobs:
             newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
             [ "$(printf '%s\n%s\n' "$newest" "$floor" | sort -V | tail -1)" = "$floor" ] ||
               { echo "::error::$bin needs $newest, newer than $floor."; exit 1; }
+          done
           for lib in $(readelf -dW .build/gnu/deadbolt | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
             case "$lib" in libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | ld-linux-*) ;; *) echo "::error::deadbolt needs $lib."; exit 1 ;; esac
           done
