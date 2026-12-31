@@ -10,7 +10,7 @@ Regenerate on a Mac:
 
 ```sh
 blood --no-color build deadbolt_cli.main -o .build/deadbolt
-T=$PWD/.build/tour; rm -rf $T; mkdir -p $T; cp -R pkg/db_legacy/fixtures/alpha $T/old
+T=/tmp/deadbolt-tour; rm -rf $T; mkdir -p $T; cp -R pkg/db_legacy/fixtures/alpha $T/old
 DEADBOLT_UI_TOUR_DIR=$T DEADBOLT_UI_TOUR_CLI=$PWD/.build/deadbolt DEADBOLT_UI_TOUR_LEGACY=$T/old \
 DEADBOLT_UI_TOUR_LEGACY_PASS=fixture-alpha-pass \
 blood --no-color test --engine native --timeout=deadbolt_ui.duit_tour_real_vault_screens=1500 apps/deadbolt-ui -k duit_tour_real
