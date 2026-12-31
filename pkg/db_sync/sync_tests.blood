@@ -1367,3 +1367,29 @@ test "st_inflight_ttl_abort_and_quota_guard" {
         assert bn_evict_stale_inflight(mut bn, st_a32(0xffu8), 9999u64) == 0u64
     }
 }
+test "st_blind_node_rejects_known_hash_with_other_length" {
+    provide { crypto.Unaudited } {
+        let k_epoch = st_a32(0x11u8)
+        let vid = db_vault.VaultId { bytes: st_a32(0x31u8) }
+        let eid = db_vault.EpochId { bytes: st_a32(0x41u8) }
+        let rid = sync_derive_route_id(k_epoch, vid)?
+        let (wsk, wpk) = sync_derive_write_keypair(k_epoch, vid)?
+        defer db_crypto.wipe_bytes(mut wsk)
+        let (ask, apk) = sync_derive_admin_pin_keypair(st_a32(0x21u8), eid)?
+        defer db_crypto.wipe_bytes(mut ask)
+        let nonce = st_a16(0x56u8)
+        let bn = bn_new(1024u64 * 1024u64)
+        defer bn_wipe(mut bn)
+        bn_register_route(mut bn, rid, wpk, apk)?
+        let seq: u64 = 0u64
+        let (h, d) = st_make_blob(7u64, 100u64)?
+        st_push_one(mut bn, rid, nonce, wsk, mut seq, h, d.view_of())?
+        let s2 = seq + 1u64
+        let bad_total = d.len() + 1u64
+        let sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s2, h, 0u64, bad_total, st_b3(d.view_of())?)
+        assert (try {
+            let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s2, h, 0u64, bad_total, d.view_of(), sig, 100u64)?
+            false
+        } catch { e => e == SyncError.InvalidFormat })
+    }
+}

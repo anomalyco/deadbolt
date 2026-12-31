@@ -550,7 +550,10 @@ pub fn bn_handle_push(
         wpk, SYNC_OP_PUSH, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, total_len, data_hash, sig,
     )?
 
-    if bn_has_blob(st.routes[ridx], hash) {
+    if bn_find_blob(st.routes[ridx], hash) is Option.Some { value: bi } {
+        // A known hash re-pushed with a different length is malformed: accepting it would
+        // make the host's persistence check fail and roll back every route's state.
+        if st.routes[ridx].blobs[bi].size != total_len { fail .InvalidFormat }
         return true
     }
     if offset == 0u64 && data.len() == total_len {

@@ -138,6 +138,12 @@ pub fn nns_load_or_gen_key(root: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Ra
 }
 
 pub fn nns_save_routes(root: str, metas: [nns_RouteMeta]) needs { std.sys.Fs } fails { CliError } {
+    nns_save_routes_max(root, metas, NNS_ROUTES_MAX_BYTES)?
+}
+
+/// Refuses (`Store`) to write a `routes.bin` larger than `max` bytes, so the node never writes
+/// a file `nns_load_routes` would reject on the next start.
+pub fn nns_save_routes_max(root: str, metas: [nns_RouteMeta], max: u64) needs { std.sys.Fs } fails { CliError } {
     let buf = std.bytes.Bytes.with_capacity(256u64)
     buf.push_bytes(NNS_ROUTES_MAGIC)
     buf.push_byte(NNS_ROUTES_VER)
@@ -161,6 +167,7 @@ pub fn nns_save_routes(root: str, metas: [nns_RouteMeta]) needs { std.sys.Fs } f
             hx_push_u64_le(mut buf, p.size)
         }
     }
+    if buf.len() > max { fail .Store }
     bt_write_file_atomic_replace(hx_join_path(root, NNS_ROUTES_FILE), buf.view_of())?
 }
 

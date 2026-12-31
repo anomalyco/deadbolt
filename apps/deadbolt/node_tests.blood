@@ -183,3 +183,22 @@ test "ndt_node_refuses_writes_without_route_key" {
         assert r is Result.Ok { .. }
     }
 }
+test "ndt_routes_file_never_exceeds_the_load_bound" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let sh = db_store.StoreHandle { root: "/ndt-cap" }
+        std.sys.Fs.create_dir_mode("/ndt-cap", 448u32)?
+        let small: Vec<nns_RouteMeta> = [nns_RouteMeta {
+            route_id: [1u8; 32], write_pk: [2u8; 32], admin_pin_pk: [3u8; 32], eviction_gen: 0u64, blobs: [], fifo: [], pins: [],
+        }]
+        nns_save_routes(sh.root, small.view_of())?
+        let big: Vec<nns_RouteMeta> = [nns_RouteMeta {
+            route_id: [1u8; 32], write_pk: [2u8; 32], admin_pin_pk: [3u8; 32], eviction_gen: 0u64, blobs: [],
+            fifo: [nns_BlobRef { hash: db_vault.BlobHash { bytes: [4u8; 32] }, size: 1u64 }, nns_BlobRef { hash: db_vault.BlobHash { bytes: [5u8; 32] }, size: 1u64 }],
+            pins: [],
+        }]
+        let r = try { nns_save_routes_max(sh.root, big.view_of(), 160u64)? }
+        assert r is Result.Err { error: CliError.Store }
+        let back = nns_load_routes(sh)?
+        assert back.len() == 1u64 && back[0u64].fifo.len() == 0u64
+    }
+}
