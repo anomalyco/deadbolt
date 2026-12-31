@@ -40,7 +40,13 @@ pub struct Dev {
 }
 
 pub fn e2_dev_env(d: Dev) -> str {
-    let s = "cd ${e2_q(d.dir)} && DEADBOLT_KDF=fast DEADBOLT_RELAY=${e2_q(d.relay)} DEADBOLT_VAULT=vault HOME=${e2_q(d.dir)}"
+    "cd ${e2_q(d.dir)} && ${e2_dev_vars(d)}"
+}
+
+/// The environment assignments alone: a background job must be the command itself, not an
+/// `a && b` list (that runs in a subshell, and `$!` would name the subshell, not the process).
+pub fn e2_dev_vars(d: Dev) -> str {
+    let s = "DEADBOLT_KDF=fast DEADBOLT_RELAY=${e2_q(d.relay)} DEADBOLT_VAULT=vault HOME=${e2_q(d.dir)}"
     if !d.password.is_empty() { s.push(" DEADBOLT_PASSWORD=${e2_q(d.password)}") }
     if !d.secret.is_empty() { s.push(" DEADBOLT_SECRET_KEY=${e2_q(d.secret)}") }
     s
@@ -112,7 +118,7 @@ pub fn e2_bg_log(d: Dev, tag: str) -> str { "${tag}.log" }
 
 pub fn e2_spawn(d: Dev, tag: str, args: [str]) -> Bg needs { std.sys.Process } fails { E2eError } {
     let log = e2_bg_log(d, tag)
-    let script = "cd ${e2_q(d.dir)} && { ${e2_dev_env(d)} nohup ${e2_dev_argv(d, args)} > ${e2_q(log)} 2>&1 < /dev/null & echo $$! | tee -a bg.pids; }"
+    let script = "cd ${e2_q(d.dir)} && { ${e2_dev_vars(d)} nohup ${e2_dev_argv(d, args)} > ${e2_q(log)} 2>&1 < /dev/null & echo $$! | tee -a bg.pids; }"
     let out = e2_sh_ok(d.host, script)?
     let pid = std.num.parse_u64(out.trim()) catch { _ => fail e2_fail("${d.name}: no pid from: $out") }
     Bg { pid }

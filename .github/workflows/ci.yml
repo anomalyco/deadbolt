@@ -137,6 +137,14 @@ jobs:
           E2E_UDP_BLOCKED: "1"
         run: CHROME_BIN="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome | head -1)" bun extension/e2e/e2e.mjs extension/dist
 
+      - name: Cross-device e2e (two CLIs, extension, iOS and Android cores, blind node, recovery; dev relay)
+        timeout-minutes: 40
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
+        run: |
+          set -euo pipefail
+          CHROME_BIN="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome | head -1)" blood --no-color run deadbolt_e2e.main -- --relay dev
+
   blood-macos-ui:
     runs-on: macos-15
     steps:

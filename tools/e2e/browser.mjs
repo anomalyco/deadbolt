@@ -39,6 +39,13 @@ const chrome = Bun.spawn([findChrome(), "--headless=new", "--remote-debugging-po
   { stdout: "ignore", stderr: "pipe" })
 let chromeErr = ""
 ;(async () => { for await (const c of chrome.stderr) chromeErr = (chromeErr + new TextDecoder().decode(c)).slice(-4000) })()
+// A Chromium that dies (crash, OOM, a stray pkill) would leave every CDP request waiting forever.
+let quitting = false
+chrome.exited.then((code) => {
+  if (quitting) return
+  console.error("chromium exited (" + code + "):\n" + chromeErr)
+  process.exit(3)
+})
 
 let ws, nextId = 1, sw, tabTarget, popup
 const pending = new Map()
@@ -234,6 +241,7 @@ try {
   process.exitCode = 1
 } finally {
   try { ws?.close() } catch {}
+  quitting = true
   chrome.kill()
   server.stop(true)
   await sleep(200)

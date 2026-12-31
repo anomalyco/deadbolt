@@ -24,13 +24,15 @@ priv fn e2_br_get(mut br: std.sys.IoChild, title: str) -> str fails { E2eError }
     e2_br(mut br, "{\"cmd\":\"get\",\"title\":${e2_js(title)}}")?
 }
 
-/// The active admin device in `devices` output that is neither `a` nor `b`.
-priv fn e2_third_device(devices: str, a: str, b: str) -> str fails { E2eError } {
+/// The one active admin device in `devices` output not listed in `known`.
+priv fn e2_other_device(devices: str, known: Vec<str>) -> str fails { E2eError } {
     for line in devices.lines() {
         let l = line.trim()
         if !l.starts_with("active admin ") { continue }
         let id = l["active admin ".len()..l.len()].clone()
-        if id != a && id != b { return id }
+        let seen = false
+        for k in known { if k.lower() == id.lower() { seen = true } }
+        if !seen { return id }
     }
     fail e2_fail("no third device in:\n$devices")
 }
@@ -39,22 +41,11 @@ priv fn e2_sync(d: Dev) -> str needs { std.sys.Process } fails { E2eError } {
     e2_run(d, ["sync", "--timeout-ms", "60000"])?
 }
 
-priv fn e2_copy_vault(from: Dev, to: Dev) needs { std.sys.Process } fails { E2eError } {
-    let src = "tar -C ${e2_q(from.dir)} -cf - vault"
-    let dst = "tar -C ${e2_q(to.dir)} -xf -"
-    if from.host == to.host {
-        let _ = e2_sh_ok(from.host, "$src | $dst")?
-        return
-    }
-    if !from.host.is_empty() { fail e2_fail("copy from a remote device is not supported") }
-    let _ = e2_sh_ok("", "$src | ssh -o BatchMode=yes ${e2_q(to.host)} ${e2_q(dst)}")?
-}
-
 pub fn e2_cleanup(d: Dev) needs { std.sys.Process } {
     let _ = try { e2_sh(d.host, "for f in ${e2_q(d.dir)}/*/bg.pids ${e2_q(d.dir)}/bg.pids; do [ -f \"$$f\" ] && kill $$(cat \"$$f\") 2>/dev/null; done; true", 30_000u64)? }
 }
 
-pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
+pub fn e2_scenario(config: Config, mut br: std.sys.IoChild, mut ios: std.sys.IoChild, mut android: std.sys.IoChild)
     needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { E2eError } {
     let relay = config.relay.clone()
     if config.browser {
@@ -88,6 +79,21 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         e2_stop(a, hw)
         e2_ok("browser: pair with A's four-word code")
     }
+    let mi = Mob { name: "iOS", session: "", vault: "" }
+    let ma = Mob { name: "Android", session: "", vault: "" }
+    if config.mobile {
+        let (hi, code_i) = e2_pair_host(a, "pair-ios")?
+        let ios_dir: str = if config.remote_build { "${config.remote_dir}/ios" } else { std.path.join(config.work, "ios") }
+        let _ = e2_sh_ok(if config.remote_build { config.remote.clone() } else { "" }, "rm -rf ${e2_q(ios_dir)}")?
+        mi = e2_mb_join(mut ios, "iOS", ios_dir, code_i, relay)?
+        let _ = e2_wait_log(a, "pair-ios", "paired", 30_000u64)?
+        e2_stop(a, hi)
+        let (ha, code_a) = e2_pair_host(a, "pair-android")?
+        ma = e2_mb_join(mut android, "Android", std.path.join(config.work, "android"), code_a, relay)?
+        let _ = e2_wait_log(a, "pair-android", "paired", 30_000u64)?
+        e2_stop(a, ha)
+        e2_ok("iOS core and Android core: join with A's four-word codes")
+    }
 
     // Items added on B and in the browser reach every device (A listens).
     let la = e2_listen(a, "listen-1")?
@@ -99,7 +105,16 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         e2_expect(ok, "browser sync failed", text)?
         let _ = e2_sync(b)?
     }
+    if config.mobile {
+        let _ = e2_mb_add(mut ios, mi, "From iPhone", "ivy", "i-1")?
+        e2_mb_sync_ok(mut ios, mi, relay)?
+        let _ = e2_mb_add(mut android, ma, "From Android", "andy", "and-1")?
+        e2_mb_sync_ok(mut android, ma, relay)?
+        e2_mb_sync_ok(mut ios, mi, relay)?
+        let _ = e2_sync(b)?
+    }
     let titles: Vec<str> = if config.browser { ["GitHub", "From B", "From browser"] } else { ["GitHub", "From B"] }
+    if config.mobile { titles.push("From iPhone"); titles.push("From Android") }
     let la_list = e2_run(a, ["list"])?
     let lb_list = e2_run(b, ["list"])?
     for t in titles {
@@ -107,8 +122,20 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         e2_expect(e2_has_title(lb_list, t), "B is missing '$t'", lb_list)?
     }
     if config.browser {
+        if config.mobile {
+            let (ok, text) = e2_br_sync(mut br)?
+            e2_expect(ok, "browser sync failed", text)?
+        }
         let lw = e2_br(mut br, "{\"cmd\":\"list\"}")?
         for t in titles { e2_expect(e2_has_title(lw, t), "browser is missing '$t'", lw)? }
+    }
+    if config.mobile {
+        let li = e2_mb_list(mut ios, mi)?
+        let lm = e2_mb_list(mut android, ma)?
+        for t in titles {
+            e2_expect(e2_has_title(li, t), "iOS is missing '$t'", li)?
+            e2_expect(e2_has_title(lm, t), "Android is missing '$t'", lm)?
+        }
     }
     e2_ok("items added on each device show up everywhere")
 
@@ -128,6 +155,20 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         let _ = e2_sync(b)?
         let lb2 = e2_run(b, ["list"])?
         e2_expect(e2_has_title(lb2, "From B, edited in browser"), "B did not get the browser's edit", lb2)?
+    }
+    if config.mobile {
+        e2_mb_set(mut ios, mi, "From Android", "username", "andy-ios")?
+        e2_mb_sync_ok(mut ios, mi, relay)?
+        e2_mb_sync_ok(mut android, ma, relay)?
+        let gm = e2_mb_get(mut android, ma, "From Android")?
+        e2_expect(gm.contains("username: andy-ios"), "Android did not get iOS's edit", gm)?
+        let gg = e2_mb_get(mut android, ma, "GitHub")?
+        e2_expect(gg.contains("username: alice-b"), "Android did not get B's edit", gg)?
+        e2_mb_set(mut android, ma, "From iPhone", "username", "ivy-android")?
+        e2_mb_sync_ok(mut android, ma, relay)?
+        let _ = e2_sync(b)?
+        let gb_i = e2_run(b, ["get", e2_id_of(e2_run(b, ["list"])?, "From iPhone")?])?
+        e2_expect(gb_i.contains("username: ivy-android"), "B did not get Android's edit", gb_i)?
     }
     e2_ok("edits on each device show up everywhere")
 
@@ -156,6 +197,16 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
     let gb2 = e2_run(b, ["get", gh.clone()])?
     e2_expect(e2_get_has(ga2, wants), "A does not show both values", ga2)?
     e2_expect(e2_get_has(gb2, wants), "B does not show both values", gb2)?
+    if config.mobile {
+        let la_c: Option<Bg> = if config.browser { .None } else { .Some(e2_listen(a, "listen-cm")?) }
+        e2_mb_sync_ok(mut ios, mi, relay)?
+        e2_mb_sync_ok(mut android, ma, relay)?
+        let gi = e2_mb_get(mut ios, mi, "GitHub")?
+        e2_expect(e2_get_has(gi, wants), "iOS does not show both values", gi)?
+        let gm2 = e2_mb_get(mut android, ma, "GitHub")?
+        e2_expect(e2_get_has(gm2, wants), "Android does not show both values", gm2)?
+        if la_c is .Some(bg) { e2_stop(a, bg) }
+    }
     e2_ok("offline edit + concurrent edit: both values kept, conflict shown on every device")
 
     // Resolve on B; everyone converges.
@@ -170,6 +221,11 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         let gw3 = e2_br_get(mut br, "GitHub")?
         e2_expect(gw3.contains("password: gh-final") && !gw3.contains("CONFLICT"), "browser did not converge", gw3)?
     }
+    if config.mobile {
+        e2_mb_sync_ok(mut ios, mi, relay)?
+        let gi3 = e2_mb_get(mut ios, mi, "GitHub")?
+        e2_expect(gi3.contains("password: gh-final") && !gi3.contains("CONFLICT"), "iOS did not converge", gi3)?
+    }
     e2_ok("resolving on B converges every device")
 
     // Revoke a device: it can't read anything written after.
@@ -178,7 +234,12 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
     let target = if config.browser {
         let a_id = e2_field(e2_run(a, ["status"])?, "device_id")?
         let b_id = e2_field(e2_run(b, ["status"])?, "device_id")?
-        e2_third_device(e2_run(a, ["devices"])?, a_id, b_id)?
+        let known: Vec<str> = [a_id, b_id]
+        if config.mobile {
+            known.push(e2_mb_device_id(mut ios, mi)?)
+            known.push(e2_mb_device_id(mut android, ma)?)
+        }
+        e2_other_device(e2_run(a, ["devices"])?, known)?
     } else {
         e2_fresh_dir(c)?
         let (hc, code_c) = e2_pair_host(a, "pair-c")?
@@ -204,6 +265,11 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
         e2_expect(!e2_has_title(lc, "After revoke"), "revoked device got a post-revoke item", lc)?
     }
     let _ = e2_sync(b)?
+    if config.mobile {
+        e2_mb_sync_ok(mut android, ma, relay)?
+        let lm3 = e2_mb_list(mut android, ma)?
+        e2_expect(e2_has_title(lm3, "After revoke"), "Android did not catch up to the new epoch", lm3)?
+    }
     let lb3 = e2_run(b, ["list"])?
     e2_expect(e2_has_title(lb3, "After revoke"), "B did not catch up to the new epoch", lb3)?
     e2_ok("revoked device can't sync or read new items; B follows the new epoch")
@@ -221,20 +287,20 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild)
     let _ = e2_run(b, ["sync", "--node", node_id.clone(), "--node-relay", relay.clone(), "--timeout-ms", "60000"])?
     let lb4 = e2_run(b, ["list"])?
     e2_expect(e2_has_title(lb4, "Via node"), "B did not get A's item from the blind node", lb4)?
-    e2_stop(n, nb)
     e2_ok("A writes and goes offline; B catches up from the blind node")
 
-    // Recovery on a fresh device from the 24 recovery words (vault folder backup, no bootstrap).
+    // Recovery on a fresh device with nothing but the 24 recovery words and the blind node.
     let r = e2_dev(config, "R", true, "r", "pw-r")
     e2_fresh_dir(r)?
-    e2_copy_vault(a, r)?
-    let _ = e2_sh_ok(r.host, "rm -f ${e2_q(r.dir)}/vault/bootstrap.dbv")?
-    let rec = e2_run(r, ["recover", "--words", words.clone(), "--master-password", "pw-r"])?
+    let rec = e2_run(r, ["recover", "--words", words.clone(), "--master-password", "pw-r", "--node", node_id.clone(), "--node-relay", relay.clone(), "--timeout-ms", "60000"])?
+    e2_stop(n, nb)
     r.secret = e2_field(rec, "secret_key")?
     let lr = e2_run(r, ["list"])?
     let from_b: str = if config.browser { "From B, edited in browser" } else { "From B" }
-    for t in ["GitHub", from_b, "After revoke", "Via node"] {
-        e2_expect(e2_has_title(lr, t), "recovered device is missing '$t'", lr)?
+    let want_r: Vec<str> = ["GitHub", from_b, "After revoke", "Via node"]
+    if config.mobile { want_r.push("From iPhone"); want_r.push("From Android") }
+    for t in want_r {
+        e2_expect(e2_has_title(lr, t), "recovered device is missing '$t'", "$rec\n$lr")?
     }
-    e2_ok("fresh device recovers the vault with the 24 recovery words")
+    e2_ok("fresh device recovers the vault from the 24 recovery words and the blind node")
 }

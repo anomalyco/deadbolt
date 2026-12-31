@@ -12,6 +12,7 @@ pub struct Config {
     pub remote_dir: str
     pub extension: str
     pub browser: bool
+    pub mobile: bool
     pub remote_build: bool
 }
 
@@ -28,6 +29,7 @@ priv fn e2_usage() -> str {
       --remote-dir DIR                 scratch dir on HOST (default /tmp/deadbolt-e2e)
       --extension DIR                  built Chrome extension for the browser device (default extension/dist)
       --no-browser                     skip the browser device
+      --no-mobile                      skip the iOS and Android core devices
     """
 }
 
@@ -61,13 +63,14 @@ priv fn e2_parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { E2eError
         remote_dir: "/tmp/deadbolt-e2e",
         extension: std.path.join(root, "extension/dist"),
         browser: true,
+        mobile: true,
         remote_build: false,
     }
     let i: u64 = 0u64
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--no-browser" || a == "--remote-build" {
-            if a == "--no-browser" { config.browser = false } else { config.remote_build = true }
+        if a == "--no-browser" || a == "--no-mobile" || a == "--remote-build" {
+            if a == "--no-browser" { config.browser = false } else if a == "--no-mobile" { config.mobile = false } else { config.remote_build = true }
             i += 1u64
             continue
         }
@@ -134,9 +137,22 @@ priv fn e2_main(args: Vec<str>)
     if config.remote_build && !config.remote.is_empty() { e2_remote_build(config)? }
     let where_b = if config.remote.is_empty() { "this machine" } else { config.remote.clone() }
     e2_say("relay ${config.relay}; device A here, device B on $where_b, work dir ${config.work}")
-    let br = if config.browser { e2_browser_open(config.root, config.extension, std.path.join(config.work, "browser.log"))? } else { e2_browser_none()? }
-    let res = try { e2_scenario(config, mut br)? }
+    let ios_host: str = if config.remote_build { config.remote.clone() } else { "" }
+    let ios_bin = if config.mobile { e2_ios_build(ios_host, if ios_host.is_empty() { config.root.clone() } else { "${config.remote_dir}/src" })? } else { "" }
+    let android_bin = if config.mobile { e2_android_build(config.root)? } else { "" }
+    let ios = if config.mobile { e2_mobile_open(ios_host, ios_bin, std.path.join(config.work, "ios.log"))? } else { e2_browser_none()? }
+    let android = match try { if config.mobile { e2_mobile_open("", android_bin, std.path.join(config.work, "android.log"))? } else { e2_browser_none()? } } {
+        .Ok(c) => c,
+        .Err(e) => { e2_mobile_close(move ios); fail e },
+    }
+    let br = match try { if config.browser { e2_browser_open(config.root, config.extension, std.path.join(config.work, "browser.log"))? } else { e2_browser_none()? } } {
+        .Ok(c) => c,
+        .Err(e) => { e2_mobile_close(move ios); e2_mobile_close(move android); fail e },
+    }
+    let res = try { e2_scenario(config, mut br, mut ios, mut android)? }
     e2_browser_close(move br)
+    e2_mobile_close(move ios)
+    e2_mobile_close(move android)
     e2_cleanup(Dev { name: "local", host: "", bin: "", dir: config.work.clone(), relay: "", password: "", secret: "" })
     if !config.remote.is_empty() {
         e2_cleanup(Dev { name: "remote", host: config.remote.clone(), bin: "", dir: config.remote_dir.clone(), relay: "", password: "", secret: "" })

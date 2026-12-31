@@ -1,0 +1,146 @@
+/// The mobile devices: the iOS core (`pkg/db_ffi_ios`, static, as in DeadboltCore.xcframework) and
+/// the Android core (`pkg/db_ffi` host cdylib, the library the app loads through JNA), each driven
+/// through `dbf_mobile_call` by `pkg/db_ffi_ios/abi/mobile_driver.c`: one JSON request and one
+/// JSON reply per line.
+namespace deadbolt_e2e
+
+/// One mobile device: its driver process plus the session and joined vault ids.
+pub struct Mob {
+    pub name: str
+    pub session: str
+    pub vault: str
+}
+
+@derive(std.Json) priv struct MbStr { ok: bool, result: str }
+@derive(std.Json) priv struct MbSession { session: str }
+@derive(std.Json) priv struct MbSessionResp { ok: bool, result: MbSession }
+@derive(std.Json) priv struct MbId { id: str }
+@derive(std.Json) priv struct MbIdResp { ok: bool, result: MbId }
+@derive(std.Json) priv struct MbItem { id: str, label: str }
+@derive(std.Json) priv struct MbItemsResp { ok: bool, result: Vec<MbItem> }
+@derive(std.Json) priv struct MbField { name: str, value: str }
+@derive(std.Json) priv struct MbConflict { field: str, values: Vec<str> }
+@derive(std.Json) priv struct MbDetail { label: str, detail: Option<str> = .None, fields: Vec<MbField>, conflicts: Vec<MbConflict> = [] }
+@derive(std.Json) priv struct MbDetailResp { ok: bool, result: MbDetail }
+@derive(std.Json) priv struct MbDevice { id: str, is_this_device: bool }
+@derive(std.Json) priv struct MbDevicesResp { ok: bool, result: Vec<MbDevice> }
+
+/// This device's id in the vault (`devices`).
+pub fn e2_mb_device_id(mut c: std.sys.IoChild, m: Mob) -> str fails { E2eError } {
+    let line = e2_mb_ok(mut c, m.name, "{\"op\":\"devices\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)}}")?
+    for d in e2_mb_decode<MbDevicesResp>(m.name, line)?.result { if d.is_this_device { return d.id.clone() } }
+    fail e2_fail("${m.name}: no this-device in: $line")
+}
+
+/// Builds the iOS core (`db_ffi_ios` staticlib) with the driver at `root` on `host` (empty: here);
+/// returns the driver's path there.
+pub fn e2_ios_build(host: str, root: str) -> str needs { std.sys.Stdio, std.sys.Process } fails { E2eError } {
+    let where_ = if host.is_empty() { "this machine" } else { host.clone() }
+    e2_say("building the iOS core (db_ffi_ios) with the mobile driver on $where_")
+    let out = "${root}/.build/e2e-mobile"
+    let s = "cd ${e2_q(root)} && export PATH=\"$$(bash scripts/install-toolchain.sh | tail -1):$$PATH\" && mkdir -p ${e2_q(out)}/ios"
+    s.push(" && blood --no-color build db_ffi_ios.main --emit staticlib --rt-prefix dbf_rt -o ${e2_q(out)}/ios/libdeadbolt.a")
+    s.push(" && $${CC:-cc} pkg/db_ffi_ios/abi/mobile_driver.c ${e2_q(out)}/ios/libdeadbolt.a $$([ \"$$(uname)\" = Linux ] && echo -lpthread -lm -ldl) -o ${e2_q(out)}/ios-device")
+    let _ = e2_sh_ok(host, if host.is_empty() { s } else { "exec \"$${SHELL:-sh}\" -lc ${e2_q(s)}" })?
+    "${out}/ios-device"
+}
+
+/// Builds the Android core (`db_ffi` host cdylib, the library the app loads through JNA) and links
+/// the driver against it here; returns the driver's path.
+pub fn e2_android_build(root: str) -> str needs { std.sys.Stdio, std.sys.Process } fails { E2eError } {
+    e2_say("building the Android core (db_ffi cdylib) with the mobile driver")
+    let out = std.path.join(root, ".build/e2e-mobile/android")
+    let s = "cd ${e2_q(root)} && mkdir -p ${e2_q(out)}"
+    s.push(" && blood --no-color build db_ffi.main --emit cdylib --release -o ${e2_q(out)}/libdeadbolt_core.so")
+    s.push(" && $${CC:-cc} pkg/db_ffi_ios/abi/mobile_driver.c -L${e2_q(out)} -ldeadbolt_core -Wl,-rpath,${e2_q(out)} -lpthread -lm -ldl -o ${e2_q(out)}/android-device")
+    let _ = e2_sh_ok("", s)?
+    std.path.join(out, "android-device")
+}
+
+/// Starts the driver `bin` on `host` (over ssh when set); its stderr goes to `log` here.
+pub fn e2_mobile_open(host: str, bin: str, log: str) -> std.sys.IoChild needs { std.sys.Process } fails { E2eError } {
+    let c = e2_shell(host, "exec ${e2_q(bin)}")
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .File { path: log.clone(), append: false },
+        own_group: true,
+        reset_sigpipe: false,
+    }
+    try { std.sys.spawn_io(c, options)? } catch { err => fail e2_io(err) }
+}
+
+pub fn e2_mobile_close(move c: std.sys.IoChild) needs { std.sys.Process } {
+    let _ = try { std.sys.IoChild.close(move c)? }
+}
+
+/// Sends one request line; returns the raw reply and whether it was `ok`.
+priv fn e2_mb_raw(mut c: std.sys.IoChild, req: str) -> (bool, str) fails { E2eError } {
+    try { std.sys.IoChild.write_all(mut c, std.bytes.of_str("$req\n").view_of())? } catch { err => fail e2_io(err) }
+    let line = e2_br_line(mut c)?
+    (line.starts_with("{\"ok\":true"), line)
+}
+
+priv fn e2_mb_ok(mut c: std.sys.IoChild, who: str, req: str) -> str fails { E2eError } {
+    let (ok, line) = e2_mb_raw(mut c, req)?
+    if !ok { fail e2_fail("$who: $req failed: $line") }
+    line
+}
+
+priv fn e2_mb_decode<T: std.Json>(who: str, line: str) -> T fails { E2eError } {
+    try { std.json.decode_bytes<T>(std.bytes.of_str(line).view_of())? } catch { b => fail e2_fail("$who: unexpected reply ${b.format()}: $line") }
+}
+
+/// Sets the device up in `dir` and joins the vault showing `code`.
+pub fn e2_mb_join(mut c: std.sys.IoChild, name: str, dir: str, code: str, relay: str) -> Mob fails { E2eError } {
+    let setup = "{\"op\":\"device_setup\",\"private_dir\":${e2_js(std.path.join(dir, "private"))},\"shared_dir\":${e2_js(std.path.join(dir, "shared"))},\"passphrase\":\"mobile e2e passphrase\",\"device_name\":${e2_js(name)},\"fast_kdf\":true}"
+    let s = e2_mb_decode<MbSessionResp>(name, e2_mb_ok(mut c, name, setup)?)?.result.session
+    let join = "{\"op\":\"vault_join\",\"session\":${e2_js(s)},\"name\":\"e2e\",\"code\":${e2_js(code)},\"relay\":${e2_js(relay)}}"
+    let v = e2_mb_decode<MbIdResp>(name, e2_mb_ok(mut c, name, join)?)?.result.id
+    Mob { name: name.clone(), session: s, vault: v }
+}
+
+/// One sync round with every reachable member; `(ok, reply)`.
+pub fn e2_mb_sync(mut c: std.sys.IoChild, m: Mob, relay: str) -> (bool, str) fails { E2eError } {
+    e2_mb_raw(mut c, "{\"op\":\"sync\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)},\"relay\":${e2_js(relay)},\"timeout_ms\":30000}")?
+}
+
+pub fn e2_mb_sync_ok(mut c: std.sys.IoChild, m: Mob, relay: str) fails { E2eError } {
+    let (ok, line) = e2_mb_sync(mut c, m, relay)?
+    if !ok || !line.contains("\"result\":\"Synced\"") { fail e2_fail("${m.name}: sync failed: $line") }
+}
+
+/// Every item title, one per line (the shape `e2_has_title` reads: id<TAB>title).
+pub fn e2_mb_list(mut c: std.sys.IoChild, m: Mob) -> str fails { E2eError } {
+    let line = e2_mb_ok(mut c, m.name, "{\"op\":\"items\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)}}")?
+    let out = ""
+    for it in e2_mb_decode<MbItemsResp>(m.name, line)?.result { out.push("${it.id}\t${it.label}\n") }
+    out
+}
+
+pub fn e2_mb_add(mut c: std.sys.IoChild, m: Mob, title: str, user: str, pw: str) -> str fails { E2eError } {
+    let req = "{\"op\":\"item_create\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)},\"kind\":\"login\",\"title\":${e2_js(title)},\"fields\":[{\"name\":\"username\",\"value\":${e2_js(user)}},{\"name\":\"password\",\"value\":${e2_js(pw)}}]}"
+    e2_mb_decode<MbIdResp>(m.name, e2_mb_ok(mut c, m.name, req)?)?.result.id
+}
+
+pub fn e2_mb_set(mut c: std.sys.IoChild, m: Mob, title: str, field: str, value: str) fails { E2eError } {
+    let id = e2_id_of(e2_mb_list(mut c, m)?, title)?
+    let req = "{\"op\":\"item_update\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)},\"id\":${e2_js(id)},\"set_fields\":[{\"name\":${e2_js(field)},\"value\":${e2_js(value)}}]}"
+    let _ = e2_mb_ok(mut c, m.name, req)?
+}
+
+/// `item_get` for `title` as text: `field: value` lines, then `CONFLICT: F has N values` and each
+/// value (the same shape the CLI and the browser device print).
+pub fn e2_mb_get(mut c: std.sys.IoChild, m: Mob, title: str) -> str fails { E2eError } {
+    let id = e2_id_of(e2_mb_list(mut c, m)?, title)?
+    let line = e2_mb_ok(mut c, m.name, "{\"op\":\"item_get\",\"session\":${e2_js(m.session)},\"vault\":${e2_js(m.vault)},\"id\":${e2_js(id)}}")?
+    let d = e2_mb_decode<MbDetailResp>(m.name, line)?.result
+    let out = "title: ${d.label}\n"
+    if d.detail is .Some(u) { out.push("username: $u\n") }
+    for f in d.fields { out.push("${f.name}: ${f.value}\n") }
+    for k in d.conflicts {
+        out.push("CONFLICT: ${k.field} has ${k.values.len()} values\n")
+        for v in k.values { out.push("  $v\n") }
+    }
+    out
+}

@@ -35,7 +35,7 @@ priv fn e2_has_nl(b: [u8]) -> bool {
     false
 }
 
-priv fn e2_br_line(mut c: std.sys.IoChild) -> str fails { E2eError } {
+pub fn e2_br_line(mut c: std.sys.IoChild) -> str fails { E2eError } {
     let buf = std.bytes.Bytes.new()
     while true {
         if e2_has_nl(buf.view_of()) {
