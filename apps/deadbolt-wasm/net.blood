@@ -275,12 +275,16 @@ priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, st
     let guard: u64 = 0u64
     while dev.net.links.len() > 0u64 && guard < 4096u64 {
         guard += 1u64
-        let outs = db_p2p.dp_link_take_out(mut dev.net.links[0])
-        for o in outs {
-            match o {
-                .WsText { text } => if dev.net.ws == DbwWs.Authed { dbw_act_ws_text(mut dev.net, text) },
-                .WsBinary { bytes } => if dev.net.ws == DbwWs.Authed { dbw_act_ws_bin(mut dev.net, bytes.view_of()) },
-                .Udp { .. } => (),
+        // Link output waits in the link until the relay socket is authed: a sync dials before the
+        // socket is up, and its offer must not be dropped.
+        if dev.net.ws == DbwWs.Authed {
+            let outs = db_p2p.dp_link_take_out(mut dev.net.links[0])
+            for o in outs {
+                match o {
+                    .WsText { text } => dbw_act_ws_text(mut dev.net, text),
+                    .WsBinary { bytes } => dbw_act_ws_bin(mut dev.net, bytes.view_of()),
+                    .Udp { .. } => (),
+                }
             }
         }
         let log = db_p2p.dp_link_take_path_log(mut dev.net.links[0])
