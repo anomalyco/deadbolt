@@ -1,0 +1,459 @@
+/// WebRTC DataChannel upgrade for links to browser devices (prefix `dp_lrt_`, public `dp_link_rtc_`).
+///
+/// A browser's carrier runs on the relay only (no UDP), but the browser can host an
+/// `RTCPeerConnection`. The browser end of a link asks its host for one (`RtcOut.Open`), sends the
+/// host's offer, trickled candidates and answer over a second carrier stream (the control stream),
+/// and the native end answers with a `raw_datachannel_mode` `p2p_conn` on the link's own UDP
+/// socket. The SDP, and with it both DTLS fingerprints, only ever travels inside the
+/// authenticated, encrypted carrier, so the relay cannot put itself in the middle.
+///
+/// Once the DataChannel is open each end switches its sends to it and tells the other end how
+/// many messages it sent on the carrier first (`SWITCH n`), so the receiver delivers DataChannel
+/// messages only after those `n`: the switch never reorders the stream. If the DataChannel never
+/// opens (UDP blocked) the link stays on the relay; if it closes, sends go back to the relay.
+namespace db_p2p
+
+/// How long a browser waits for the DataChannel before it sends on the relay instead.
+pub const DP_RTC_WAIT_MS: u64 = 5000u64
+priv const DP_RTC_MAX_HOLD: u64 = 4096u64
+/// The dialer's first stream (`p2p_conn` initiators open even ids from 0) carries the messages;
+/// any other stream the dialer opens is the control stream.
+priv const DP_LRT_DATA_STREAM: u16 = 0u16
+
+priv const DP_LRT_OFFER: u8 = 1u8
+priv const DP_LRT_ANSWER: u8 = 2u8
+priv const DP_LRT_CAND: u8 = 3u8
+priv const DP_LRT_SWITCH: u8 = 4u8
+priv const DP_LRT_BYE: u8 = 5u8
+
+@derive(Copy, Eq)
+pub enum DpRtc { Off, Wanted, Offering, Negotiating, Open, Failed }
+
+/// What a browser host does with its `RTCPeerConnection` (one per link).
+pub enum RtcOut {
+    /// Create the peer connection with one ordered DataChannel labelled `p2p`, then report the offer.
+    Open
+    Answer { sdp: str }
+    /// A remote candidate line (`candidate:...`); empty means end of candidates.
+    Candidate { line: str }
+    Send { bytes: Vec<u8> }
+    Close
+}
+
+priv fn dp_lrt_seed(rnd: [u8; 64]) -> [u8; 96] {
+    let out: [u8; 96] = [0u8; 96]
+    match try { db_crypto.blake3_derive_key_xof("deadbolt.v1.p2p-link-datachannel", rnd[0u64..64u64], 96u64)? } {
+        .Ok(v) => {
+            let v = v
+            for i in 0u64..96u64 { out[i] = v[i] }
+            p2p_core.mc_wipe_vec(mut v)
+        },
+        .Err(_) => (),
+    }
+    out
+}
+
+priv fn dp_lrt_now_secs(l: Link, now_ns: u64) -> u64 { l.secs_base + now_ns.saturating_sub(l.ns_base) / 1_000_000_000u64 }
+
+priv fn dp_lrt_bind(mut l: Link, stream_id: u16) {
+    if l.dialer {
+        if l.stream is .None { l.stream = .Some(stream_id) }
+        return
+    }
+    if stream_id == DP_LRT_DATA_STREAM {
+        if l.stream is .None { l.stream = .Some(stream_id) }
+    } else if l.ctl is .None && l.stream != .Some(stream_id) {
+        l.ctl = .Some(stream_id)
+    }
+}
+
+// --- control stream ---
+
+priv fn dp_lrt_ctl_send(mut l: Link, tag: u8, payload: [u8], now_ns: u64) needs { crypto.Crypto } {
+    let f: Vec<u8> = [tag]
+    for b in payload { f.push(b) }
+    l.ctlq.push_back(f)
+    dp_lrt_flush_ctl(mut l, now_ns)
+}
+
+priv fn dp_lrt_ctl_text(mut l: Link, tag: u8, text: str, now_ns: u64) needs { crypto.Crypto } {
+    let b = std.bytes.of_str(text)
+    dp_lrt_ctl_send(mut l, tag, b.view_of(), now_ns)
+}
+
+priv fn dp_lrt_flush_ctl(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+    let .Some(sid) = l.ctl else { return }
+    if !l.connected || l.closed is .Some(_) { return }
+    while l.ctlq.pop_front() is .Some(f) {
+        let (res, acts) = p2p_conn.mn_send(mut l.conn, sid, f.view_of(), now_ns)
+        dp_link_apply(mut l, acts, now_ns)
+        if res != .Sent {
+            if res != .Closed && res != .InvalidFormat { l.ctlq.push_front(move f) }
+            return
+        }
+    }
+}
+
+priv fn dp_lrt_on_ctl(mut l: Link, frame: [u8], now_ns: u64) needs { crypto.Crypto } {
+    if frame.len() == 0u64 { return }
+    let tag = frame[0u64]
+    let body = frame[1u64..frame.len()]
+    if tag == DP_LRT_SWITCH {
+        if body.len() != 8u64 { return }
+        let n: u64 = 0u64
+        for i in 0u64..8u64 { n = n | (body[i].to_u64() << (8u64 * i)) }
+        l.peer_switch = .Some(n)
+        dp_lrt_release(mut l)
+        return
+    }
+    if tag == DP_LRT_BYE {
+        dp_lrt_direct_down(mut l, "the other device declined a direct DataChannel", now_ns)
+        return
+    }
+    let text: str = std.text.from_utf8_slice(body) ?? ""
+    if l.dialer {
+        // Browser end: hand the native answer and candidates to the host.
+        if l.rtc != .Negotiating && l.rtc != .Open { return }
+        if tag == DP_LRT_ANSWER {
+            l.rtc_out.push(.Answer { sdp: text })
+        } else if tag == DP_LRT_CAND {
+            let line: str = if text.starts_with("a=") { text[2u64..text.len()].clone() } else { text }
+            l.rtc_out.push(.Candidate { line: if line.starts_with("end-of-candidates") { "" } else { line } })
+        }
+        return
+    }
+    if tag == DP_LRT_OFFER {
+        dp_lrt_answer(mut l, text, now_ns)
+    } else if tag == DP_LRT_CAND {
+        if std.mem.take(mut l.dc) is .Some(d) {
+            let d = d
+            let line: str = if text.is_empty() { "a=end-of-candidates" } else { text }
+            let acts = p2p_conn.mn_on_remote_candidate(mut d, line, now_ns)
+            l.dc = .Some(move d)
+            dp_lrt_apply(mut l, acts, now_ns)
+        }
+    }
+}
+
+// --- native end: answer the browser's offer with a raw DataChannel conn ---
+
+priv fn dp_lrt_answer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto } {
+    if l.dc is .Some(_) { return }
+    // No UDP socket here (`--relay-only`, or none could be bound): say so at once, so the browser
+    // does not wait for a DataChannel that cannot come up.
+    if l.cands.is_empty() {
+        let none: Vec<u8> = []
+        dp_lrt_ctl_send(mut l, DP_LRT_BYE, none.view_of(), now_ns)
+        l.path_log.push("webrtc: no UDP here, declined the browser's offer")
+        return
+    }
+    let ufrag = p2p_core.mc_hex_encode(l.dc_rnd[64u64..68u64])
+    let pwd = p2p_core.mc_hex_encode(l.dc_rnd[68u64..80u64])
+    let tie: u64 = 0u64
+    for i in 80u64..88u64 { tie = (tie << 8u64) | l.dc_rnd[i].to_u64() }
+    let ed: [u8; 32] = [0u8; 32]
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 {
+        seed[i] = l.dc_rnd[i]
+        ed[i] = l.dc_rnd[32u64 + i]
+    }
+    defer p2p_core.mc_wipe(mut seed)
+    defer p2p_core.mc_wipe(mut ed)
+    let cfg = p2p_conn.mn_config(p2p_core.ConnId { slot: 2u32, gen: 1u64 }, ed, false, ufrag, pwd, tie)
+    cfg.raw_datachannel_mode = true
+    cfg.protocol = l.protocol.clone()
+    cfg.idle_timeout_ms = 30000u64
+    let d = p2p_conn.mn_new(cfg, seed, dp_lrt_now_secs(l, now_ns), now_ns)
+    for c in l.cands { p2p_conn.mn_add_local_candidate(mut d, c.clone(), now_ns) }
+    match p2p_conn.mn_on_offer(mut d, sdp, now_ns) {
+        .Ok((answer, acts)) => {
+            dp_lrt_ctl_text(mut l, DP_LRT_ANSWER, answer, now_ns)
+            l.dc = .Some(move d)
+            l.path_log.push("webrtc: answered the browser's offer")
+            dp_lrt_apply(mut l, acts, now_ns)
+        },
+        .Err(_) => {
+            p2p_conn.mn_wipe(mut d)
+            let none: Vec<u8> = []
+            dp_lrt_ctl_send(mut l, DP_LRT_BYE, none.view_of(), now_ns)
+        },
+    }
+}
+
+priv fn dp_lrt_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto } {
+    for a in move acts {
+        match move a {
+            .SendRelay { .. } => (),
+            .SendSignal { kind, sdp_or_cand } => {
+                if kind == "candidate" { dp_lrt_ctl_text(mut l, DP_LRT_CAND, sdp_or_cand, now_ns) }
+            },
+            .SendUdp { to, bytes, .. } => l.out.push(.Udp { to, bytes }),
+            .Event { ev } => {
+                match move ev {
+                    .Connected { mode, .. } => {
+                        l.dc_mode = mode
+                        dp_lrt_switch(mut l, now_ns)
+                    },
+                    .PathChanged { mode, rtt_ms } => {
+                        l.dc_mode = mode
+                        l.path_log.push("path ${dp_mode_label(mode)} rtt=${rtt_ms}ms (webrtc)")
+                    },
+                    .Frame { bytes, .. } => dp_lrt_on_direct(mut l, move bytes),
+                    .Closed { .. } => dp_lrt_direct_down(mut l, "the DataChannel closed", now_ns),
+                    _ => (),
+                }
+            },
+        }
+    }
+}
+
+/// Returns true when the packet went to the DataChannel conn.
+priv fn dp_lrt_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.SocketAddr, raw: [u8], now_ns: u64) -> bool needs { crypto.Crypto } {
+    let .Some(d) = std.mem.take(mut l.dc) else { return false }
+    let d = d
+    let acts = p2p_conn.mn_on_udp(mut d, local, remote, raw, now_ns)
+    l.dc = .Some(move d)
+    dp_lrt_apply(mut l, acts, now_ns)
+    true
+}
+
+// --- both ends: switching, holding, falling back ---
+
+priv fn dp_lrt_switch(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+    if l.tx_direct || l.closed is .Some(_) { return }
+    l.tx_direct = true
+    l.hold_data = false
+    let n = l.tx_carrier
+    let b: Vec<u8> = []
+    for i in 0u64..8u64 { b.push(((n >> (8u64 * i)) & 255u64).to_u8()) }
+    dp_lrt_ctl_send(mut l, DP_LRT_SWITCH, b.view_of(), now_ns)
+    l.path_log.push("path ${dp_mode_label(l.dc_mode)} (webrtc)")
+    dp_link_flush(mut l, now_ns)
+}
+
+/// Sends queued messages on the DataChannel; false if it is gone (send on the carrier).
+priv fn dp_lrt_flush_direct(mut l: Link, now_ns: u64) -> bool needs { crypto.Crypto } {
+    if l.dialer {
+        while l.txq.pop_front() is .Some(f) {
+            l.direct_frames += 1u64
+            l.rtc_out.push(.Send { bytes: f })
+        }
+        return true
+    }
+    while l.txq.pop_front() is .Some(f) {
+        let .Some(d) = std.mem.take(mut l.dc) else {
+            l.txq.push_front(move f)
+            l.tx_direct = false
+            return false
+        }
+        let d = d
+        let (res, acts) = p2p_conn.mn_send(mut d, DP_LRT_DATA_STREAM, f.view_of(), now_ns)
+        l.dc = .Some(move d)
+        if res == .Sent {
+            l.direct_frames += 1u64
+            dp_lrt_apply(mut l, acts, now_ns)
+            if !l.tx_direct { return true }
+            continue
+        }
+        l.txq.push_front(move f)
+        dp_lrt_apply(mut l, acts, now_ns)
+        if res == .Closed || res == .InvalidFormat {
+            dp_lrt_direct_down(mut l, "the DataChannel refused a message", now_ns)
+        }
+        return true
+    }
+    true
+}
+
+priv fn dp_lrt_on_direct(mut l: Link, move bytes: Vec<u8>) {
+    l.direct_frames += 1u64
+    if l.rx_hold.len() >= DP_RTC_MAX_HOLD {
+        p2p_core.mc_wipe_vec(mut bytes)
+        if l.closed is .None { l.closed = .Some(.Aborted) }
+        return
+    }
+    l.rx_hold.push_back(move bytes)
+    dp_lrt_release(mut l)
+}
+
+/// Delivers DataChannel messages once every message the peer sent on the carrier before it
+/// switched has arrived.
+priv fn dp_lrt_release(mut l: Link) {
+    let .Some(n) = l.peer_switch else { return }
+    if l.rx_carrier < n { return }
+    while l.rx_hold.pop_front() is .Some(f) { l.rx.push_back(move f) }
+}
+
+priv fn dp_lrt_direct_down(mut l: Link, why: str, now_ns: u64) needs { crypto.Crypto } {
+    if std.mem.take(mut l.dc) is .Some(d) {
+        let d = d
+        let _ = p2p_conn.mn_abort(mut d, .Aborted)
+        p2p_conn.mn_wipe(mut d)
+    }
+    let was = l.rtc
+    if l.dialer && l.rtc != .Off && l.rtc != .Failed {
+        l.rtc = .Failed
+        l.rtc_out.push(.Close)
+    }
+    let switched = l.tx_direct
+    l.tx_direct = false
+    if l.hold_data || switched || (was != .Off && was != .Failed) {
+        l.path_log.push("path ${dp_mode_label(l.mode)} (webrtc: ${why})")
+    }
+    l.hold_data = false
+    dp_link_flush(mut l, now_ns)
+}
+
+priv fn dp_lrt_on_connected(mut l: Link, now_ns: u64) {
+    if !l.dialer || l.rtc != .Wanted { return }
+    l.rtc = .Offering
+    l.hold_data = true
+    l.rtc_deadline_ns = now_ns + DP_RTC_WAIT_MS * 1_000_000u64
+    l.rtc_out.push(.Open)
+}
+
+priv fn dp_lrt_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+    if std.mem.take(mut l.dc) is .Some(d) {
+        let d = d
+        let acts = p2p_conn.mn_on_timer(mut d, now_ns)
+        l.dc = .Some(move d)
+        dp_lrt_apply(mut l, acts, now_ns)
+    }
+    if l.dialer && (l.rtc == .Offering || l.rtc == .Negotiating) && now_ns >= l.rtc_deadline_ns {
+        dp_lrt_direct_down(mut l, "no direct path in ${DP_RTC_WAIT_MS}ms", now_ns)
+    }
+}
+
+priv fn dp_lrt_next_deadline_ns(l: Link, carrier: Option<u64>) -> Option<u64> {
+    let at = carrier
+    if l.dc is .Some(d) {
+        if p2p_conn.mn_next_deadline_ns(d) is .Some(t) {
+            at = if at is .Some(a) { .Some(std.num.min(a, t)) } else { .Some(t) }
+        }
+    }
+    if l.dialer && (l.rtc == .Offering || l.rtc == .Negotiating) {
+        let t = l.rtc_deadline_ns
+        at = if at is .Some(a) { .Some(std.num.min(a, t)) } else { .Some(t) }
+    }
+    at
+}
+
+priv fn dp_lrt_drained(l: Link) -> bool {
+    if l.dc is .Some(d) { return p2p_conn.mn_describe(d).unacked_bytes == 0u64 }
+    true
+}
+
+priv fn dp_lrt_close(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+    if std.mem.take(mut l.dc) is .Some(d) {
+        let d = d
+        let acts = p2p_conn.mn_close(mut d, now_ns)
+        l.dc = .Some(move d)
+        dp_lrt_apply(mut l, acts, now_ns)
+    }
+}
+
+priv fn dp_lrt_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.Crypto } {
+    if std.mem.take(mut l.dc) is .Some(d) {
+        let d = d
+        let acts = p2p_conn.mn_abort(mut d, reason)
+        for a in move acts {
+            match move a {
+                .SendUdp { to, bytes, .. } => l.out.push(.Udp { to, bytes }),
+                _ => (),
+            }
+        }
+        p2p_conn.mn_wipe(mut d)
+    }
+    if l.dialer && l.rtc != .Off && l.rtc != .Failed {
+        l.rtc = .Failed
+        l.rtc_out.push(.Close)
+    }
+}
+
+priv fn dp_lrt_wipe(mut l: Link) {
+    if std.mem.take(mut l.dc) is .Some(d) {
+        let d = d
+        p2p_conn.mn_wipe(mut d)
+    }
+    p2p_core.mc_wipe(mut l.dc_rnd)
+    while l.rx_hold.pop_front() is .Some(f) { p2p_core.mc_wipe_vec(mut f) }
+    while l.ctlq.pop_front() is .Some(f) { p2p_core.mc_wipe_vec(mut f) }
+    let outs = std.mem.take(mut l.rtc_out)
+    for o in move outs {
+        match move o {
+            .Send { bytes } => {
+                let b = bytes
+                p2p_core.mc_wipe_vec(mut b)
+            },
+            _ => (),
+        }
+    }
+}
+
+// --- browser end: the host's RTCPeerConnection ---
+
+/// Browser hosts: ask for a WebRTC DataChannel on this link (call right after `dp_link_dial`).
+/// Messages wait until it opens or fails (at most `DP_RTC_WAIT_MS`).
+pub fn dp_link_want_rtc(mut l: Link, now_ns: u64) {
+    if !l.dialer || l.rtc != .Off { return }
+    l.rtc = .Wanted
+    if l.connected { dp_lrt_on_connected(mut l, now_ns) }
+}
+
+/// Host actions for this link's `RTCPeerConnection`.
+pub fn dp_link_take_rtc(mut l: Link) -> Vec<RtcOut> { std.mem.take(mut l.rtc_out) }
+
+/// True while the host holds (or is creating) a peer connection for this link.
+pub fn dp_link_rtc_active(l: Link) -> bool { l.rtc == .Offering || l.rtc == .Negotiating || l.rtc == .Open }
+
+/// The host's offer (`pc.localDescription.sdp`).
+pub fn dp_link_rtc_offer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto } {
+    if l.rtc != .Offering || l.closed is .Some(_) { return }
+    if l.ctl is .None {
+        match p2p_conn.mn_open_stream(mut l.conn) {
+            .Ok(sid) => l.ctl = .Some(sid),
+            .Err(_) => {
+                dp_lrt_direct_down(mut l, "no control stream", now_ns)
+                return
+            },
+        }
+    }
+    l.rtc = .Negotiating
+    dp_lrt_ctl_text(mut l, DP_LRT_OFFER, sdp, now_ns)
+}
+
+/// A local candidate from `onicecandidate` (`candidate.candidate`; empty at the end).
+pub fn dp_link_rtc_candidate(mut l: Link, line: str, now_ns: u64) needs { crypto.Crypto } {
+    if l.rtc != .Negotiating && l.rtc != .Open { return }
+    dp_lrt_ctl_text(mut l, DP_LRT_CAND, line, now_ns)
+}
+
+/// Path kind from the selected candidate pair's types (`host`, `srflx`, `prflx`, `relay`).
+pub fn dp_rtc_mode(local: str, remote: str) -> p2p_core.PathMode {
+    if local == "relay" || remote == "relay" { return .Relay }
+    let lan = (local == "host" || local == "prflx") && (remote == "host" || remote == "prflx")
+    if lan { .DirectLan } else { .DirectV4 }
+}
+
+/// The DataChannel opened; `mode` from `dp_rtc_mode`.
+pub fn dp_link_rtc_open(mut l: Link, mode: p2p_core.PathMode, rtt_ms: u64, now_ns: u64) needs { crypto.Crypto } {
+    if l.rtc != .Negotiating || l.closed is .Some(_) { return }
+    l.rtc = .Open
+    l.dc_mode = mode
+    l.path_log.push("webrtc: DataChannel open, rtt=${rtt_ms}ms")
+    dp_lrt_switch(mut l, now_ns)
+}
+
+pub fn dp_link_rtc_message(mut l: Link, move bytes: Vec<u8>) {
+    if l.rtc != .Open { return }
+    dp_lrt_on_direct(mut l, move bytes)
+}
+
+/// The peer connection failed or closed.
+pub fn dp_link_rtc_closed(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+    if !dp_link_rtc_active(l) { return }
+    dp_lrt_direct_down(mut l, if l.rtc == .Open { "the DataChannel closed" } else { "no direct path" }, now_ns)
+}
+
+/// Messages this link moved over the direct DataChannel (both ways).
+pub fn dp_link_direct_frames(l: Link) -> u64 { l.direct_frames }

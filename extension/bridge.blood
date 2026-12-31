@@ -63,6 +63,13 @@ pub fn ask_badge(mut c: web.Cmds<Msg>, tab_id: i64, text: str) {
     bridge_send(mut c, move j)
 }
 
+/// `cmd` is a ready JSON command for the offscreen WebRTC host; its events come back tagged `rtc.ev`.
+pub fn ask_rtc(mut c: web.Cmds<Msg>, cmd: str) {
+    let j = req("rtc", "rtc")
+    j.raw("cmd", cmd)
+    bridge_send(mut c, move j)
+}
+
 pub fn ask_close(mut c: web.Cmds<Msg>, delay_ms: u64) {
     let j = req("close", "close")
     j.u("delay", delay_ms)

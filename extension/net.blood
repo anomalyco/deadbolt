@@ -42,6 +42,8 @@ pub fn net_pump(mut s: State, mut c: web.Cmds<Msg>) {
             c.socket_send_bytes(net_sock_key(s), bytes.view_of())
         } else if a.t == "ws_close" {
             s.net_url = ""
+        } else if a.t == "rtc" {
+            ask_rtc(mut c, a.cmd)
         }
     }
     s.net_next = poll.next_ms

@@ -31,7 +31,9 @@ A browser host persists the vault itself: `load` the archive at start, and `save
 write and every sync. It also runs the network loop: after every call, `net_poll`, perform its
 `actions` (`ws_open {url}`, `ws_text {text}`, `ws_bin {b64}`, `ws_close`), feed WebSocket
 events back as `net_event {kind: ws_open | ws_text | ws_bin | ws_close | tick}`, and send `tick`
-after `next_ms` (`-1`: idle). Sync and pairing need a context that outlives the popup (the MV3
+after `next_ms` (`-1`: idle). A host that can run WebRTC passes `rtc: true` to `sync_now`, performs
+`rtc {cmd}` actions on its `RTCPeerConnection` and feeds `net_event {kind: rtc, ev: {...}}` back
+(see `docs/WASM_DEVICE.md`, "Direct connections"). Sync and pairing need a context that outlives the popup (the MV3
 service worker).
 
 The stateless ops (`selftest`, `version`, `templates_list`, `blake3`, `totp_*`, `gen_*`,
@@ -79,8 +81,8 @@ where the system filesystem, randomness and clock answer and `load` takes
 | `passkey_assert` | `origin`, `rp_id`?, `challenge` (b64url), `allow`?: `[credential_id]`, `id`? (item to use) | `id`, `credential_id`, `client_data_json`, `authenticator_data`, `signature`, `user_handle` |
 | `devices` | | `devices`: `[{id, name, role, active, current}]` |
 | `pair` | `code` (four words), `password`, `name`? (this device's name, default `Browser`) | starts joining; progress in `sync_status` |
-| `sync_now` | | starts a sync with every peer device |
-| `sync_status` | | `phase`, `error`, `last_sync_ms`, `peers` |
+| `sync_now` | `rtc`? (the host runs WebRTC) | starts a sync with every peer device |
+| `sync_status` | | `phase`, `error`, `last_sync_ms`, `peers`, `path`, `direct` |
 | `net_poll` / `net_event` | the network loop above | |
 
 The item ops (`items` through `item_delete`), `totp`, `autofill`, `health`, the `passkey_*` ops,

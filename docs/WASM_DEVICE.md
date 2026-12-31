@@ -25,13 +25,31 @@ the relay (`wss://p2p.anoma.ly/ws`) and pumps bytes; peer links run over relay d
 The sync and pairing engines in `pkg/db_p2p` are sans-IO state machines (feed bytes, get outgoing
 frames, tick, done), so the wasm runs the same code as the CLI.
 
+### Direct connections (WebRTC)
+
+The browser's `p2p_conn` link always runs on the relay (no UDP in a browser), so a sync link also
+asks for a WebRTC DataChannel the browser hosts (`pkg/db_p2p/link_rtc.blood`):
+
+1. A host that can run WebRTC passes `rtc: true` to `sync_now`, performs `rtc {cmd}` actions on its
+   `RTCPeerConnection` (`open` with ICE servers, `answer`, `cand`, `send`, `close`) and feeds back
+   `net_event {kind: rtc, ev}` (`offer`, `cand`, `open` with the selected candidate pair, `msg`,
+   `close`). In the extension an offscreen document (`chrome.offscreen`, reason `WEB_RTC`) holds it.
+2. The offer, the answer and trickled candidates travel on a second stream of the authenticated,
+   encrypted carrier, never as relay signaling, so the relay cannot swap the DTLS fingerprints. The
+   native end answers with a `raw_datachannel_mode` `p2p_conn` on the link's UDP socket.
+3. The browser holds its messages until the DataChannel opens or fails (at most 5 s); each end then
+   switches and sends `SWITCH n` (messages it sent on the carrier first), so the switch never
+   reorders the stream. A native end without UDP (`--relay-only`) declines at once; a browser
+   without UDP, or a network that drops it, stays on the relay. `sync_status` reports `path` and
+   `direct` (messages the last sync moved over the DataChannel).
+
 ## The extension as host
 
 The extension's popup (`extension/`) is a blood-web app that compiles `deadbolt_wasm` in and calls
 `dbw_device_call_impl` directly (no C ABI, no JS shim). It keeps the archive in
 `chrome.storage.local`, the unlock key for the session in `chrome.storage.session` (wiped by the
 service worker at the 15-minute timeout or OS lock), and runs the relay socket with blood-web's
-`Subs.socket` (`extension/net.blood`). Pairing and sync run while the popup is open: it syncs on
+`Subs.socket` (`extension/net.blood`) and WebRTC through the offscreen document. Pairing and sync run while the popup is open: it syncs on
 unlock and after every write. Passkeys are vault items (template `passkey`) the device creates and
 signs with (`passkey_register` / `passkey_assert`); the browser-reported origin is checked against
 the RP ID in the wasm.

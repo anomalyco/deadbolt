@@ -1,0 +1,310 @@
+namespace db_p2p
+
+// A browser link (relay-only carrier plus a host RTCPeerConnection, played here by a raw-DataChannel
+// `p2p_conn` initiator the way Chromium plays it) against a native link with a UDP socket.
+
+priv struct DlrtSim {
+    b: Link
+    n: Option<Link>
+    pc: Option<p2p_conn.P2pConn>
+    pc_closed: bool
+    b_pub: [u8; 32]
+    n_seed: [u8; 32]
+    now: u64
+    udp_ok: bool
+    b_got: Vec<str>
+    n_got: Vec<str>
+    to_n: Vec<Vec<u8>>
+    to_pc: Vec<Vec<u8>>
+}
+
+priv fn dlrt_addr(native: bool) -> p2p_core.SocketAddr {
+    p2p_core.SocketAddr { ip: p2p_core.IpAddr.from_v4_u32(if native { 0x0a000001u32 } else { 0x0a000002u32 }), port: if native { 5000u16 } else { 6000u16 } }
+}
+
+priv fn dlrt_cand(addr: p2p_core.SocketAddr) -> p2p_ice.Candidate {
+    p2p_ice.Candidate {
+        foundation: "host${addr.port}", component: 1u16, priority: p2p_ice.mi_candidate_priority(.Host, 1u16, addr.ip),
+        addr, kind: .Host, related: .None, generation: 0u32,
+    }
+}
+
+priv fn dlrt_rnd(tag: u8) -> [u8; 64] {
+    let r: [u8; 64] = [0u8; 64]
+    for i in 0u64..64u64 { r[i] = tag ^ ((i * 13u64) & 0xffu64).to_u8() }
+    r
+}
+
+/// Re-addresses a routed signaling message the way the relay does (`to` -> `from`).
+priv fn dlrt_relay_sig(json: str, from: [u8; 32]) -> str {
+    let m: p2p_relay.SigMsg = std.json.decode<p2p_relay.SigMsg>(json) catch { std.json.Bad { .. } => return "" }
+    m.to = .None
+    m.from_peer = .Some(p2p_core.mc_hex_encode(from))
+    std.json.encode(m)
+}
+
+priv fn dlrt_text(f: [u8]) -> str { std.text.from_utf8_slice(f) ?? "" }
+
+priv fn dlrt_pc_apply(mut s: DlrtSim, move acts: Vec<p2p_conn.P2pAction>) needs { crypto.Crypto } {
+    for a in move acts {
+        match move a {
+            .SendSignal { kind, sdp_or_cand } => {
+                if kind == "candidate" { dp_link_rtc_candidate(mut s.b, sdp_or_cand, s.now) }
+            },
+            .SendUdp { bytes, .. } => { if s.udp_ok { s.to_n.push(move bytes) } },
+            .SendRelay { .. } => (),
+            .Event { ev } => {
+                match move ev {
+                    .Connected { .. } => dp_link_rtc_open(mut s.b, .DirectLan, 1u64, s.now),
+                    .Frame { bytes, .. } => dp_link_rtc_message(mut s.b, move bytes),
+                    .Closed { .. } => dp_link_rtc_closed(mut s.b, s.now),
+                    _ => (),
+                }
+            },
+        }
+    }
+}
+
+/// The browser host's side: what an offscreen document does with `RtcOut`.
+priv fn dlrt_browser_host(mut s: DlrtSim) needs { crypto.Crypto } {
+    for o in move dp_link_take_rtc(mut s.b) {
+        match move o {
+            .Open => {
+                let cfg = p2p_conn.mn_config(p2p_core.ConnId { slot: 9u32, gen: 1u64 }, [7u8; 32], true, "b0b0", "b0b0b0b0b0b0b0b0b0b0b0b0", 99u64)
+                cfg.raw_datachannel_mode = true
+                cfg.protocol = DP_PROTO_SYNC
+                let pc = p2p_conn.mn_new(cfg, [8u8; 32], 1700000000u64, s.now)
+                p2p_conn.mn_add_local_candidate(mut pc, dlrt_cand(dlrt_addr(false)), s.now)
+                let (offer, acts) = p2p_conn.mn_create_offer(mut pc, s.now)
+                s.pc = .Some(move pc)
+                dp_link_rtc_offer(mut s.b, offer, s.now)
+                dlrt_pc_apply(mut s, move acts)
+            },
+            .Answer { sdp } => {
+                let .Some(pc) = std.mem.take(mut s.pc) else { continue }
+                let pc = pc
+                let res = p2p_conn.mn_on_answer(mut pc, sdp, s.now)
+                s.pc = .Some(move pc)
+                if res is .Ok(acts) { dlrt_pc_apply(mut s, acts) }
+            },
+            .Candidate { line } => {
+                let .Some(pc) = std.mem.take(mut s.pc) else { continue }
+                let pc = pc
+                let acts = p2p_conn.mn_on_remote_candidate(mut pc, if line.is_empty() { "a=end-of-candidates" } else { line }, s.now)
+                s.pc = .Some(move pc)
+                dlrt_pc_apply(mut s, move acts)
+            },
+            .Send { bytes } => {
+                let .Some(pc) = std.mem.take(mut s.pc) else { continue }
+                let pc = pc
+                let (res, acts) = p2p_conn.mn_send(mut pc, 0u16, bytes.view_of(), s.now)
+                assert res == .Sent
+                s.pc = .Some(move pc)
+                dlrt_pc_apply(mut s, move acts)
+            },
+            .Close => {
+                if std.mem.take(mut s.pc) is .Some(pc) {
+                    let pc = pc
+                    p2p_conn.mn_wipe(mut pc)
+                }
+                s.pc_closed = true
+            },
+        }
+    }
+}
+
+priv fn dlrt_pump(mut s: DlrtSim) needs { crypto.Crypto } {
+    // UDP between the native socket and the browser's peer connection.
+    for p in move std.mem.take(mut s.to_pc) {
+        if std.mem.take(mut s.pc) is .Some(pc) {
+            let pc = pc
+            let acts = p2p_conn.mn_on_udp(mut pc, dlrt_addr(false), dlrt_addr(true), p.view_of(), s.now)
+            s.pc = .Some(move pc)
+            dlrt_pc_apply(mut s, move acts)
+        }
+    }
+    for p in move std.mem.take(mut s.to_n) {
+        if std.mem.take(mut s.n) is .Some(n) {
+            let n = n
+            dp_link_on_udp(mut n, dlrt_addr(true), dlrt_addr(false), p.view_of(), s.now)
+            s.n = .Some(move n)
+        }
+    }
+    dlrt_browser_host(mut s)
+    // Browser -> relay -> native.
+    for o in move dp_link_take_out(mut s.b) {
+        match move o {
+            .WsText { text } => {
+                match dp_sig_parse(dlrt_relay_sig(text, s.b_pub)) {
+                    .Offer { sdp, protocol, .. } => {
+                        if s.n is .None {
+                            let cands: Vec<p2p_ice.Candidate> = [dlrt_cand(dlrt_addr(true))]
+                            let n = dp_link_accept(s.n_seed, s.b_pub, protocol, sdp, cands.view_of(), dlrt_rnd(2u8), 1700000000u64, s.now) catch { _ => { assert false; return } }
+                            // Sent on the carrier before any DataChannel exists: must arrive first.
+                            let _ = dp_link_send(mut n, std.bytes.of_str("n-early").view_of(), s.now)
+                            s.n = .Some(move n)
+                        }
+                    },
+                    msg => {
+                        if std.mem.take(mut s.n) is .Some(n) {
+                            let n = n
+                            dp_link_on_sig(mut n, msg, s.now)
+                            s.n = .Some(move n)
+                        }
+                    },
+                }
+            },
+            .WsBinary { bytes } => {
+                let .Some((_, payload)) = dp_sig_relay_parse(bytes.view_of()) else { continue }
+                if std.mem.take(mut s.n) is .Some(n) {
+                    let n = n
+                    dp_link_on_relay(mut n, payload.view_of(), s.now)
+                    s.n = .Some(move n)
+                }
+            },
+            .Udp { .. } => (),
+        }
+    }
+    let .Some(n) = std.mem.take(mut s.n) else { return }
+    let n = n
+    let n_pub = p2p_core.mc_ed25519_public(s.n_seed)
+    for o in move dp_link_take_out(mut n) {
+        match move o {
+            .WsText { text } => dp_link_on_sig(mut s.b, dp_sig_parse(dlrt_relay_sig(text, n_pub)), s.now),
+            .WsBinary { bytes } => {
+                if dp_sig_relay_parse(bytes.view_of()) is .Some((_, payload)) { dp_link_on_relay(mut s.b, payload.view_of(), s.now) }
+            },
+            .Udp { bytes, .. } => { if s.udp_ok { s.to_pc.push(move bytes) } },
+        }
+    }
+    // Native app: answer every browser message, in order.
+    while dp_link_recv(mut n) is .Some(f) {
+        let t = dlrt_text(f.view_of())
+        s.n_got.push(t.clone())
+        let _ = dp_link_send(mut n, std.bytes.of_str("re:${t}").view_of(), s.now)
+    }
+    s.n = .Some(move n)
+    while dp_link_recv(mut s.b) is .Some(f) { s.b_got.push(dlrt_text(f.view_of())) }
+}
+
+priv fn dlrt_step(mut s: DlrtSim) needs { crypto.Crypto } {
+    s.now += 1_000_000u64
+    dp_link_tick(mut s.b, s.now)
+    if std.mem.take(mut s.n) is .Some(n) {
+        let n = n
+        dp_link_tick(mut n, s.now)
+        s.n = .Some(move n)
+    }
+    if std.mem.take(mut s.pc) is .Some(pc) {
+        let pc = pc
+        let acts = p2p_conn.mn_on_timer(mut pc, s.now)
+        s.pc = .Some(move pc)
+        dlrt_pc_apply(mut s, move acts)
+    }
+    dlrt_pump(mut s)
+}
+
+priv fn dlrt_new(udp_ok: bool) -> DlrtSim needs { crypto.Crypto } {
+    let b_seed: [u8; 32] = [31u8; 32]
+    let n_seed: [u8; 32] = [32u8; 32]
+    let now: u64 = 5_000_000_000u64
+    let b = dp_link_dial(b_seed, p2p_core.mc_ed25519_public(n_seed), DP_PROTO_SYNC, [], dlrt_rnd(1u8), 1700000000u64, now)
+    dp_link_want_rtc(mut b, now)
+    DlrtSim {
+        b, n: .None, pc: .None, pc_closed: false, b_pub: p2p_core.mc_ed25519_public(b_seed), n_seed, now, udp_ok,
+        b_got: [], n_got: [], to_n: [], to_pc: [],
+    }
+}
+
+/// Runs until the browser got `want` replies (plus the early message) or 20 s pass.
+priv fn dlrt_run(mut s: DlrtSim, want: u64) needs { crypto.Crypto } {
+    let sent: u64 = 0u64
+    for _ in 0u64..20000u64 {
+        // The browser app sends one message, then the next once the reply to it arrived.
+        if sent < want && s.b_got.len() >= sent {
+            let _ = dp_link_send(mut s.b, std.bytes.of_str("b${sent}").view_of(), s.now)
+            sent += 1u64
+        }
+        dlrt_step(mut s)
+        if s.b_got.len() >= want + 1u64 { return }
+    }
+}
+
+priv fn dlrt_expect(s: DlrtSim, want: u64) {
+    assert s.b_got.len() == want + 1u64
+    assert s.b_got[0u64] == "n-early"
+    assert s.n_got.len() == want
+    for i in 0u64..want {
+        assert s.n_got[i] == "b${i}"
+        assert s.b_got[i + 1u64] == "re:b${i}"
+    }
+}
+
+test "browser link switches to a direct DataChannel without reordering" {
+    provide { crypto.Unaudited } {
+        let s = dlrt_new(true)
+        dlrt_run(mut s, 12u64)
+        dlrt_expect(s, 12u64)
+        assert dp_link_direct_frames(s.b) > 0u64
+        let .Some(n) = s.n else { assert false; return }
+        assert dp_link_direct_frames(n) > 0u64
+        assert dp_mode_label(dp_link_mode(n)) == "direct-lan"
+        assert dp_mode_label(dp_link_mode(s.b)) == "direct-lan"
+        assert dp_link_rtc_active(s.b)
+    }
+}
+
+test "browser link stays on the relay when UDP is blocked" {
+    provide { crypto.Unaudited } {
+        let s = dlrt_new(false)
+        let t0 = s.now
+        dlrt_run(mut s, 5u64)
+        dlrt_expect(s, 5u64)
+        assert dp_link_direct_frames(s.b) == 0u64
+        assert s.pc_closed
+        assert !dp_link_rtc_active(s.b)
+        // Nothing went out before the DataChannel wait ran out.
+        assert s.now - t0 >= DP_RTC_WAIT_MS * 1_000_000u64
+        assert dp_mode_label(dp_link_mode(s.b)) == "relay"
+    }
+}
+
+test "native link without UDP declines the DataChannel at once" {
+    provide { crypto.Unaudited } {
+        let s = dlrt_new(true)
+        // Re-dial against a native end that has no candidates.
+        let t0 = s.now
+        dlrt_run_no_cands(mut s, 3u64)
+        dlrt_expect(s, 3u64)
+        assert dp_link_direct_frames(s.b) == 0u64
+        assert s.pc_closed
+        assert s.now - t0 < DP_RTC_WAIT_MS * 1_000_000u64
+    }
+}
+
+priv fn dlrt_run_no_cands(mut s: DlrtSim, want: u64) needs { crypto.Crypto } {
+    // Accept the carrier offer by hand with no local candidates, then run as usual.
+    for _ in 0u64..1000u64 {
+        dlrt_browser_host(mut s)
+        let outs = dp_link_take_out(mut s.b)
+        let done = false
+        for o in move outs {
+            match move o {
+                .WsText { text } => {
+                    if dp_sig_parse(dlrt_relay_sig(text, s.b_pub)) is .Offer { sdp, protocol, .. } {
+                        let none: Vec<p2p_ice.Candidate> = []
+                        let n = dp_link_accept(s.n_seed, s.b_pub, protocol, sdp, none.view_of(), dlrt_rnd(3u8), 1700000000u64, s.now) catch { _ => { assert false; return } }
+                        let _ = dp_link_send(mut n, std.bytes.of_str("n-early").view_of(), s.now)
+                        s.n = .Some(move n)
+                        done = true
+                    }
+                },
+                _ => (),
+            }
+        }
+        if done { break }
+        s.now += 1_000_000u64
+        dp_link_tick(mut s.b, s.now)
+    }
+    dlrt_run(mut s, want)
+}

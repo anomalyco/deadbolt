@@ -122,13 +122,20 @@ jobs:
           blood --no-color run deadbolt_ext_build.main -- extension/dist
           blood --no-color build deadbolt_cli.main -o .build/deadbolt
 
-      - name: Headless Chromium e2e (vault, fill, save offers, passkeys, join and sync with the CLI)
+      - name: Headless Chromium e2e (vault, fill, save offers, passkeys, join and sync with the CLI over a direct DataChannel)
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
         run: |
           set -euo pipefail
           bunx playwright@1 install --with-deps chromium
           CHROME_BIN="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome | head -1)" bun extension/e2e/e2e.mjs extension/dist
+
+      - name: Headless Chromium e2e (no UDP for WebRTC, sync falls back to the relay)
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
+          E2E_ONLY_SYNC: "1"
+          E2E_UDP_BLOCKED: "1"
+        run: CHROME_BIN="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome | head -1)" bun extension/e2e/e2e.mjs extension/dist
 
   blood-macos-ui:
     runs-on: macos-15

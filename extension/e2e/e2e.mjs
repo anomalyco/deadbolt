@@ -4,13 +4,17 @@
 // creates and signs in with a passkey, and falls back to the browser's WebAuthn. With a CLI
 // (DEADBOLT_CLI, default .build/deadbolt) it also erases the vault, joins a CLI vault with a
 // four-word code over blood-p2p (DEADBOLT_RELAY, default the dev relay) and syncs both ways.
-// E2E_NO_NET=1 skips that part.
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+// E2E_NO_NET=1 skips that part. Sync must run over a direct WebRTC DataChannel (offscreen document);
+// with E2E_UDP_BLOCKED=1 Chromium gets no UDP for WebRTC and sync must fall back to the relay.
+// E2E_ONLY_SYNC=1 skips the vault UI checks and goes straight to pairing and sync.
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const dist = resolve(process.argv[2] || "extension/dist");
+// UDP blocked in the browser (WebRTC gets no UDP at all), or on the CLI's side (`listen --relay-only`).
+const UDP_BLOCKED = !!process.env.E2E_UDP_BLOCKED || !!process.env.E2E_CLI_RELAY_ONLY;
 const CHROME = process.env.CHROME_BIN || "chromium";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,6 +31,11 @@ const site = "http://localhost:" + server.port;
 const otherSite = "http://127.0.0.1:" + server.port;
 
 const profile = mkdtempSync(join(tmpdir(), "deadbolt-e2e-"));
+if (process.env.E2E_UDP_BLOCKED) {
+  // The profile pref behind chrome.privacy.network.webRTCIPHandlingPolicy: no non-proxied UDP.
+  mkdirSync(join(profile, "Default"), { recursive: true });
+  writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({ webrtc: { ip_handling_policy: "disable_non_proxied_udp" } }));
+}
 const proc = Bun.spawn([CHROME, "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile,
   "--no-first-run", "--no-default-browser-check", "--disable-gpu",
   "--disable-features=DisableLoadExtensionCommandLineSwitch",
@@ -259,7 +268,7 @@ async function pairAndSync() {
     for (let i = 0; i < 100 && host.exitCode === null; i++) await sleep(200);
 
     // The CLI listens; the browser pulls its item, then pushes one of its own.
-    const listen = bg(["listen", "--relay", RELAY]);
+    const listen = bg(["listen", "--relay", RELAY, ...(process.env.E2E_CLI_RELAY_ONLY ? ["--relay-only"] : [])]);
     await sleep(2500);
     const syncNow = async () => {
       await evaluate(p.s, "__click('Devices')");
@@ -268,12 +277,22 @@ async function pairAndSync() {
       await evaluate(p.s, "__click('Sync now')");
       await waitFor(p.s, "['Up to date'].includes(document.getElementById('sync-status')?.textContent) || /failed/.test(document.getElementById('sync-status')?.textContent)", 120000);
       const status = await evaluate(p.s, "document.getElementById('sync-status').textContent");
-      if (status !== "Up to date") throw new Error("sync: " + status + " (" + await evaluate(p.s, "document.getElementById('sync-status').title") + ")\nCLI listen:\n" + listen.out);
+      const detail = await evaluate(p.s, "document.getElementById('sync-status').title");
+      if (status !== "Up to date") throw new Error("sync: " + status + " (" + detail + ")\nCLI listen:\n" + listen.out);
+      // Path telemetry: messages over the direct DataChannel, and the path both ends report.
+      const direct = Number(detail.match(/direct (\d+);/)?.[1] ?? -1);
+      const path = detail.split(";")[0];
+      if (UDP_BLOCKED) {
+        if (direct !== 0 || !/relay/.test(path)) throw new Error("expected a relay fallback with UDP blocked: " + detail + "\nCLI listen:\n" + listen.out);
+      } else if (!(direct > 0) || !/direct-(lan|v4|v6)/.test(path) || !/direct-(lan|v4|v6)[^\n]*\(webrtc\)/.test(listen.out)) {
+        throw new Error("expected a direct WebRTC path: " + detail + "\nCLI listen:\n" + listen.out);
+      }
+      console.log("   path: " + path + ", " + direct + " messages direct");
       await evaluate(p.s, "__click('Items')");
     };
     await syncNow();
     await waitFor(p.s, "__text().includes('From CLI')", 10000);
-    ok("sync pulls the CLI's items");
+    ok("sync pulls the CLI's items" + (UDP_BLOCKED ? " (UDP blocked: relay fallback)" : " (direct WebRTC DataChannel)"));
     await evaluate(p.s, "__click('+ New')");
     await waitFor(p.s, "!!document.querySelector('[name=item-title]')");
     await evaluate(p.s, "__t('item-title', 'From Browser'), __t('item-username', 'web-user'), __t('item-password', 'web-secret'), __click('Save item')");
@@ -283,7 +302,7 @@ async function pairAndSync() {
     await sleep(500);
     const list = await run(["list"]);
     if (!list.includes("From Browser")) throw new Error("the CLI did not get the browser's item:\n" + list);
-    ok("sync pushes the browser's items to the CLI");
+    ok("sync pushes the browser's items to the CLI" + (UDP_BLOCKED ? " (relay)" : " (direct)"));
     await closePopup(p);
 
     // The joined vault persists: reopening resumes it.
@@ -304,7 +323,16 @@ try {
   const swT = await waitTarget((t) => t.type === "service_worker" && t.url.endsWith("/blood-mv3-sw.js"));
   sw = await attach(swT.targetId);
   await openTab(site + "/login");
-
+  if (process.env.E2E_ONLY_SYNC) {
+    if (!existsSync(CLI)) throw new Error("no CLI at " + CLI);
+    let p = await openPopup();
+    await waitFor(p.s, "__text().includes('Create a vault')");
+    await evaluate(p.s, "__t('create-password', 'correct horse battery'), __click('Create vault')");
+    await waitFor(p.s, "__text().includes('Save your recovery kit')", 60000);
+    await evaluate(p.s, "__click('I saved it')");
+    await closePopup(p);
+    await pairAndSync();
+  } else {
   // Create a vault.
   let p = await openPopup();
   await waitFor(p.s, "__text().includes('Create a vault')");
@@ -386,6 +414,7 @@ try {
   await passkeys();
   if (!process.env.E2E_NO_NET && existsSync(CLI)) await pairAndSync();
   else console.log("skip - pairing and sync (no CLI at " + CLI + " or E2E_NO_NET)");
+  }
   console.log("\nall " + steps.length + " checks passed");
 } catch (err) {
   console.error("FAILED after:", steps.join(", ") || "(nothing)");

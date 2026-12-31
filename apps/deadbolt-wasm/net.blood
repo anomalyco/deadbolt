@@ -45,6 +45,11 @@ pub struct DbwNet {
     pub path: str,
     pub lookup_ms: u64,
     pub pair_done: bool,
+    /// The host can run a WebRTC DataChannel for sync links (`rtc` actions and events).
+    pub rtc: bool,
+    pub rtc_id: u64,
+    /// Messages the last sync moved over a direct DataChannel.
+    pub direct: u64,
 }
 
 pub fn dbw_net_new() -> DbwNet {
@@ -54,12 +59,20 @@ pub fn dbw_net_new() -> DbwNet {
         links: Vec.new(), joiner: Vec.new(), client: Vec.new(), peers: Vec.new(), peer_ok: 0u64, peer_fail: 0u64,
         sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_name: "Browser", pair_pw: Vec.new(), lookups: Vec.new(),
         join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64, pair_done: false,
+        rtc: false, rtc_id: 0u64, direct: 0u64,
     }
 }
 
 priv fn dbw_net_drop_session(mut n: DbwNet) {
     n.pair_done = false
-    for i in 0u64..n.links.len() { db_p2p.dp_link_wipe(mut n.links[i]) }
+    for i in 0u64..n.links.len() {
+        // Last messages still go out (the peer acknowledges the end of a sync), then the
+        // host's peer connection is closed.
+        dbw_net_take_link_out(mut n, i)
+        n.direct += db_p2p.dp_link_direct_frames(n.links[i])
+        if db_p2p.dp_link_rtc_active(n.links[i]) { dbw_act_rtc(mut n, "{\"op\":\"close\",\"id\":${n.rtc_id}}") }
+        db_p2p.dp_link_wipe(mut n.links[i])
+    }
     n.links = Vec.new()
     for i in 0u64..n.joiner.len() { db_p2p.dp_pj_wipe(mut n.joiner[i]) }
     n.joiner = Vec.new()
@@ -83,6 +96,45 @@ priv fn dbw_act_ws_text(mut n: DbwNet, text: str) { dbw_act(mut n, "{\"t\":\"ws_
 
 priv fn dbw_act_ws_bin(mut n: DbwNet, bytes: [u8]) {
     dbw_act(mut n, "{\"t\":\"ws_bin\",\"b64\":\"${std.enc.base64_str(bytes, std.enc.Base64.Standard)}\"}")
+}
+
+priv fn dbw_act_rtc(mut n: DbwNet, cmd: str) { dbw_act(mut n, "{\"t\":\"rtc\",\"cmd\":${dbw_jstr(cmd)}}") }
+
+/// `stun:HOST:3478` for the relay `wss://HOST[:port]/ws` (blood-p2p relays answer STUN there).
+pub fn dbw_net_stun_url(relay: str) -> str {
+    let rest: str = if relay.starts_with("wss://") { relay[6u64..relay.len()].clone() } else if relay.starts_with("ws://") { relay[5u64..relay.len()].clone() } else { relay.clone() }
+    let host: str = match try { rest.find("/")? } { .Ok(i) => rest[0u64..i].clone(), .Err(_) => rest }
+    let bare: str = match try { host.find(":")? } { .Ok(i) => host[0u64..i].clone(), .Err(_) => host }
+    "stun:${bare}:3478"
+}
+
+/// Moves one link's queued relay and DataChannel output into host actions.
+priv fn dbw_net_take_link_out(mut n: DbwNet, i: u64) {
+    if n.ws == DbwWs.Authed {
+        let outs = db_p2p.dp_link_take_out(mut n.links[i])
+        for o in outs {
+            match o {
+                .WsText { text } => dbw_act_ws_text(mut n, text),
+                .WsBinary { bytes } => dbw_act_ws_bin(mut n, bytes.view_of()),
+                .Udp { .. } => (),
+            }
+        }
+    }
+    let id = n.rtc_id
+    let rtc = db_p2p.dp_link_take_rtc(mut n.links[i])
+    for o in move rtc {
+        match move o {
+            .Open => dbw_act_rtc(mut n, "{\"op\":\"open\",\"id\":${id},\"ice\":[${dbw_jstr(dbw_net_stun_url(n.relay_url))}]}"),
+            .Answer { sdp } => dbw_act_rtc(mut n, "{\"op\":\"answer\",\"id\":${id},\"sdp\":${dbw_jstr(sdp)}}"),
+            .Candidate { line } => dbw_act_rtc(mut n, "{\"op\":\"cand\",\"id\":${id},\"cand\":${dbw_jstr(line)}}"),
+            .Send { bytes } => {
+                let b = bytes
+                dbw_act_rtc(mut n, "{\"op\":\"send\",\"id\":${id},\"b64\":\"${std.enc.base64_str(b.view_of(), std.enc.Base64.Standard)}\"}")
+                dbw_wipe_vec(mut b)
+            },
+            .Close => dbw_act_rtc(mut n, "{\"op\":\"close\",\"id\":${id}}"),
+        }
+    }
 }
 
 priv fn dbw_net_open_ws(mut n: DbwNet) {
@@ -138,7 +190,7 @@ pub fn dbw_net_status_fields(dev: DbwDevice) -> str {
     let left: u64 = n.peers.len()
     let out: str = "\"phase\":${dbw_jstr(n.phase)},\"error\":${dbw_jstr(n.last_error)},\"last_sync_ms\":${n.last_sync_ms}"
     out.push(",\"peers_ok\":$ok,\"peers_failed\":$fail,\"peers_left\":$left,\"sent\":${n.sent},\"recv\":${n.recv},\"merged\":${n.merged}")
-    out.push(",\"path\":${dbw_jstr(n.path)}")
+    out.push(",\"path\":${dbw_jstr(n.path)},\"direct\":${n.direct}")
     if n.paired.len() > 0u64 { out.push(",\"paired\":${n.paired}") }
     out
 }
@@ -202,11 +254,39 @@ pub fn dbw_net_event(mut dev: DbwDevice, req: std.json.Value) -> str
         }
     } else if kind == "tick" {
         if dev.net.links.len() > 0u64 { db_p2p.dp_link_tick(mut dev.net.links[0], now_ns) }
+    } else if kind == "rtc" {
+        let .Some(ev) = dbw_get_opt(req, "ev") else { fail .InvalidInput }
+        dbw_net_on_rtc(mut dev, ev)?
     } else {
         fail .InvalidInput
     }
     dbw_net_drive(mut dev)?
     dbw_ok_json("")
+}
+
+/// One event from the host's peer connection: `offer`, `cand`, `open`, `msg` or `close`.
+priv fn dbw_net_on_rtc(mut dev: DbwDevice, ev: std.json.Value) needs { crypto.Crypto } fails { DbwErr } {
+    let what = dbw_req_str(ev, "ev")?
+    let id = dbw_req_u64(ev, "id")?
+    let now_ns = dbw_now_ns(dev)
+    if id != dev.net.rtc_id || dev.net.links.len() == 0u64 || !db_p2p.dp_link_rtc_active(dev.net.links[0]) {
+        // A peer connection from an earlier link: let the host drop it.
+        if what != "close" { dbw_act_rtc(mut dev.net, "{\"op\":\"close\",\"id\":${id}}") }
+        return
+    }
+    if what == "offer" {
+        db_p2p.dp_link_rtc_offer(mut dev.net.links[0], dbw_req_str(ev, "sdp")?, now_ns)
+    } else if what == "cand" {
+        db_p2p.dp_link_rtc_candidate(mut dev.net.links[0], dbw_opt_str_or(ev, "cand", "")?, now_ns)
+    } else if what == "open" {
+        let mode = db_p2p.dp_rtc_mode(dbw_opt_str_or(ev, "local", "")?, dbw_opt_str_or(ev, "remote", "")?)
+        db_p2p.dp_link_rtc_open(mut dev.net.links[0], mode, dbw_opt_u64(ev, "rtt", 0u64)?, now_ns)
+    } else if what == "msg" {
+        let raw = try { std.enc.base64_decode_vec(std.bytes.of_str(dbw_req_str(ev, "b64")?).view_of(), std.enc.Base64.Standard)? } catch { _ => fail .InvalidInput }
+        db_p2p.dp_link_rtc_message(mut dev.net.links[0], move raw)
+    } else if what == "close" {
+        db_p2p.dp_link_rtc_closed(mut dev.net.links[0], now_ns)
+    }
 }
 
 priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr } {
@@ -278,16 +358,7 @@ priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, st
         guard += 1u64
         // Link output waits in the link until the relay socket is authed: a sync dials before the
         // socket is up, and its offer must not be dropped.
-        if dev.net.ws == DbwWs.Authed {
-            let outs = db_p2p.dp_link_take_out(mut dev.net.links[0])
-            for o in outs {
-                match o {
-                    .WsText { text } => dbw_act_ws_text(mut dev.net, text),
-                    .WsBinary { bytes } => dbw_act_ws_bin(mut dev.net, bytes.view_of()),
-                    .Udp { .. } => (),
-                }
-            }
-        }
+        dbw_net_take_link_out(mut dev.net, 0u64)
         let log = db_p2p.dp_link_take_path_log(mut dev.net.links[0])
         if log.len() > 0u64 { dev.net.path = log[log.len() - 1u64].clone() }
         if db_p2p.dp_link_closed(dev.net.links[0]) is .Some(_) && dev.net.task != DbwTask.Idle {
@@ -318,6 +389,10 @@ priv fn dbw_net_dial(mut dev: DbwDevice, peer: [u8; 32], protocol: str) needs { 
     defer db_crypto.wipe_bytes(mut rnd)
     let link = db_p2p.dp_link_dial(dev.net.identity, peer, protocol, [], rnd, dev.now_ms / 1000u64, dbw_now_ns(dev))
     if dev.net.ws != DbwWs.Authed { db_p2p.dp_link_set_relay(mut link, false, dbw_now_ns(dev)) }
+    if dev.net.rtc && protocol == db_p2p.DP_PROTO_SYNC {
+        dev.net.rtc_id += 1u64
+        db_p2p.dp_link_want_rtc(mut link, dbw_now_ns(dev))
+    }
     dev.net.links.push(link)
 }
 
@@ -407,6 +482,8 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
     if dev.net.task == DbwTask.Pairing || dev.net.task == DbwTask.PairLookup { fail .Duplicate }
     if dev.net.task == DbwTask.Sync { return dbw_net_status(dev) }
     dev.net.relay_url = dbw_opt_str_or(req, "relay", dev.net.relay_url)?
+    dev.net.rtc = dbw_opt_bool(req, "rtc", false)?
+    dev.net.direct = 0u64
     let u = dev.sess[0].unlocked
     dev.net.identity = u.ed_seed
     dev.net.peers = Vec.new()

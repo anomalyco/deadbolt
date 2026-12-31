@@ -132,6 +132,8 @@ pub struct NetStatus {
     pub peers_ok: u64 = 0u64
     pub peers_failed: u64 = 0u64
     pub path: str = ""
+    /// Messages the last sync moved over a direct WebRTC DataChannel.
+    pub direct: u64 = 0u64
     pub paired: Option<Paired> = .None
 }
 
@@ -141,6 +143,8 @@ pub struct NetAction {
     pub url: str = ""
     pub text: str = ""
     pub b64: str = ""
+    /// `rtc`: the command for the offscreen WebRTC host, as JSON.
+    pub cmd: str = ""
 }
 
 @derive(std.Json, Default)
@@ -394,6 +398,8 @@ pub fn core_pair(mut core: Core, mut p: Pool, now: u64, code: str, password: str
 pub fn core_sync(mut core: Core, mut p: Pool, now: u64, relay: str) -> Result<(), str> {
     let j = op("sync_now")
     if !relay.is_empty() { j.s("relay", relay) }
+    // The offscreen document hosts WebRTC, so sync links try a direct DataChannel.
+    j.b("rtc", true)
     match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
 }
 
@@ -401,12 +407,14 @@ pub fn core_net_poll(mut core: Core, mut p: Pool, now: u64) -> Result<NetPoll, s
     core.call<NetPoll>(op("net_poll"), mut p, now)
 }
 
-/// Feeds one relay socket event (`ws_open`, `ws_close`, `ws_text`, `ws_bin`, `tick`).
+/// Feeds one relay socket event (`ws_open`, `ws_close`, `ws_text`, `ws_bin`, `tick`) or, for
+/// `rtc`, one WebRTC host event (`text` is its JSON).
 pub fn core_net_event(mut core: Core, mut p: Pool, now: u64, kind: str, text: str, bin: [u8]) -> Result<(), str> {
     let j = op("net_event")
     j.s("kind", kind)
     if kind == "ws_text" { j.s("text", text) }
     if kind == "ws_bin" { j.s("b64", std.enc.base64_str(bin, std.enc.Base64.Standard)) }
+    if kind == "rtc" { j.raw("ev", text) }
     match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
 }
 

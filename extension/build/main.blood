@@ -9,7 +9,10 @@ priv const STATIC_FILES: [str; 5] = [
     "static/icons/icon-48.png",
     "static/icons/icon-128.png",
 ]
-priv const ADAPTER_FILES: [str; 4] = ["blood-mv3-popup.js", "blood-mv3-content.js", "blood-mv3-page.js", "blood-mv3-sw.js"]
+priv const ADAPTER_FILES: [str; 6] = [
+    "blood-mv3-popup.js", "blood-mv3-content.js", "blood-mv3-page.js", "blood-mv3-sw.js",
+    "blood-mv3-offscreen.html", "blood-mv3-offscreen.js",
+]
 
 pub fn manifest() -> str {
     r#"{
@@ -21,7 +24,7 @@ pub fn manifest() -> str {
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "permissions": ["storage", "activeTab", "scripting", "tabs", "alarms", "idle"],
+  "permissions": ["storage", "activeTab", "scripting", "tabs", "alarms", "idle", "offscreen"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "blood-mv3-sw.js" },
   "content_scripts": [

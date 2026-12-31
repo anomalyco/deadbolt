@@ -372,6 +372,13 @@ priv fn on_bridge(mut s: State, text: str, mut c: web.Cmds<Msg>) {
     } else if tag == "fill.scan" {
         on_scan(mut s, r, mut c)
         return
+    } else if tag == "rtc.ev" {
+        let none: Vec<u8> = []
+        net_event(mut s, "rtc", r.value, none.view_of(), mut c)
+        return
+    } else if tag == "rtc" {
+        // The device gives up on the DataChannel by itself and stays on the relay.
+        return
     } else if tag == "fill.done" {
         let d = decode_or<FillDone>(r.value)
         if r.ok && d.ok && d.filled > 0u64 {
