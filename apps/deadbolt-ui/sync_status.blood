@@ -52,7 +52,7 @@ priv fn dui_tick_sync(mut s: AppState, now_ns: u64) -> bool {
     let changed = false
     if !s.locked && !s.is_demo && s.session is .Some(_) && s.live == .None && s.modal == .None
         && s.pending_ops.is_empty() && !s.vault_menu_open && dui_sync_peers(s) > 0
-        && s.settings.relay_url.len() > 0 && dui_sync_idle(s, now_ns) {
+        && dui_sync_idle(s, now_ns) {
         if s.sync.next_ns == 0 { s.sync.next_ns = now_ns + DUI_SYNC_RETRY_NS }
         else if now_ns >= s.sync.next_ns {
             s.sync.auto = true

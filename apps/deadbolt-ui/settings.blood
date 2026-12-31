@@ -202,7 +202,7 @@ priv fn dui_pref_sync(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         dui_btn(p, s, mut v, "save", "Save", .Fixed(56.0), 28.0, .Primary, .SaveRelay)
     }
     let field = v.open_col("field", ui.Box { w: .Fixed(268.0), h: .Fixed(32.0), gap: 0.0 })
-    dui_input(p, s, mut v, "input", "Default relay", s.relay_field, dui_on_relay)
+    dui_input(p, s, mut v, "input", "p2p.anoma.ly", s.relay_field, dui_on_relay)
     v.end(move field)
     v.end(move relay)
     dui_pref_rule(p, mut v, "relay_rule")
