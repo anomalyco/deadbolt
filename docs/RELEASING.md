@@ -21,7 +21,7 @@ committed. `deadbolt version` prints `deadbolt <v> (<channel>)`.
 
 ```text
 plan             channel, version, notes                                      [no secrets]
-build-linux-*    deadbolt + deadbolt-ui (glibc 2.34+)                         [no secrets]
+build-linux-*    deadbolt (glibc 2.34+) + deadbolt-ui (2.38+)                   [no secrets]
 build-windows    deadbolt.exe + deadbolt-ui.exe (zip and bare)               [no secrets]
 build-macos      thin arm64/x64 CLI + enclave helper; universal Deadbolt.app
                  (Contents/Helpers/deadbolt, deadbolt-enclave), ad hoc        [no secrets]

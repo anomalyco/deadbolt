@@ -104,7 +104,7 @@ jobs:
 
   # ---- Build: repository code; no environment, secrets, or id-token --------
 
-  # deadbolt and deadbolt-ui (glibc 2.34+). No static musl build: crypto.awslc
+  # deadbolt (glibc 2.34+) and deadbolt-ui (glibc 2.38+). No static musl build: crypto.awslc
   # ships no musl archive.
   build-linux-x64:
     name: Build Linux x64
@@ -165,12 +165,13 @@ jobs:
             [ "$("$bin" version)" = "$want" ] || { echo "::error::$bin version is '$("$bin" version)', expected '$want'."; exit 1; }
           done
           .build/gnu/deadbolt selftest
-          # The builds run on glibc 2.34 or newer.
-          for bin in .build/gnu/deadbolt .build/gnu/deadbolt-ui; do
+          # The CLI runs on glibc 2.34 or newer. The desktop app links the wgpu renderer
+          # and C23 libm/strtol, which need glibc 2.38 (Ubuntu 24.04, Debian 13, Fedora 39).
+          for pair in .build/gnu/deadbolt=2.34 .build/gnu/deadbolt-ui=2.38; do
+            bin=${pair%=*} floor=GLIBC_${pair#*=}
             newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
-            [ "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -1)" = GLIBC_2.34 ] ||
-              { echo "::error::$bin needs $newest, newer than glibc 2.34."; exit 1; }
-          done
+            [ "$(printf '%s\n%s\n' "$newest" "$floor" | sort -V | tail -1)" = "$floor" ] ||
+              { echo "::error::$bin needs $newest, newer than $floor."; exit 1; }
           for lib in $(readelf -dW .build/gnu/deadbolt | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
             case "$lib" in libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | ld-linux-*) ;; *) echo "::error::deadbolt needs $lib."; exit 1 ;; esac
           done
