@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Join a vault: the four words another device's Add device shows, typed or
+/// Join a vault: the pairing code another device's Add device shows, typed or
 /// scanned, or a Mac's `dbjoin1:` QR code. Using the code is the whole
 /// approval: there's nothing to compare or confirm after, so it joins at
 /// once (`joinIroh`, or every vault a Mac's invite offers that isn't here).
@@ -120,10 +120,10 @@ struct JoinVaultView: View {
                 case let .invite(payload)?:
                     invite = payload
                     join(.invite(payload))
-                case let .words(words)?:
+                case let .token(token)?:
                     invite = nil
-                    code = words
-                    join(.words(words))
+                    code = token
+                    join(.token(token))
                 case nil:
                     issue = PairingIssue(message: String(localized: "That isn't a Deadbolt code."))
                 }
@@ -137,7 +137,7 @@ struct JoinVaultView: View {
     }
 
     private var field: some View {
-        TextField("violin garden tiger lamp", text: $code)
+        TextField("Pairing code", text: $code)
             .font(.code())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -194,8 +194,8 @@ struct JoinVaultView: View {
             do {
                 let joined: [MobileVaultInfo] = try await LongCall.run {
                     switch joinCode {
-                    case let .words(words):
-                        return [try session.joinIroh(code: words)]
+                    case let .token(token):
+                        return [try session.joinIroh(code: token)]
                     case let .invite(payload):
                         let preview = try session.inspectQrInvite(qrPayload: payload, nowUnix: 0)
                         let ids = preview.vaults.filter { !$0.alreadyJoined }.map(\.vaultId)

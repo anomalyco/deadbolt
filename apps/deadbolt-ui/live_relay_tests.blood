@@ -1,4 +1,4 @@
-/// Live relay check: joins a vault hosted by a CLI with its four-word code, syncs,
+/// Live relay check: joins a vault hosted by a CLI with its pairing code, syncs,
 /// writes an item and syncs back. Runs only when DEADBOLT_UI_LIVE_CODE is set: start
 /// `deadbolt pair host`, pass its code plus DEADBOLT_UI_LIVE_DIR, DEADBOLT_UI_LIVE_EXPECT
 /// and DEADBOLT_REGISTRY, and keep `deadbolt listen` running for the sync. CI never sets it.

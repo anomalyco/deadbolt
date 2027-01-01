@@ -21,8 +21,8 @@ through JNA. The app uses the same device API as iOS, `dbf_mobile_call`
 - `state/VaultSyncOps.kt` — sync and pairing over blood-p2p (relay `p2p.anoma.ly`):
   a sync round dials the vault's other devices after unlock and on "Sync now"; while
   the app is open and unlocked it listens (one-minute windows) so they can sync with
-  it; "Add a device" hosts a four-word code; "Join a vault" (and "Join with a code" on
-  first run) types another device's code.
+  it; "Add a device" hosts a pairing code; "Join a vault" (and "Join with a code" on
+  first run) pastes another device's code.
 - `crypto/BiometricKeyStore.kt` — biometric unlock: the passphrase sealed
   under a biometric-bound Keystore key (fresh BiometricPrompt per use).
 - `autofill/` + `ui/AutofillAuthActivity.kt` — the AutoFill service offers
@@ -48,7 +48,7 @@ so `CoreRoundTripTest` runs the real core: set up the device, create a vault,
 add an item, unlock from disk, read it back.
 
 `LivePairSyncTest` pairs two devices in one JVM over the real relay with a
-four-word code and syncs items both ways. It is opt-in:
+pairing code and syncs items both ways. It is opt-in:
 
 ```sh
 cd android && DEADBOLT_LIVE_RELAY=prod gradle :app:testDebugUnitTest --tests '*LivePairSyncTest*'

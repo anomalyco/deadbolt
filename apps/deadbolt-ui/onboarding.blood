@@ -50,7 +50,7 @@ priv fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_form_input(p, s, mut v, .Name, "Vault name", "personal")
     dui_form_input(p, s, mut v, .Path, "Folder", if recover { "Existing vault folder" } else { "Default vault folder" })
     if join {
-        dui_form_input(p, s, mut v, .Code, "Pairing code", "violin garden tiger lamp")
+        dui_form_input(p, s, mut v, .Code, "Pairing code", "Paste the code from your other device")
         dui_pass_fields(p, s, mut v)
     } else {
         if recover { dui_form_input(p, s, mut v, .Code, "Recovery phrase", "24 words separated by spaces") }

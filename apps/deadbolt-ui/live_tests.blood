@@ -377,20 +377,19 @@ test "duit_masked_shortcuts_and_totp_projection_changes" {
     }
 }
 
-test "duit_demo_pairing_shows_four_words_and_regenerates" {
+test "duit_demo_pairing_shows_a_token_and_regenerates" {
     let (w, app, _) = duit_setup()
     app.locked = false
     ui.dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
     assert app.modal == .AddDevice && app.live == .None
     let code = app.pair_code_display.clone()
-    assert code.split("-").len() == 4
+    assert code.len() == 22
     ui.dispatch(mut w, mut app, .Listen)
-    assert app.pair_code_display != code && app.pair_code_display.split("-").len() == 4
+    assert app.pair_code_display != code && app.pair_code_display.len() == 22
     ui.dispatch(mut w, mut app, .CopyPairing)
     assert app.pending_clip == .Some(app.pair_code_display.clone()) && app.pending_secret
-    assert dui_pair_line_code("pair_code: violin-garden-tiger-lamp\n") == "violin-garden-tiger-lamp"
+    assert dui_pair_line_code("pair code: k3Jd9xQ2vLmP7aRt5WcY0g\n") == "k3Jd9xQ2vLmP7aRt5WcY0g"
     assert dui_pair_line_code("sas: 123456") == ""
-    assert dui_code_words("violin-garden-tiger-lamp") == "violin garden tiger lamp"
 }
 
 priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: ui.Window, vdir: str)

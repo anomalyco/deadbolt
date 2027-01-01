@@ -1,5 +1,5 @@
 /// blood-p2p sync and pairing pump (prefix `dbw_net_`): the device dials peers through the relay
-/// WebSocket the host keeps for it, runs `db_p2p` links, the four-word joiner and the sync
+/// WebSocket the host keeps for it, runs `db_p2p` links, the pairing joiner and the sync
 /// client, and reads and writes vault objects through the `deadbolt` library.
 namespace deadbolt_wasm
 
@@ -35,10 +35,10 @@ pub struct DbwNet {
     pub sent: u64,
     pub recv: u64,
     pub merged: u64,
-    pub pair_code: str,
+    pub pair_token: str,
     pub pair_name: str,
     pub pair_pw: Vec<u8>,
-    pub lookups: Vec<[u8; 32]>,
+    pub pair_lookup: [u8; 32],
     pub join_kem: [u8; 32],
     pub join_noise: [u8; 32],
     pub paired: str,
@@ -63,7 +63,7 @@ pub fn dbw_net_new() -> DbwNet {
         relay_url: db_p2p.DP_RELAY_PROD, ws: DbwWs.Down, ws_retry_ms: 0u64, out: Vec.new(), identity: [0u8; 32],
         task: DbwTask.Idle, phase: "idle", last_error: "", last_sync_ms: 0u64, deadline_ms: 0u64,
         links: Vec.new(), joiner: Vec.new(), client: Vec.new(), peers: Vec.new(), peer_ok: 0u64, peer_fail: 0u64,
-        sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_name: "Browser", pair_pw: Vec.new(), lookups: Vec.new(),
+        sent: 0u64, recv: 0u64, merged: 0u64, pair_token: "", pair_name: "Browser", pair_pw: Vec.new(), pair_lookup: [0u8; 32],
         join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64, pair_done: false,
         rtc: false, rtc_id: 0u64, direct: 0u64, sig_out: 0u64, sig_stale: 0u64, hops: 0u64,
     }
@@ -154,7 +154,8 @@ priv fn dbw_net_finish(mut n: DbwNet, phase: str, err: str) {
     n.phase = phase.clone()
     if err.len() > 0u64 { n.last_error = err.clone() }
     n.peers = Vec.new()
-    n.lookups = Vec.new()
+    n.pair_token = ""
+    n.pair_lookup = [0u8; 32]
     dbw_wipe_vec(mut n.pair_pw)
     n.pair_pw = Vec.new()
     if n.ws != DbwWs.Down {
@@ -176,14 +177,6 @@ priv fn dbw_rand_64() -> [u8; 64] needs { std.sys.Random } fails { DbwErr } {
     defer dbw_wipe_vec(mut v)
     let out: [u8; 64] = [0u8; 64]
     for i in 0u64..64u64 { out[i] = v[i] }
-    out
-}
-
-priv fn dbw_rand_96() -> [u8; 96] needs { std.sys.Random } fails { DbwErr } {
-    let v = dbw_rand(96u64)?
-    defer dbw_wipe_vec(mut v)
-    let out: [u8; 96] = [0u8; 96]
-    for i in 0u64..96u64 { out[i] = v[i] }
     out
 }
 
@@ -310,14 +303,12 @@ priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.s
         },
         .PairFound { lookup_pub, peer_key, status, seq, sig } => {
             if dev.net.task != DbwTask.PairLookup { return }
-            let known: bool = false
-            for i in 0u64..dev.net.lookups.len() { if db_crypto.ct_eq(dev.net.lookups[i], lookup_pub) { known = true } }
-            if !known || !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, sig) { return }
+            if !db_crypto.ct_eq(dev.net.pair_lookup, lookup_pub) || !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, sig) { return }
             if status != db_p2p.DP_PAIR_OPEN {
-                dbw_net_finish(mut dev.net, "failed", "that code was already used or closed; get a new one")
+                dbw_net_finish(mut dev.net, "failed", "that pairing code was already used or closed; get a new one")
                 return
             }
-            dbw_pair_connect(mut dev, lookup_pub, peer_key)?
+            dbw_pair_connect(mut dev, peer_key)?
         },
         .Answer { from, sdp } => dbw_net_link_sig(mut dev, from, db_p2p.SigIn.Answer { from, sdp }),
         .Candidate { from, candidate } => dbw_net_link_sig(mut dev, from, db_p2p.SigIn.Candidate { from, candidate }),
@@ -416,11 +407,11 @@ priv fn dbw_net_dial(mut dev: DbwDevice, peer: [u8; 32], protocol: str) needs { 
 
 // --- pairing (this device joins an existing vault) ---
 
-/// `{"op":"pair","code":"four words","password":"..."}`: joins the vault of the device showing the code.
+/// `{"op":"pair","code":"<pairing code or URL>","password":"..."}`: joins the vault of the device showing the code.
 pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr }
 {
-    let .Some(code) = db_p2p.dp_pair_parse_code(dbw_req_str(req, "code")?) else { fail .InvalidInput }
+    let .Some(token) = db_p2p.dp_pair_parse_token(dbw_req_str(req, "code")?) else { fail .InvalidInput }
     let pw = dbw_req_str(req, "password")?
     if pw.len() == 0u64 { fail .InvalidInput }
     if dbw_vault_exists(dev) { fail .Duplicate }
@@ -430,9 +421,10 @@ pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
     dev.net.identity = dbw_rand_32()?
     dev.net.join_kem = dbw_rand_32()?
     dev.net.join_noise = dbw_rand_32()?
-    dev.net.lookups = db_p2p.dp_pair_lookup_candidates(code, dev.now_ms / 1000u64)
-    if dev.net.lookups.len() == 0u64 { fail .InvalidInput }
-    dev.net.pair_code = code
+    let tk = try { db_p2p.dp_pair_keys(token)? } catch { _ => fail .InvalidInput }
+    dev.net.pair_lookup = tk.lookup_pub
+    tk.wipe()
+    dev.net.pair_token = token
     dev.net.pair_name = dbw_opt_str_or(req, "name", "Browser")?
     dev.net.pair_pw = std.bytes.of_str(pw)
     dev.net.task = DbwTask.PairLookup
@@ -445,25 +437,26 @@ pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
 }
 
 priv fn dbw_pair_lookup(mut dev: DbwDevice) {
-    for i in 0u64..dev.net.lookups.len() { dbw_act_ws_text(mut dev.net, db_p2p.dp_sig_pair_lookup(dev.net.lookups[i])) }
+    dbw_act_ws_text(mut dev.net, db_p2p.dp_sig_pair_lookup(dev.net.pair_lookup))
     dev.net.phase = "looking up code"
     dev.net.lookup_ms = dev.now_ms + DBW_NET_RETRY_MS
 }
 
-priv fn dbw_pair_connect(mut dev: DbwDevice, lookup_pub: [u8; 32], host_pub: [u8; 32]) needs { std.sys.Random, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_pair_connect(mut dev: DbwDevice, host_pub: [u8; 32]) needs { std.sys.Random, crypto.Crypto } fails { DbwErr } {
     dbw_net_dial(mut dev, host_pub, db_p2p.DP_PROTO_PAIR)?
-    let my_pub: [u8; 32] = db_crypto.ed25519_public(dev.net.identity)
     let keys = db_p2p.JoinKeys {
         kem_pk: db_crypto.x25519_public(dev.net.join_kem),
         noise_pk: db_crypto.x25519_public(dev.net.join_noise),
     }
-    let rnd: [u8; 96] = dbw_rand_96()?
+    let rnd: [u8; 64] = dbw_rand_64()?
     defer db_crypto.wipe_bytes(mut rnd)
-    let (j, hello) = try {
-        db_p2p.dp_pj_start(dev.net.pair_code, lookup_pub, my_pub, host_pub, keys, dev.net.pair_name, "browser", rnd)?
+    let tk = try { db_p2p.dp_pair_keys(dev.net.pair_token)? } catch { _ => fail .InvalidInput }
+    defer tk.wipe()
+    let (j, req) = try {
+        db_p2p.dp_pj_start(tk, dev.net.identity, host_pub, keys, dev.net.pair_name, "browser", rnd)?
     } catch { _ => fail .InvalidInput }
     dev.net.joiner.push(j)
-    let _ = db_p2p.dp_link_send(mut dev.net.links[0], hello.view_of(), dbw_now_ns(dev))
+    let _ = db_p2p.dp_link_send(mut dev.net.links[0], req.view_of(), dbw_now_ns(dev))
     dev.net.task = DbwTask.Pairing
     dev.net.phase = "pairing"
 }

@@ -50,7 +50,7 @@ priv fn dbwf_corpus(idx: u64) -> str {
     if k == 15u64 { return "{\"op\":\"send_open\",\"link\":\"https://send.example/#00\",\"envelope_b64url\":\"AA\",\"now_secs\":3000}" }
     if k == 16u64 { return "{\"op\":\"passkey_rp_matches\",\"rp_id\":\"example.com\",\"origin\":\"https://login.example.com\"}" }
     if k == 17u64 { return "{\"op\":\"totp_parse_uri\",\"uri\":\"otpauth://totp/Ex:a?secret=JBSWY3DPEHPK3PXP\"}" }
-    if k == 18u64 { return "{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-admit\"}" }
+    if k == 18u64 { return "{\"op\":\"pair_code_parse\",\"code\":\"k3Jd9xQ2vLmP7aRt5WcY0g\"}" }
     if k == 19u64 { return "{\"op\":\"sync_seal_frame\",\"key_hex\":\"00\",\"nonce_hex\":\"00\",\"aad_hex\":\"\",\"plaintext_hex\":\"\"}" }
     if k == 20u64 { return "{\"op\":\"gen_password\",\"rand_hex\":\"00\",\"len\":16,\"lower\":true,\"upper\":true,\"digits\":true,\"symbols\":false}" }
     if k == 21u64 { return "{\"op\":\"gen_passphrase\",\"rand_hex\":\"00\",\"words\":4}" }

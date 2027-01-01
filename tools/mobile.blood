@@ -101,7 +101,7 @@ priv fn mb_ffi_test(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process,
 }
 
 /// Live check over a real relay: builds the CLI and `pkg/db_ffi_ios/abi/live_test.c`, then
-/// pairs the mobile core with a CLI vault by four-word code and syncs both ways.
+/// pairs the mobile core with a CLI vault by pairing code and syncs both ways.
 priv fn mb_ffi_live(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
     let out = tl_join(root, ".build/ffi")
     mb_mkdir(out)?

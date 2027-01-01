@@ -6,12 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingCodeTest {
+    private val token = "k3Jd9xQ2vLmP7aRt5WcY0g"
+
     @Test
-    fun typedCodesNormalize() {
-        assertEquals("amber-river-stone-lamp", PairingCode.normalize("  Amber river\nSTONE-lamp "))
-        assertTrue(PairingCode.isValid("amber river stone lamp"))
-        assertFalse(PairingCode.isValid("amber river stone"))
-        assertFalse(PairingCode.isValid("amber river stone l4mp"))
-        assertEquals("amber river stone lamp", PairingCode.display("amber-river-stone-lamp"))
+    fun pastedCodesAndLinksNormalize() {
+        assertEquals(token, PairingCode.normalize("  $token\n"))
+        assertEquals(token, PairingCode.normalize("https://example.com/pair#$token"))
+        assertEquals(token, PairingCode.normalize("https://example.com/pair/$token?x=1"))
+        assertTrue(PairingCode.isValid(token))
+        assertFalse(PairingCode.isValid(token.dropLast(1)))
+        assertFalse(PairingCode.isValid("k3Jd9xQ2vLmP7aRt5WcY0h"))
+        assertFalse(PairingCode.isValid("violin garden tiger lamp"))
     }
 }

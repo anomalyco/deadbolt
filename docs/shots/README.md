@@ -3,7 +3,7 @@
 `01`–`30` come from a real run of the desktop app on macOS (`duit_tour_real_vault_screens` in
 `apps/deadbolt-ui/tour_tests.blood`): it brings over an old Rust Deadbolt folder (the `alpha`
 fixture, two vaults), adds every item type, imports a 1Password CSV, pairs a `deadbolt` CLI with a
-four-word code over the dev relay, syncs both ways, resolves a conflict made on both devices,
+pairing code over the dev relay, syncs both ways, resolves a conflict made on both devices,
 revokes the CLI and locks. `demo-*` are sample-data screens from `duit_retina_coretext_screens_and_viewports`.
 
 Regenerate on a Mac:

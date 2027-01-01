@@ -1,4 +1,4 @@
-/// Sync and four-word pairing over blood-p2p. The device (`apps/deadbolt-wasm/net.blood`) runs the
+/// Sync and token pairing over blood-p2p. The device (`apps/deadbolt-wasm/net.blood`) runs the
 /// protocol; this file is its host: one blood-web `Subs.socket` to the relay, a timer, and the
 /// device's actions and events carried between them.
 namespace deadbolt_ext
@@ -151,8 +151,8 @@ pub fn phase_label(phase: str) -> str {
 }
 
 pub fn pair_start(mut s: State, mut c: web.Cmds<Msg>) {
-    if s.pair.code.split("-").len() != 4u64 && s.pair.code.trim().split(" ").len() != 4u64 {
-        s.pair.status = "Enter the four words the other device shows"
+    if s.pair.code.trim().is_empty() {
+        s.pair.status = "Paste the pairing code the other device shows"
         return
     }
     if s.pair.password.len() < 8u64 {

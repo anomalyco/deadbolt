@@ -292,7 +292,6 @@ priv struct AppState {
     activity: Vec<ActivityRow>,
     modal: Modal,
     pair_code_display: str = "",
-    pair_words: str = "",
     pair_cli: str = "",
     pair_cancel: bool = false,
     new_title: ui.TextField,
@@ -394,9 +393,6 @@ priv fn dui_basename(path: str) -> str {
 
 // --- demo pairing code ---
 
-priv const DUI_DEMO_WORDS: [str; 16] = ["violin", "garden", "tiger", "lamp", "orbit", "maple", "harbor", "ribbon",
-    "candle", "meadow", "pilot", "summit", "velvet", "anchor", "echo", "falcon"]
-
 priv fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
     if !s.is_demo {
         dui_set_pair_code(mut s, "")
@@ -405,12 +401,7 @@ priv fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
     let msg: [u8; 8] = [0u8; 8]
     for i in 0..8u64 { msg[i] = ((seed_tag >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
     let mix: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-demo-pair", msg) ?? [0x42u8; 32]
-    let code = ""
-    for i in 0..4u64 {
-        if i > 0 { code.push("-") }
-        code.push(DUI_DEMO_WORDS[(mix[i] & 15u8).to_u64()])
-    }
-    dui_set_pair_code(mut s, code)
+    dui_set_pair_code(mut s, std.enc.base64_str(mix[0..16], std.enc.Base64.UrlNoPad))
 }
 
 // --- selection & activity helpers ---

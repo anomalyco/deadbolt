@@ -1,4 +1,4 @@
-/// Four-word pairing and the sync listener over blood-p2p for an unlocked device session.
+/// Token pairing and the sync listener over blood-p2p for an unlocked device session.
 ///
 /// `pair_host` and `pair_join` block (up to 5 minutes / 2 minutes), so the host app runs
 /// them on a worker thread with a pairing handle from `pair_begin`. From any other thread

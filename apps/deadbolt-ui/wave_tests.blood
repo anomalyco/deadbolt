@@ -494,8 +494,8 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
                 assert std.sys.Env.var("DEADBOLT_REGISTRY") == .Some("/test-registry")
                 assert std.sys.Env.var("DEADBOLT_ENCLAVE") is .None
                 assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") is .None
-                std.sys.Stdio.write_out(b"pair_code: violin-garden-tiger-lamp\n")?
-                assert DuiPairBridge.take() == "violin-garden-tiger-lamp"
+                std.sys.Stdio.write_out(b"pair code: k3Jd9xQ2vLmP7aRt5WcY0g\n")?
+                assert DuiPairBridge.take() == "k3Jd9xQ2vLmP7aRt5WcY0g"
                 std.sys.Stdio.write_out(b"pair code: orbit-maple-harbor-ribbon\n")?
                 assert DuiPairBridge.take() == "orbit-maple-harbor-ribbon"
                 std.sys.Stdio.write_out(b"paired\nsecret_key: abc123\n")?
@@ -600,10 +600,10 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
             let .Some(host) = dui_take_work(mut app) else { assert false; return }
             assert host.job == .Listen && host.password == "test passphrase" && host.key == key
             assert app.form.key.field.value == "" && app.form.password.field.value == ""
-            DuiPairBridge.publish("violin-garden-tiger-lamp")
-            assert dui_poll_invitation(mut app) && app.form.invitation == "violin-garden-tiger-lamp"
+            DuiPairBridge.publish("k3Jd9xQ2vLmP7aRt5WcY0g")
+            assert dui_poll_invitation(mut app) && app.form.invitation == "k3Jd9xQ2vLmP7aRt5WcY0g"
             duit_dispatch(mut w, mut app, .CopyPairing)
-            assert app.pending_secret && app.pending_clip == .Some("violin-garden-tiger-lamp")
+            assert app.pending_secret && app.pending_clip == .Some("k3Jd9xQ2vLmP7aRt5WcY0g")
             dui_apply_reply(mut app, DuiReply { job: .Listen, session: move host.session, error: "Operation timed out" })
             assert app.status_toast == "" && app.modal_error == "Operation timed out"
             assert app.session is .Some(_) && app.form.invitation == "" && app.pending_clip is .None

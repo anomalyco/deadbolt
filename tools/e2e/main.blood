@@ -107,7 +107,7 @@ priv fn e2_expect(cond: bool, what: str, ctx: str) fails { E2eError } {
     if !cond { fail e2_fail("$what\n$ctx") }
 }
 
-/// `pair host` on `a` in the background; returns it and its four-word code.
+/// `pair host` on `a` in the background; returns it and its pairing code.
 priv fn e2_pair_host(a: Dev, tag: str) -> (Bg, str) needs { std.sys.Process, std.sys.Clock } fails { E2eError } {
     let bg = e2_spawn(a, tag, ["pair", "host", "--timeout-ms", "180000"])?
     let log = e2_wait_log(a, tag, "pair code: ", 60_000u64)?

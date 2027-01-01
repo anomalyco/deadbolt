@@ -60,7 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.anomaly.deadbolt.core.MobilePassphraseCheck
 
-/** First run: Welcome, then the passphrase, and a new vault or one joined with a four-word code. */
+/** First run: Welcome, then the passphrase, and a new vault or one joined with a pairing code. */
 @Composable
 fun OnboardingScreen(
     controller: VaultController,
@@ -177,7 +177,7 @@ fun OnboardingScreen(
                 extraReady = PairingCode.isValid(code),
                 extra = {
                     Text(
-                        "On your other device choose Add a device, then type its four words.",
+                        "On your other device choose Add a device, then paste its pairing code.",
                         color = TextMuted,
                         fontSize = 13.sp,
                     )
@@ -185,7 +185,7 @@ fun OnboardingScreen(
                     DeadboltTextField(
                         value = code,
                         onValueChange = { code = it },
-                        label = "Four words",
+                        label = "Pairing code",
                         enabled = !state.busy,
                     )
                     Spacer(Modifier.height(14.dp))

@@ -1,7 +1,7 @@
 import XCTest
 @testable import Deadbolt
 
-/// One-way pairing: join codes (four words or a desktop's `dbjoin1:` QR
+/// One-way pairing: join codes (a pairing code or a desktop's `dbjoin1:` QR
 /// invite), devices' online state, leaving, `dbjoin1:` links (queued in
 /// memory, never joined on their own), and what a failed join offers next.
 final class PairingTests: XCTestCase {
@@ -18,20 +18,20 @@ final class PairingTests: XCTestCase {
 
     // MARK: Join codes
 
-    func testJoinCodesAreFourWordsOrAnInvite() {
-        XCTAssertEqual(JoinCode.parse("violin-garden-tiger-lamp"), .words("violin-garden-tiger-lamp"))
-        XCTAssertEqual(JoinCode.parse("  Violin Garden  tiger\nLAMP "), .words("violin-garden-tiger-lamp"), "typed with spaces, any case")
-        XCTAssertEqual(JoinCode.parse("violin - garden-tiger lamp"), .words("violin-garden-tiger-lamp"))
+    func testJoinCodesAreTokensOrAnInvite() {
+        let token = "k3Jd9xQ2vLmP7aRt5WcY0g"
+        XCTAssertEqual(JoinCode.parse(token), .token(token))
+        XCTAssertEqual(JoinCode.parse("  \(token)\n"), .token(token), "stray whitespace")
+        XCTAssertEqual(JoinCode.parse("https://example.com/pair#\(token)"), .token(token), "a link's fragment")
+        XCTAssertEqual(JoinCode.parse("https://example.com/pair/\(token)?x=1"), .token(token), "a link's last segment")
         let invite = Self.invite(mode: "remote")
         XCTAssertEqual(JoinCode.parse(invite), .invite(invite), "a desktop's QR code joins too")
-        for rejected in ["", "violin garden tiger", "violin garden tiger lamp moon", "v1olin garden tiger lamp",
-                         "deadbolt join violin-garden-tiger-lamp", "dbjoin1:a.b"] {
+        for rejected in ["", "violin garden tiger lamp", String(token.dropLast()), token + "A", "k3Jd9xQ2vLmP7aRt5WcY0h",
+                         "k3Jd9xQ2vLmP7aRt5W+Y0g", "dbjoin1:a.b"] {
             XCTAssertNil(JoinCode.parse(rejected), rejected)
         }
-        XCTAssertNil(JoinCode.parse(String(repeating: "word ", count: 100)), "long input is refused")
-        XCTAssertEqual(JoinCode.spaced("violin-garden-tiger-lamp"), "violin garden tiger lamp")
-        XCTAssertEqual(JoinCode.typing("Violin  Garden-"), "violin-garden-", "typed spaces read as one hyphen")
-        XCTAssertEqual(JoinCode.typing(" v1olin,garden"), "volingarden", "only letters are kept")
+        XCTAssertNil(JoinCode.parse(String(repeating: "a", count: 600)), "long input is refused")
+        XCTAssertEqual(JoinCode.typing(" k3Jd 9xQ2\n"), "k3Jd9xQ2", "whitespace is dropped, case kept")
     }
 
     func testJoinedSummaryCountsVaults() {

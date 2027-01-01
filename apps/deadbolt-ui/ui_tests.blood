@@ -34,7 +34,7 @@ priv fn duit_setup() -> (ui.Scene<Msg>, AppState, ui.Window) {
 test "duit_lock_screen_renders_and_audits_clean" {
     let (w, app, sh) = duit_setup()
     assert app.locked
-    assert app.pair_code_display.split("-").len() == 4
+    assert app.pair_code_display.len() == 22
     let warns = duit_step_and_audit(mut w, app, mut sh)
     assert warns == 0u64
     assert sh.core.fb.quads.len() > 0u64
@@ -88,7 +88,7 @@ test "duit_modals_add_device_new_item_and_approval" {
     ui.dispatch(mut w, mut app, Msg.Unlock)
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
-    // AddDevice modal: four-word code -> new code.
+    // AddDevice modal: pairing code -> new code.
     ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
     let old_code: str = app.pair_code_display.clone()
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64

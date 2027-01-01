@@ -391,7 +391,7 @@ final class MobileSession: @unchecked Sendable {
         throw MobileError.unsupported("Adding a device from iPhone")
     }
 
-    /// Joins the vault another device is offering under `code` (its four words), over the relay.
+    /// Joins the vault another device is offering under `code` (its pairing code), over the relay.
     func joinIroh(code: String) throws -> MobileVaultInfo {
         try call("vault_join", ["code": code, "name": ""], as: MobileVaultInfo.self)
     }
@@ -451,9 +451,9 @@ final class MobilePendingJoin: @unchecked Sendable {
     }
 
     func joinIroh(code: String) throws -> MobilePendingJoinInfo {
-        let words = code.split(whereSeparator: \.isWhitespace)
-        guard words.count == 4 else { throw MobileError.InvalidInput(message: "a code has 4 words") }
-        state.withLock { self.code = words.joined(separator: " ") }
+        let token = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { throw MobileError.InvalidInput(message: "enter the pairing code") }
+        state.withLock { self.code = token }
         return MobilePendingJoinInfo(vaults: ["vault"], inviterName: "")
     }
 

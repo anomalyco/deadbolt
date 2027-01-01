@@ -1,15 +1,15 @@
 /// Legacy-import rendezvous over `deadbolt-legacy/1` (prefix `dp_lr_`): devices that imported the
 /// same old Rust vault hold the same 32-byte rendezvous secret (derived from the old vault's current
-/// clean-tip epoch key), publish under lookup keys derived from it, prove it to each other with a
-/// keyed BLAKE3 confirmation bound to both link identities and fresh nonces, and then the device
-/// whose vault loses `dp_lr_beats` joins the other's vault with the four-word pairing's join,
-/// bundle and commit frames. The secret has full entropy, so no PAKE or Argon2id is needed. Sans-IO.
+/// clean-tip epoch key). Each slot's 16-byte `opencode-pair-token/1` token is derived from it with
+/// HKDF, and devices publish and look up under that token's rendezvous keys. Linked devices prove
+/// the secret to each other with a keyed BLAKE3 confirmation bound to both link identities and
+/// fresh nonces, and then the device whose vault loses `dp_lr_beats` joins the other's vault with
+/// the pairing join, bundle and commit frames. Sans-IO.
 namespace db_p2p
 
 pub const DP_PROTO_LEGACY: str = "deadbolt-legacy/1"
 pub const DP_LR_SLOTS: u64 = 8u64
-pub const DP_LR_BUCKET_SECS: u64 = 21600u64
-priv const DP_LR_LOOKUP_DOMAIN: str = "deadbolt.v1.legacy-rdv-lookup"
+priv const DP_LR_TOKEN_DOMAIN: str = "deadbolt.v1.legacy-rdv-token"
 priv const DP_LR_MAC_DOMAIN: str = "deadbolt.v1.legacy-rdv-mac"
 priv const DP_LR_HELLO: u8 = 0x30u8
 priv const DP_LR_PROOF: u8 = 0x31u8
@@ -28,23 +28,28 @@ pub struct LrDesc {
     pub created_at: u64
 }
 
-/// Lookup keypair for `slot` in the 6-hour bucket `bucket` (BLAKE3, no KDF stretching: the secret
-/// is a 256-bit key).
-pub fn dp_lr_lookup_key(secret: [u8; 32], bucket: u64, slot: u64) -> p2p_pair.LookupKey needs { crypto.Crypto } fails { db_crypto.CryptoError } {
-    let m = std.bytes.Bytes.with_capacity(48u64)
-    defer m.zeroize()
-    m.push_bytes(secret)
-    m.push_u64_le(bucket)
-    m.push_u64_le(slot)
-    let seed = db_crypto.blake3_derive_key(DP_LR_LOOKUP_DOMAIN, m.view_of())?
-    let pub_key = db_crypto.ed25519_public(seed)
-    p2p_pair.LookupKey { bucket, seed, pub_key, key_hash: p2p_pair.mp_lookup_key_hash(pub_key) }
+/// Rendezvous keys for `slot`: token = HKDF-SHA-256(salt "deadbolt.v1.legacy-rdv-token",
+/// ikm secret, info "deadbolt.v1.legacy-rdv-token" || u64_le(slot), 16), then the
+/// `opencode-pair-token/1` key schedule. Only holders of the old vault's current epoch key get them.
+pub fn dp_lr_keys(secret: [u8; 32], slot: u64) -> p2p_pair.TokenKeys needs { crypto.Crypto } fails { db_crypto.CryptoError } {
+    let prk = db_crypto.hkdf_sha256_extract(std.bytes.of_str(DP_LR_TOKEN_DOMAIN).view_of(), secret)
+    defer db_crypto.wipe_bytes(mut prk)
+    let info = std.bytes.Bytes.with_capacity(40u64)
+    info.push_str(DP_LR_TOKEN_DOMAIN)
+    info.push_u64_le(slot)
+    let okm = db_crypto.hkdf_sha256_expand(prk, info.view_of(), 16u64)?
+    let token: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { token[i] = okm[i] }
+    db_crypto.wipe_bytes(mut okm)
+    defer db_crypto.wipe_bytes(mut token)
+    match try { p2p_pair.mp_derive_token_keys_bytes(token)? } {
+        .Ok(k) => k,
+        .Err(_) => fail db_crypto.CryptoError.BadParam,
+    }
 }
 
 /// The slot a device publishes in (spreads devices so they rarely overwrite each other).
 pub fn dp_lr_slot_for(device_pub: [u8; 32]) -> u64 { device_pub[0].to_u64() % DP_LR_SLOTS }
-
-pub fn dp_lr_bucket(unix_secs: u64) -> u64 { unix_secs / DP_LR_BUCKET_SECS }
 
 /// True when vault `a` should absorb vault `b`: more active members, then made earlier, then the
 /// smaller vault id.
@@ -153,7 +158,7 @@ pub fn dp_lr_peer_desc(s: LegacyRdv) -> LrDesc { s.peer_desc }
 /// True when the session finished (merged, same vault, or failed).
 pub fn dp_lr_done(s: LegacyRdv) -> bool { s.stage == .Finished }
 
-/// Splits `bundle` into bundle frames (same layout as four-word pairing).
+/// Splits `bundle` into bundle frames (same layout as device pairing).
 pub fn dp_lr_bundle_frames(bundle: [u8]) -> Vec<Vec<u8>> { dp_pair_bundle_frames(bundle) }
 
 pub fn dp_lr_commit_frame() -> Vec<u8> { [DP_LR_COMMIT] }

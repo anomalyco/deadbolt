@@ -53,11 +53,6 @@ pub fn nh_rand64() -> [u8; 64] needs { std.sys.Random } fails { CliError } {
     out
 }
 
-pub fn nh_rand96() -> [u8; 96] needs { std.sys.Random } fails { CliError } {
-    let out: [u8; 96] = [0u8; 96]
-    nh_rand_fill(mut out)?
-    out
-}
 
 /// Relay URL: `--relay` flag, else `DEADBOLT_RELAY`, else production `p2p.anoma.ly`.
 pub fn nh_relay_url(flag: Option<str>) -> str needs { std.sys.Env } {

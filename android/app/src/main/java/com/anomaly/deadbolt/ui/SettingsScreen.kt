@@ -208,7 +208,7 @@ fun SettingsScreen(
             deleting = null
         }, onDismiss = { deleting = null })
     }
-    state.pairing?.let { PairingDialog(it, onCancel = { controller.cancelPairing() }) }
+    state.pairing?.let { PairingDialog(it, onCopy = { code -> controller.copySecret(code, "Pairing code") }, onCancel = { controller.cancelPairing() }) }
     if (joining) JoinVaultDialog(busy = state.busy, onJoin = { code, name ->
         controller.joinVault(code, name)
         joining = false
@@ -298,9 +298,9 @@ private fun DeleteVaultDialog(vault: MobileVaultInfo, busy: Boolean, onDelete: (
     )
 }
 
-/** The four words the other device types; this one waits for it until Cancel. */
+/** The pairing code the other device pastes; this one waits for it until Cancel. */
 @Composable
-private fun PairingDialog(pairing: PairingUi, onCancel: () -> Unit) {
+private fun PairingDialog(pairing: PairingUi, onCopy: (String) -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = {},
         containerColor = SurfaceDark,
@@ -308,7 +308,7 @@ private fun PairingDialog(pairing: PairingUi, onCancel: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "On the other device choose Join a vault and type these words. They work once.",
+                    "On the other device choose Join a vault and paste this code. It works once.",
                     color = TextMuted,
                     fontSize = 13.sp,
                 )
@@ -320,12 +320,13 @@ private fun PairingDialog(pairing: PairingUi, onCancel: () -> Unit) {
                     }
                 } else {
                     Text(
-                        PairingCode.display(code),
+                        code,
                         color = TextPrimary,
-                        fontSize = 22.sp,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
                     )
+                    TextButton(onClick = { onCopy(code) }) { Text("Copy code", color = TextPrimary) }
                     Text("Waiting for your other device…", color = TextMuted, fontSize = 12.sp)
                 }
             }
@@ -365,7 +366,7 @@ private fun LegacyImportDialog(busy: Boolean, onImport: (String) -> Unit, onDism
     )
 }
 
-/** Another device's four-word code, and what to call the vault here. */
+/** Another device's pairing code, and what to call the vault here. */
 @Composable
 private fun JoinVaultDialog(busy: Boolean, onJoin: (String, String) -> Unit, onDismiss: () -> Unit) {
     var code by remember { mutableStateOf("") }
@@ -376,12 +377,12 @@ private fun JoinVaultDialog(busy: Boolean, onJoin: (String, String) -> Unit, onD
         title = { Text("Join a vault", color = TextPrimary) },
         text = {
             Column {
-                Text("On the other device choose Add a device, then type its four words here.", color = TextMuted, fontSize = 13.sp)
+                Text("On the other device choose Add a device, then paste its pairing code here.", color = TextMuted, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
                 DeadboltTextField(
                     value = code,
                     onValueChange = { code = it },
-                    label = "Four words",
+                    label = "Pairing code",
                     enabled = !busy,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
                 )

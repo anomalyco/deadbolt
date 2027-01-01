@@ -12,7 +12,7 @@ import java.io.File
  *
  * Sync and pairing run over blood-p2p (relay p2p.anoma.ly by default): [sync] dials every
  * other member for one round, [listen] answers their rounds while the app is open, and
- * [hostPairing] shows a four-word code another device joins with [joinVault].
+ * [hostPairing] shows a pairing code another device joins with [joinVault].
  */
 class MobileSession private constructor(
     private val handle: String,
@@ -185,7 +185,7 @@ class MobileSession private constructor(
 
     /**
      * Hosts one pairing for [vaultId]: blocks until another device joins with the
-     * four-word code ([pairingCode] has it within a second or two), the pairing is
+     * pairing code ([pairingCode] has it within a second or two), the pairing is
      * cancelled ([cancelPairing] throws [MobileException.Cancelled] here), or it times out.
      */
     fun hostPairing(vaultId: String, pairing: MobilePairing, relay: String = "", timeoutMs: Long = 300_000): String {
@@ -204,7 +204,7 @@ class MobileSession private constructor(
         return msg
     }
 
-    /** The host's four-word code, or null until the relay has it. Safe from any thread. */
+    /** The host's pairing code, or null until the relay has it. Safe from any thread. */
     fun pairingCode(pairing: MobilePairing): String? =
         (Core.mobile("pair_poll", mapOf("pair" to pairing.handle)) as JSONObject).optString("code", "").ifBlank { null }
 

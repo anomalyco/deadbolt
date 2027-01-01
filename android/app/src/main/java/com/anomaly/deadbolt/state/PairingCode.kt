@@ -1,15 +1,20 @@
 package com.anomaly.deadbolt.state
 
-/** Four-word pairing codes as people type and read them. The core takes `a-b-c-d`. */
+/**
+ * The 22-character pairing code another device shows (`opencode-pair-token/1`), pasted on its
+ * own or at the end of a link (`#<code>` or `/<code>`). Case matters. The core parses it again.
+ */
 object PairingCode {
-    private val SPLIT = Regex("[\\s\\-_.,]+")
+    private const val LENGTH = 22
+    private val TOKEN = Regex("[A-Za-z0-9_-]{21}[AQgw]")
 
-    fun words(raw: String): List<String> = raw.trim().lowercase().split(SPLIT).filter { it.isNotEmpty() }
+    fun normalize(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.contains('/')) return trimmed
+        val hash = trimmed.lastIndexOf('#')
+        if (hash >= 0 && hash + 1 < trimmed.length) return trimmed.substring(hash + 1)
+        return trimmed.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
+    }
 
-    fun isValid(raw: String): Boolean = words(raw).let { w -> w.size == 4 && w.all { it.all(Char::isLetter) } }
-
-    fun normalize(raw: String): String = words(raw).joinToString("-")
-
-    /** Spaces read better than dashes on screen. */
-    fun display(code: String): String = code.replace('-', ' ')
+    fun isValid(raw: String): Boolean = raw.length <= 512 && normalize(raw).let { it.length == LENGTH && TOKEN.matches(it) }
 }

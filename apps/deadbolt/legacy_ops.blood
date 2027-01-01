@@ -1,6 +1,6 @@
 /// Finding and bringing over an old Rust Deadbolt vault (prefix `lgo_`): where the old app kept its
 /// data on each platform, `deadbolt import --legacy`, `deadbolt legacy detect|listen`, and a
-/// four-word `pair join` into an imported vault, which merges instead of failing.
+/// `pair join` into an imported vault, which merges instead of failing.
 namespace deadbolt
 
 pub const LGO_PROMPT: str = "Found your Deadbolt vault. Enter your old passphrase to bring it over."
@@ -189,7 +189,7 @@ pub fn lgo_pair_join_merge(vault_dir: str, code_in: str, relay_flag: Option<str>
     defer pw_buf.zeroize()
     let sk: [u8; 32] = hx_read_secret_key()?
     defer db_crypto.wipe_bytes(mut sk)
-    let .Some(code) = db_p2p.dp_pair_parse_code(code_in) else { fail CliError.Usage }
+    let .Some(token) = db_p2p.dp_pair_parse_token(code_in) else { fail CliError.Usage }
     let u = vo_unlock(vault_dir, std.slice.to_vec(pw_buf.view_of()), sk)?
     defer vo_wipe_unlocked(mut u)
     let .Some(origin) = lgs_load(vault_dir, u.ed_seed)? else { fail CliError.Exists }
@@ -197,7 +197,7 @@ pub fn lgo_pair_join_merge(vault_dir: str, code_in: str, relay_flag: Option<str>
     lgm_prepare_join(vault_dir)?
     std.sys.Stdio.eprintln("this vault came from an old Deadbolt vault: joining and merging its items")
     let h = nh_open(nh_relay_url(relay_flag), u.ed_seed, use_udp, true)?
-    let res = try { pp_join_loop(mut h, lgm_join_dir(vault_dir), code, u.ed_seed, u.kem_sk, u.noise_sk, pw_buf.view_of(), timeout_ms)? }
+    let res = try { pp_join_loop(mut h, lgm_join_dir(vault_dir), token, u.ed_seed, u.kem_sk, u.noise_sk, pw_buf.view_of(), timeout_ms)? }
     nh_close(move h)
     let sk_hex = match res { .Ok(v) => v, .Err(e) => fail e }
     let n = lgm_finish(vault_dir, u, pw_buf.view_of(), sk_hex, origin, origin.created_at)?

@@ -713,7 +713,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .SyncNow => sync_request(mut s, mut c),
 
-        .PairCode(v) => s.pair.code = std.text.ascii_lower_str(v),
+        .PairCode(v) => s.pair.code = v,
         .PairName(v) => s.pair.name = v,
         .PairPassword(v) => s.pair.password = v,
         .PairStart => {

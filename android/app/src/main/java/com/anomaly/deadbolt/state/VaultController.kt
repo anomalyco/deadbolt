@@ -94,7 +94,7 @@ class VaultController(internal val app: Application) {
 
     /**
      * First run on a second device: sets up this device's passphrase, then joins the vault
-     * another device is hosting with its four-word [code].
+     * another device is hosting with its pairing [code].
      */
     fun joinFirstVault(code: String, deviceName: String, passphrase: String) = launchAction {
         val s = withContext(Dispatchers.IO) {

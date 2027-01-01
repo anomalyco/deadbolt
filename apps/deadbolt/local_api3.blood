@@ -231,7 +231,7 @@ pub fn la_session_copy(sess: LaSession) -> LaSession {
     LaSession { vault_dir: sess.vault_dir.clone(), unlocked: sess.unlocked.clone(), bootstrap_key: move key }
 }
 
-/// Hosts one four-word pairing over blood-p2p. The passphrase and secret key come from
+/// Hosts one token pairing over blood-p2p. The passphrase and secret key come from
 /// the caller's Env (the new device needs the secret key).
 pub fn la_pair_host_once(
     sess: LaSession, relay_url: str, code: str, timeout_ms: u64,
@@ -242,7 +242,7 @@ pub fn la_pair_host_once(
     "Paired"
 }
 
-/// Joins a vault with a four-word code and registers the vault under name if non-empty.
+/// Joins a vault with a pairing code and registers the vault under name if non-empty.
 /// The new device's secret key is printed as "secret_key: <hex>".
 pub fn la_pair_join_once(
     vault_dir: str, name: str, password: str, code: str, relay_url: str,

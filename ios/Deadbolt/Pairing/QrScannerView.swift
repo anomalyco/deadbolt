@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 
 /// The camera, full-bleed, reading a join code's QR code (another device's
-/// four words or a Mac's `dbjoin1:` invite), with every camera state
+/// pairing code or a Mac's `dbjoin1:` invite), with every camera state
 /// handled: asking, denied, missing (the Simulator), and typing the code
 /// instead.
 struct QrScannerSheet: View {

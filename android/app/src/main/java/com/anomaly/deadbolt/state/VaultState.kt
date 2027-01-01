@@ -50,5 +50,5 @@ data class VaultUiState(
     val autofillReady: Boolean get() = biometricEnrolled && vaults.isNotEmpty()
 }
 
-/** "Add a device": the four words the other device types, while this one waits for it. */
+/** "Add a device": the pairing code the other device pastes, while this one waits for it. */
 data class PairingUi(val vaultName: String, val code: String? = null)

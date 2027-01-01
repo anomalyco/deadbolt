@@ -1,5 +1,5 @@
 /* Live pairing + sync test for the mobile C ABI against the deadbolt CLI over blood-p2p.
- * A CLI vault hosts a four-word code, the mobile core joins it (vault_join), syncs the
+ * A CLI vault hosts a pairing code, the mobile core joins it (vault_join), syncs the
  * CLI's item down while `deadbolt listen` runs, writes an item and syncs it back up.
  * Usage: live_test <scratch-dir> <deadbolt-cli>   (exit 0 on success)
  * DEADBOLT_RELAY (prod, dev or a ws(s):// URL) picks the relay for both sides. */

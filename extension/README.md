@@ -19,7 +19,7 @@ messaging host: the vault is the extension's own, encrypted in `chrome.storage.l
 
 The extension is a full Deadbolt device: the popup runs `apps/deadbolt-wasm`'s device (the same
 `deadbolt` library as the CLI) on an in-memory volume, persisted as one sealed archive in
-`chrome.storage.local`. Create a vault, or join one you have with the four-word code another device
+`chrome.storage.local`. Create a vault, or join one you have with the pairing code another device
 shows (blood-p2p, relay `p2p.anoma.ly`); unlock (the secret key is remembered on this device; the
 unlock key is kept in `chrome.storage.session` and wiped after 15 minutes or when the OS locks);
 search, item detail with copy and TOTP, generator, add/edit/delete; fill the active tab's top-frame

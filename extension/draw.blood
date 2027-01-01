@@ -71,10 +71,10 @@ priv fn draw_join(s: State, mut v: web.View<Msg>) {
     v.form("pair", "#", { move _f => .PairStart }) { v =>
         v.class("card stack")
         v.h2(class: "card-title") { v => v.text("Join a vault you already have") }
-        v.p(class: "muted") { v => v.text("On a device that has your vault, choose Pair. Enter the four words it shows.") }
+        v.p(class: "muted") { v => v.text("On a device that has your vault, choose Add device. Paste the pairing code it shows.") }
         v.label(class: "field") { v =>
-            v.span(class: "label") { v => v.text("Four-word code") }
-            v.field("pair-code", "Four-word code", s.pair.code, placeholder: "violin-garden-tiger-lamp", autocomplete: "off") { move x => .PairCode(move x) }
+            v.span(class: "label") { v => v.text("Pairing code") }
+            v.field("pair-code", "Pairing code", s.pair.code, placeholder: "Paste the code from your other device", autocomplete: "off") { move x => .PairCode(move x) }
         }
         v.label(class: "field") { v =>
             v.span(class: "label") { v => v.text("Name this browser") }

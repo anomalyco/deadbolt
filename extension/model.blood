@@ -91,7 +91,7 @@ pub struct Kit {
     pub recovery_words: str = ""
 }
 
-/// Joining another device's vault with its four-word code.
+/// Joining another device's vault with its pairing code.
 @derive(Eq, Show, Default)
 pub struct Pairing {
     pub code: str = ""

@@ -616,7 +616,7 @@
     "2. **Devices › Add device**" : {
 
     },
-    "2. Run `deadbolt devices add`" : {
+    "2. Run `deadbolt pair host`" : {
 
     },
     "2FA" : {
@@ -1755,9 +1755,6 @@
 
     },
     "unknown error" : {
-
-    },
-    "violin garden tiger lamp" : {
 
     },
     "“%@”" : {

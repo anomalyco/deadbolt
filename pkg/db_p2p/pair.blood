@@ -1,7 +1,9 @@
-/// Four-word device onboarding over `deadbolt-pair/1` (prefix `dp_ph_` host, `dp_pj_` joiner):
-/// `opencode-pair/1` SPAKE2 + MAC'd enrollment binds the joiner's Ed25519 identity to the code,
-/// then the joiner sends its vault keys and the host returns the onboarding bundle. Every frame
-/// rides one `p2p_conn` stream pinned to both identities. Pure sans-IO.
+/// Device onboarding over `deadbolt-pair/2` (prefix `dp_ph_` host, `dp_pj_` joiner): the host
+/// shows a one-time 22-character pairing token; the joiner's first frame is an
+/// `opencode-pair-token/1` `TokenReq` (its Ed25519 link identity proven under the token) and the
+/// host answers with a `TokenResp` signed by its own identity. The joiner then sends its vault keys
+/// and the host returns the onboarding bundle. Every frame rides one `p2p_conn` stream pinned to
+/// both identities. Pure sans-IO.
 namespace db_p2p
 
 pub const DP_PAIR_ROLE: str = "deadbolt"
@@ -11,32 +13,18 @@ priv const DP_PJ_COMMIT: u8 = 0x12u8
 priv const DP_PJ_MAX_BUNDLE: u64 = 4 * 1024 * 1024u64
 priv const DP_PJ_BUNDLE_CHUNK: u64 = 60000u64
 
-/// Fresh four-word code from 6 random bytes (44 bits used).
-pub fn dp_pair_new_code(entropy: [u8; 6]) -> str { p2p_pair.mp_encode_code(entropy) }
+/// Fresh pairing token (canonical 22-character base64url) from 16 random bytes.
+pub fn dp_pair_new_token(entropy: [u8; 16]) -> str { p2p_pair.mp_encode_token(entropy) }
 
-/// Normalizes user input (any case, spaces or dashes, or a URL ending in the code).
-pub fn dp_pair_parse_code(input: str) -> Option<str> {
-    match try { p2p_pair.mp_parse_code(input)? } { .Ok(c) => .Some(c), .Err(_) => .None }
+/// Canonical token from user input (the bare token, surrounding whitespace, or a URL ending in
+/// `#<token>` or `/<token>`).
+pub fn dp_pair_parse_token(input: str) -> Option<str> {
+    match try { p2p_pair.mp_parse_token(input)? } { .Ok(t) => .Some(p2p_pair.mp_encode_token(t)), .Err(_) => .None }
 }
 
-/// Lookup keypair for `code` in the bucket containing `unix_secs` (Argon2id, 16 MiB).
-pub fn dp_pair_lookup_key(code: str, unix_secs: u64) -> p2p_pair.LookupKey needs { crypto.Crypto } fails { p2p_pair.PairErr } {
-    p2p_pair.mp_derive_lookup_key(code, p2p_pair.mp_lookup_bucket(unix_secs), p2p_pair.mp_lookup_config_default())?
-}
-
-/// The three bucket lookup keys a joiner should query (current, previous, next).
-pub fn dp_pair_lookup_candidates(code: str, unix_secs: u64) -> Vec<[u8; 32]> needs { crypto.Crypto } {
-    let out: Vec<[u8; 32]> = []
-    let b = p2p_pair.mp_lookup_buckets(unix_secs)
-    for i in 0u64..3u64 {
-        let k = try { p2p_pair.mp_derive_lookup_key(code, b[i], p2p_pair.mp_lookup_config_default())? }
-        if k is .Ok(lk) {
-            out.push(lk.pub_key)
-            let w = lk
-            w.wipe()
-        }
-    }
-    out
+/// Rendezvous and handshake keys for `token` (HKDF-SHA-256, no stretching: 128 random bits).
+pub fn dp_pair_keys(token: str) -> p2p_pair.TokenKeys needs { crypto.Crypto } fails { p2p_pair.PairErr } {
+    p2p_pair.mp_derive_token_keys(token)?
 }
 
 /// Joiner's vault device keys (its Ed25519 key is the link identity, so only these travel).
@@ -54,7 +42,7 @@ priv fn dp_pj_join_frame(k: JoinKeys) -> Vec<u8> {
     out.into_vec()
 }
 
-/// Splits `bundle` into `deadbolt-pair/1` bundle frames.
+/// Splits `bundle` into `deadbolt-pair/2` bundle frames.
 pub fn dp_pair_bundle_frames(bundle: [u8]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
     let total = bundle.len()
@@ -88,7 +76,7 @@ priv fn dp_copy32(b: [u8], at: u64) -> [u8; 32] {
 
 pub enum PhNeed {
     None
-    /// The joiner proved the code and sent its keys: build the bundle, then `dp_pair_bundle_frames`.
+    /// The joiner proved the token and sent its keys: build the bundle, then `dp_pair_bundle_frames`.
     Bundle { ed_pk: [u8; 32], keys: JoinKeys, name: str, platform: str }
     /// Joiner stored the bundle.
     Committed
@@ -101,26 +89,37 @@ pub struct PhStep {
 }
 
 @derive(Copy, Eq)
-priv enum PhStage { Hello, Confirm, Enroll, Join, Commit, Finished }
+priv enum PhStage { Req, Join, Commit, Finished }
 
 pub struct PairHost {
-    priv sess: p2p_pair.HostSession
+    priv table: p2p_pair.TokenTable
+    priv id: p2p_pair.TokenPairId
     priv stage: PhStage
     priv peer: [u8; 32]
+    priv host_seed: [u8; 32]
     priv host_pub: [u8; 32]
     priv name: str
     priv platform: str
 }
 
-pub fn dp_ph_new(code: str, lookup_pub: [u8; 32], host_pub: [u8; 32], now_ns: u64) -> PairHost fails { p2p_pair.PairErr } {
-    let sess = p2p_pair.mp_host_new(code, lookup_pub, host_pub, now_ns, p2p_pair.mp_pair_config_default())?
-    PairHost { sess, stage: .Hello, peer: [0u8; 32], host_pub, name: "", platform: "" }
+/// Host session for `token`, valid for `ttl_ns` (0 = the 5-minute default). `host_seed` is the
+/// host's Ed25519 link identity seed; it signs the `TokenResp`.
+pub fn dp_ph_new(token: str, host_seed: [u8; 32], ttl_ns: u64, now_ns: u64) -> PairHost needs { crypto.Crypto } fails { p2p_pair.PairErr } {
+    let table = p2p_pair.mp_token_table_new(1u64)
+    let (id, keys) = p2p_pair.mp_token_table_insert(mut table, token, ttl_ns, now_ns)?
+    keys.wipe()
+    PairHost {
+        table, id, stage: .Req, peer: [0u8; 32], host_seed, host_pub: p2p_core.mc_ed25519_public(host_seed), name: "", platform: "",
+    }
 }
 
-pub fn dp_ph_wipe(mut h: PairHost) { h.sess.wipe() }
+pub fn dp_ph_wipe(mut h: PairHost) {
+    h.table.wipe()
+    db_crypto.wipe_bytes(mut h.host_seed)
+}
 
-/// True once the code has been claimed by a joiner (further offers should be rejected).
-pub fn dp_ph_claimed(h: PairHost) -> bool { h.stage != .Hello }
+/// True once a joiner proved the token (further offers should be rejected).
+pub fn dp_ph_claimed(h: PairHost) -> bool { h.stage != .Req }
 
 pub fn dp_ph_peer(h: PairHost) -> [u8; 32] { h.peer }
 
@@ -128,48 +127,34 @@ priv fn dp_ph_step(move send: Vec<Vec<u8>>, move need: PhNeed) -> PhStep { PhSte
 
 priv fn dp_ph_fail(mut h: PairHost, reason: str) -> PhStep {
     h.stage = .Finished
-    h.sess.wipe()
+    dp_ph_wipe(mut h)
     dp_ph_step([], .Failed { reason: reason.clone() })
 }
 
-/// Feeds one frame from `remote_id`. `rnd` is 96 fresh random bytes (used for `HostHello`).
-pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u8; 96], relay_url: str, now_ns: u64) -> PhStep needs { crypto.Crypto } {
-    if h.stage == .Hello {
-        let y: [u8; 64] = [0u8; 64]
-        let nb: [u8; 32] = [0u8; 32]
-        for i in 0u64..64u64 { y[i] = rnd[i] }
-        for i in 0u64..32u64 { nb[i] = rnd[64u64 + i] }
-        defer db_crypto.wipe_bytes(mut y)
-        let res = try { p2p_pair.mp_host_accept_hello(mut h.sess, remote_id, frame, y, nb, now_ns)? }
-        return match move res {
-            .Ok(reply) => { h.peer = remote_id; h.stage = .Confirm; dp_ph_step([reply], .None) }
-            // A frame that never named this code (wrong lookup, unparsable) leaves it pending.
-            .Err(e) => if e == p2p_pair.PairErr.UnknownLookup || e == p2p_pair.PairErr.InvalidFrame || e == p2p_pair.PairErr.TooLarge { dp_ph_step([], .None) } else { dp_ph_fail(mut h, "pairing failed: $e") },
+/// Feeds one frame from `remote_id`. `rnd` is 64 fresh random bytes (used for the `TokenResp`).
+pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u8; 64], relay_url: str, now_ns: u64) -> PhStep needs { crypto.Crypto } {
+    if h.stage == .Req {
+        let res = try { p2p_pair.mp_token_table_claim_and_verify(mut h.table, frame, now_ns)? }
+        // A request that does not prove the token leaves it pending; only expiry ends the session.
+        let .Ok((id, req)) = move res else {
+            let expired = p2p_pair.mp_token_table_state(h.table, h.id) is .Some(.Expired)
+            return if expired { dp_ph_fail(mut h, "pairing token expired") } else { dp_ph_step([], .None) }
         }
-    }
-    if !db_crypto.ct_eq(remote_id, h.peer) { return dp_ph_step([], .None) }
-    if h.stage == .Confirm {
-        let res = try { p2p_pair.mp_host_recv_confirm(mut h.sess, remote_id, frame, now_ns)? }
-        return match move res {
-            .Ok(reply) => { h.stage = .Enroll; dp_ph_step([reply], .None) }
-            .Err(_) => dp_ph_fail(mut h, "wrong code"),
-        }
-    }
-    if h.stage == .Enroll {
-        let res = try { p2p_pair.mp_host_recv_enroll(mut h.sess, remote_id, frame, now_ns)? }
-        let .Ok(req) = move res else { return dp_ph_fail(mut h, "enrollment rejected") }
+        if !db_crypto.ct_eq(req.ed25519_pub, remote_id) { return dp_ph_fail(mut h, "pairing identity does not match the link") }
         if req.role != DP_PAIR_ROLE { return dp_ph_fail(mut h, "not a deadbolt device") }
+        h.peer = remote_id
         h.name = req.name.clone()
         h.platform = req.platform.clone()
         let resp = p2p_pair.EnrollResp {
             server_pub: h.host_pub, device_id: p2p_core.mc_hex_encode(remote_id[0..8]), assigned_name: req.name.clone(),
             relay_urls: if relay_url.is_empty() { [] } else { [relay_url.clone()] }, server_name: "", ext: [],
         }
-        let out = try { p2p_pair.mp_host_send_enroll_resp(mut h.sess, resp, now_ns)? }
+        let out = try { p2p_pair.mp_token_table_finish_resp(mut h.table, id, h.host_seed, resp, rnd, now_ns)? }
         let .Ok(reply) = move out else { return dp_ph_fail(mut h, "enrollment failed") }
         h.stage = .Join
         return dp_ph_step([reply], .None)
     }
+    if !db_crypto.ct_eq(remote_id, h.peer) { return dp_ph_step([], .None) }
     if h.stage == .Join {
         if frame.len() != 65u64 || frame[0] != DP_PJ_JOIN { return dp_ph_fail(mut h, "bad join message") }
         h.stage = .Commit
@@ -179,6 +164,7 @@ pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u
     if h.stage == .Commit {
         if frame.len() == 1u64 && frame[0] == DP_PJ_COMMIT {
             h.stage = .Finished
+            dp_ph_wipe(mut h)
             return dp_ph_step([], .Committed)
         }
         return dp_ph_step([], .None)
@@ -201,42 +187,32 @@ pub struct PjStep {
 }
 
 @derive(Copy, Eq)
-priv enum PjStage { Hello, Confirm, Enroll, Bundle, Finished }
+priv enum PjStage { Resp, Bundle, Finished }
 
 pub struct PairJoiner {
-    priv sess: p2p_pair.JoinerSession
+    priv sess: p2p_pair.TokenJoiner
     priv stage: PjStage
     priv host_pub: [u8; 32]
-    priv my_pub: [u8; 32]
     priv keys: JoinKeys
-    priv name: str
-    priv platform: str
     priv buf: std.bytes.Bytes
     priv total: u64
 }
 
-/// Starts pairing to `host_pub` (from `pair_found`); returns the joiner and its first frame.
+/// Starts pairing to `host_pub` (from `pair_found`) with the keys of the token the user entered;
+/// returns the joiner and its `TokenReq`. `my_seed` is the joiner's Ed25519 link identity seed and
+/// `rnd` 64 fresh random bytes.
 pub fn dp_pj_start(
-    code: str,
-    lookup_pub: [u8; 32],
-    my_pub: [u8; 32],
+    tk: p2p_pair.TokenKeys,
+    my_seed: [u8; 32],
     host_pub: [u8; 32],
     keys: JoinKeys,
     name: str,
     platform: str,
-    rnd: [u8; 96],
-) -> (PairJoiner, Vec<u8>) fails { p2p_pair.PairErr } {
-    let x: [u8; 64] = [0u8; 64]
-    let na: [u8; 32] = [0u8; 32]
-    for i in 0u64..64u64 { x[i] = rnd[i] }
-    for i in 0u64..32u64 { na[i] = rnd[64u64 + i] }
-    defer db_crypto.wipe_bytes(mut x)
-    let (sess, hello) = p2p_pair.mp_joiner_start(code, lookup_pub, my_pub, host_pub, x, na, p2p_pair.mp_pair_config_default())?
-    let j = PairJoiner {
-        sess, stage: .Hello, host_pub, my_pub, keys, name: name.clone(), platform: platform.clone(),
-        buf: std.bytes.Bytes.new(), total: 0u64,
-    }
-    (j, hello)
+    rnd: [u8; 64],
+) -> (PairJoiner, Vec<u8>) needs { crypto.Crypto } fails { p2p_pair.PairErr } {
+    let req = p2p_pair.EnrollReq { ed25519_pub: p2p_core.mc_ed25519_public(my_seed), role: DP_PAIR_ROLE, name: name.clone(), platform: platform.clone() }
+    let (sess, frame) = p2p_pair.mp_token_joiner_start_keys(tk, my_seed, req, rnd)?
+    (PairJoiner { sess, stage: .Resp, host_pub, keys, buf: std.bytes.Bytes.new(), total: 0u64 }, frame)
 }
 
 pub fn dp_pj_wipe(mut j: PairJoiner) {
@@ -248,32 +224,15 @@ priv fn dp_pj_step(move send: Vec<Vec<u8>>, move need: PjNeed) -> PjStep { PjSte
 
 priv fn dp_pj_fail(mut j: PairJoiner, reason: str) -> PjStep {
     j.stage = .Finished
-    j.sess.wipe()
+    dp_pj_wipe(mut j)
     dp_pj_step([], .Failed { reason: reason.clone() })
 }
 
 pub fn dp_pj_on_frame(mut j: PairJoiner, frame: [u8]) -> PjStep needs { crypto.Crypto } {
-    if j.stage == .Hello {
-        let res = try { p2p_pair.mp_joiner_recv_hello(mut j.sess, j.host_pub, frame)? }
-        return match move res {
-            .Ok(reply) => { j.stage = .Confirm; dp_pj_step([reply], .None) }
-            .Err(_) => dp_pj_fail(mut j, "code verification failed, check the four words"),
-        }
-    }
-    if j.stage == .Confirm {
-        if (try { p2p_pair.mp_joiner_recv_confirm(mut j.sess, j.host_pub, frame)? }) is .Err(_) {
-            return dp_pj_fail(mut j, "host confirmation failed, check the four words")
-        }
-        let req = p2p_pair.EnrollReq { ed25519_pub: j.my_pub, role: DP_PAIR_ROLE, name: j.name.clone(), platform: j.platform.clone() }
-        let out = try { p2p_pair.mp_joiner_send_enroll(mut j.sess, req)? }
-        let .Ok(reply) = move out else { return dp_pj_fail(mut j, "enroll encode failed") }
-        j.stage = .Enroll
-        return dp_pj_step([reply], .None)
-    }
-    if j.stage == .Enroll {
-        if (try { p2p_pair.mp_joiner_recv_enroll_resp(mut j.sess, j.host_pub, frame)? }) is .Err(_) {
-            return dp_pj_fail(mut j, "enrollment rejected by host")
-        }
+    if j.stage == .Resp {
+        let res = try { p2p_pair.mp_token_joiner_finish(mut j.sess, frame)? }
+        let .Ok(resp) = move res else { return dp_pj_fail(mut j, "pairing failed, check the pairing code") }
+        if !db_crypto.ct_eq(resp.server_pub, j.host_pub) { return dp_pj_fail(mut j, "pairing answered by the wrong device") }
         j.stage = .Bundle
         return dp_pj_step([dp_pj_join_frame(j.keys)], .None)
     }

@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Two devices in one JVM pair over the real blood-p2p relay with a four-word code, then
+ * Two devices in one JVM pair over the real blood-p2p relay with a pairing code, then
  * sync items both ways: A listens as the open app does, B dials. Opt-in: DEADBOLT_LIVE_RELAY=prod|dev (or a host) runs it.
  */
 class LivePairSyncTest {

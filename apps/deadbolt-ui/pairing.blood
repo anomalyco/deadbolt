@@ -134,7 +134,7 @@ priv layer DuiPairOutput: std.sys.Stdio needs { DuiPairBridge } {
     fn is_tty(fd: i32) -> bool { let _ = fd; false }
 }
 
-/// The host prints its one-time code on a line such as "pair_code: a-b-c-d".
+/// The host prints its one-time code on a line such as "pair code: <22-character token>".
 priv fn dui_pair_line_code(line: str) -> str {
     for prefix in ["pair code: ", "pair_code: ", "code: "] {
         if line.starts_with(prefix) {
@@ -144,13 +144,9 @@ priv fn dui_pair_line_code(line: str) -> str {
     ""
 }
 
-/// Spaces read better than dashes on screen. Copy keeps the canonical form.
-priv fn dui_code_words(code: str) -> str { code.replace("-", " ") }
-
 /// Display strings are built once here so drawing never allocates.
 priv fn dui_set_pair_code(mut s: AppState, code: str) {
     s.pair_code_display = code.clone()
-    s.pair_words = dui_code_words(code)
     s.pair_cli = if code.len() == 0 { "" } else { "deadbolt pair join --code $code" }
 }
 
@@ -244,7 +240,7 @@ priv fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         dui_pair_unlock_dialog(p, s, mut v)
         return
     }
-    dui_dialog_title(p, mut v, "Add device", "On your other device, choose Join and enter this code.")
+    dui_dialog_title(p, mut v, "Add device", "On your other device, choose Join and paste this code.")
     let ready = s.pair_code_display.len() > 0
     let box = v.open_col("code", ui.Box {
         w: .Fill, h: .Hug, gap: 6.0, align: .Center,
@@ -253,8 +249,8 @@ priv fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_caption(p, mut v, "caption", "Pairing code")
     let code_style = v.style(dui_text_style(p, ui.Font.sized(22.0, DUI_MONO), if ready { .Title } else { .Faint }))
     if !ready { v.text_box("value", "Creating code…", .Fill, .Hug, code_style) }
-    else if s.form.hidden { v.text_box("value", "•••• •••• •••• ••••", .Fill, .Hug, code_style) }
-    else { v.text_box("value", s.pair_words, .Fill, .Hug, code_style) }
+    else if s.form.hidden { v.text_box("value", "••••••••••••••••••••••", .Fill, .Hug, code_style) }
+    else { v.text_box("value", s.pair_code_display, .Fill, .Hug, code_style) }
     v.end(move box)
     if s.is_demo || ready {
         dui_lbl(p, mut v, "status", "Waiting for your other device · single use, expires in 5 minutes", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)

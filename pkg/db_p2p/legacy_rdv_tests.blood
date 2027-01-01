@@ -86,10 +86,11 @@ test "legacy rendezvous: ordering and lookup keys" {
         assert dp_lr_beats(lrt_desc(9u8, 1u32, 1u64), lrt_desc(1u8, 1u32, 2u64))
         assert dp_lr_beats(lrt_desc(1u8, 1u32, 1u64), lrt_desc(2u8, 1u32, 1u64))
         assert !dp_lr_beats(lrt_desc(1u8, 1u32, 1u64), lrt_desc(1u8, 1u32, 1u64))
-        let k1 = dp_lr_lookup_key([1u8; 32], 7u64, 0u64)?
-        let k2 = dp_lr_lookup_key([1u8; 32], 7u64, 1u64)?
-        let k3 = dp_lr_lookup_key([2u8; 32], 7u64, 0u64)?
-        assert !(k1.pub_key == k2.pub_key)
-        assert !(k1.pub_key == k3.pub_key)
+        let k1 = dp_lr_keys([1u8; 32], 0u64)?
+        let k2 = dp_lr_keys([1u8; 32], 1u64)?
+        let k3 = dp_lr_keys([2u8; 32], 0u64)?
+        assert dp_lr_keys([1u8; 32], 0u64)?.lookup_pub == k1.lookup_pub
+        assert !(k1.lookup_pub == k2.lookup_pub)
+        assert !(k1.lookup_pub == k3.lookup_pub)
     }
 }

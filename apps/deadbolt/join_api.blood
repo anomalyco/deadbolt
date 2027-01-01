@@ -1,4 +1,4 @@
-/// Headless joiner side of four-word pairing for hosts that drive `db_p2p` themselves (the
+/// Headless joiner side of token pairing for hosts that drive `db_p2p` themselves (the
 /// browser device in `apps/deadbolt-wasm`): verify and store the onboarding bundle (prefix `ja_`).
 namespace deadbolt
 

@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
  * Sync and pairing through the Blood core over blood-p2p. A sync round dials the other
  * devices after every unlock and on demand; while the app is open and unlocked it also
  * listens, so they can sync with it. "Add a device" hosts one pairing for the selected
- * vault and shows its four-word code while it waits; "Join a vault" types another
+ * vault and shows its pairing code while it waits; "Join a vault" pastes another
  * device's code.
  */
 internal class VaultSyncOps(private val c: VaultController) {

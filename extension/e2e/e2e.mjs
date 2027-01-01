@@ -3,7 +3,7 @@
 // Creates a vault, adds/edits an item, fills a login page, saves/updates logins from submits,
 // creates and signs in with a passkey, and falls back to the browser's WebAuthn. With a CLI
 // (DEADBOLT_CLI, default .build/deadbolt) it also erases the vault, joins a CLI vault with a
-// four-word code over blood-p2p (DEADBOLT_RELAY, default the dev relay) and syncs both ways.
+// pairing code over blood-p2p (DEADBOLT_RELAY, default the dev relay) and syncs both ways.
 // E2E_NO_NET=1 skips that part. Sync must run over a direct WebRTC DataChannel (offscreen document);
 // with E2E_UDP_BLOCKED=1 Chromium gets no UDP for WebRTC and sync must fall back to the relay.
 // E2E_ONLY_SYNC=1 skips the vault UI checks and goes straight to pairing and sync.
@@ -253,7 +253,7 @@ async function pairAndSync() {
     const host = bg(["pair", "host", "--relay", RELAY, "--yes"]);
     const end = Date.now() + 60000;
     let code;
-    while (!(code = host.out.match(/\b([a-z]+[- ][a-z]+[- ][a-z]+[- ][a-z]+)\b/)?.[1])) {
+    while (!(code = host.out.match(/pair code: ([A-Za-z0-9_-]{22})/)?.[1])) {
       if (Date.now() > end || host.exitCode !== null) throw new Error("no pairing code from the CLI:\n" + host.out);
       await sleep(200);
     }
@@ -264,7 +264,7 @@ async function pairAndSync() {
     if (await evaluate(p.s, "__text().includes('Pairing failed')")) throw new Error("pairing failed: " + await evaluate(p.s, "document.getElementById('pair-status')?.textContent"));
     await evaluate(p.s, "__click('I saved it')");
     await waitFor(p.s, "__text().includes('+ New')");
-    ok("join a CLI vault with its four-word code (blood-p2p)");
+    ok("join a CLI vault with its pairing code (blood-p2p)");
     for (let i = 0; i < 100 && host.exitCode === null; i++) await sleep(200);
 
     // The CLI listens; the browser pulls its item, then pushes one of its own.

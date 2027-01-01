@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// First run's Join, as the desktop's: the four words another device's Add
-/// device (or `deadbolt devices add`) shows, typed, pasted or scanned, or
+/// First run's Join, as the desktop's: the pairing code another device's Add
+/// device (or `deadbolt pair host`) shows, typed, pasted or scanned, or
 /// a Mac's `dbjoin1:` QR code. The pairing runs here, before anything is
 /// saved: the vault arrives and waits in memory while this iPhone's
-/// passphrase is chosen. A failed join stays here, its words kept, with one
+/// passphrase is chosen. A failed join stays here, its code kept, with one
 /// line saying why.
 struct FirstJoinView: View {
     @Environment(AppModel.self) private var model
@@ -68,7 +68,7 @@ struct FirstJoinView: View {
                     Text("2. **Devices › Add device**")
                 case .cli:
                     Text("1. Open a terminal on a machine with your vault")
-                    Text("2. Run `deadbolt devices add`")
+                    Text("2. Run `deadbolt pair host`")
                 }
             }
             .font(.subheadline)
@@ -114,10 +114,10 @@ struct FirstJoinView: View {
                 case let .invite(payload)?:
                     invite = payload
                     join(.invite(payload))
-                case let .words(words)?:
+                case let .token(token)?:
                     invite = nil
-                    code = words
-                    join(.words(words))
+                    code = token
+                    join(.token(token))
                 case nil:
                     issue = PairingIssue(message: String(localized: "That isn't a Deadbolt code."))
                 }
@@ -131,7 +131,7 @@ struct FirstJoinView: View {
     }
 
     private var field: some View {
-        TextField("violin garden tiger lamp", text: $code)
+        TextField("Pairing code", text: $code)
             .font(.code())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -152,7 +152,7 @@ struct FirstJoinView: View {
                 if shaped != typed { code = shaped }
                 if issue?.retryable == false { issue = nil }
                 // A whole code arriving at once in an empty field is a paste: join at once.
-                if before.isEmpty, case let .words(words)? = JoinCode.parse(typed) { join(.words(words)) }
+                if before.isEmpty, case let .token(token)? = JoinCode.parse(typed) { join(.token(token)) }
             }
             .privacySensitive()
             .accessibilityLabel("Code")

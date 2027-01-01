@@ -39,7 +39,7 @@
     {
       "id": "legacy-rendezvous-tip",
       "area": "apps/deadbolt legacy_net, pkg/db_legacy",
-      "gap": "Automatic merging keys off the old vault's current (clean-tip) epoch, so a device that missed the old vault's last rotation (or was removed) never meets the others; it needs a four-word pair join. Old vaults with a forked membership log are refused (LgError.Unsupported)."
+      "gap": "Automatic merging keys off the old vault's current (clean-tip) epoch, so a device that missed the old vault's last rotation (or was removed) never meets the others; it needs a `pair join` with a pairing code. Old vaults with a forked membership log are refused (LgError.Unsupported)."
     }
   ]
 }

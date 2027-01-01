@@ -65,19 +65,19 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild, mut ios: std.sys.IoC
     let gh = e2_run(a, ["add", "--title", "GitHub", "--username", "alice", "--password", "gh-1", "--url", "https://github.com"])?.trim()
     e2_ok("A: create vault, add GitHub")
 
-    // Pair B and the browser with four-word codes.
+    // Pair B and the browser with pairing codes.
     let (hb, code_b) = e2_pair_host(a, "pair-b")?
     let join = e2_run(b, ["pair", "join", "--code", code_b.clone()])?
     b.secret = e2_field(join, "secret_key")?
     let _ = e2_wait_log(a, "pair-b", "paired", 30_000u64)?
     e2_stop(a, hb)
-    e2_ok("B ($b_where): pair join with A's four-word code")
+    e2_ok("B ($b_where): pair join with A's pairing code")
     if config.browser {
         let (hw, code_w) = e2_pair_host(a, "pair-w")?
         let _ = e2_br(mut br, "{\"cmd\":\"pair\",\"code\":${e2_js(code_w)},\"password\":\"browser-pw-1\",\"relay\":${e2_js(relay)}}")?
         let _ = e2_wait_log(a, "pair-w", "paired", 30_000u64)?
         e2_stop(a, hw)
-        e2_ok("browser: pair with A's four-word code")
+        e2_ok("browser: pair with A's pairing code")
     }
     let mi = Mob { name: "iOS", session: "", vault: "" }
     let ma = Mob { name: "Android", session: "", vault: "" }
@@ -92,7 +92,7 @@ pub fn e2_scenario(config: Config, mut br: std.sys.IoChild, mut ios: std.sys.IoC
         ma = e2_mb_join(mut android, "Android", std.path.join(config.work, "android"), code_a, relay)?
         let _ = e2_wait_log(a, "pair-android", "paired", 30_000u64)?
         e2_stop(a, ha)
-        e2_ok("iOS core and Android core: join with A's four-word codes")
+        e2_ok("iOS core and Android core: join with A's pairing codes")
     }
 
     // Items added on B and in the browser reach every device (A listens).

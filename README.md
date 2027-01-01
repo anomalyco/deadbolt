@@ -1,6 +1,6 @@
 # Deadbolt
 
-A local-first password manager written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). No accounts: each device holds the vault, devices pair with a four-word code and sync peer-to-peer over [blood-p2p](https://github.com/anomalyco/blood-p2p) (relay `wss://p2p.anoma.ly/ws`, dev `wss://p2p.dev.anoma.ly/ws`). An optional blind node (`deadbolt node`) keeps a ciphertext-only copy.
+A local-first password manager written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). No accounts: each device holds the vault, devices pair with a one-time 22-character pairing code and sync peer-to-peer over [blood-p2p](https://github.com/anomalyco/blood-p2p) (relay `wss://p2p.anoma.ly/ws`, dev `wss://p2p.dev.anoma.ly/ws`). An optional blind node (`deadbolt node`) keeps a ciphertext-only copy.
 
 Targets: macOS, Linux and Windows (CLI + desktop app), Chrome extension, iOS, Android.
 
@@ -14,7 +14,7 @@ Targets: macOS, Linux and Windows (CLI + desktop app), Chrome extension, iOS, An
 | `pkg/db_vault` | Vault model: ids, signed `EpochManifest` chain, split `Overview`/`Detail` items, DVV/MVR/OR-Set CRDTs, signed delta log, templates, Padmé padding, RS(24,20) recovery words, CSV/1PUX import, export, health, passkeys. |
 | `pkg/db_store` | On-disk store: WAL, compacted packs, signed local heads, ciphertext-addressed objects. The only core package that touches `std.sys.Fs`. |
 | `pkg/db_sync` | Sync messages and wire codec, 16-ary RBSR, blind-node state, epoch handoff store, ask/approve messages, Send links. |
-| `pkg/db_p2p` | Sans-IO blood-p2p glue: relay signaling, links, `deadbolt-sync/1` and `deadbolt-pair/1` engines. |
+| `pkg/db_p2p` | Sans-IO blood-p2p glue: relay signaling, links, `deadbolt-sync/1`, `deadbolt-pair/2` and legacy rendezvous engines. |
 | `pkg/db_legacy` | Read-only reader for the old Rust app's data folders (tag `rust-final`); format in [`pkg/db_legacy/FORMAT.md`](pkg/db_legacy/FORMAT.md), fixtures in `pkg/db_legacy/fixtures`. |
 | `pkg/db_broker` | Agent capability broker behind `deadbolt mcp` (no raw-secret export). |
 | `pkg/db_mobile`, `pkg/db_ffi`, `pkg/db_ffi_ios` | Mobile core (keyring, items, viewer, pairing, sync) behind one JSON call; `db_ffi` is the cdylib (Android via JNA), `db_ffi_ios` the iOS staticlib (`DeadboltCore.xcframework`). |
@@ -53,8 +53,8 @@ export DEADBOLT_VAULT=./v DEADBOLT_PASSWORD="correct horse battery staple" DEADB
 ID=$(deadbolt add --title GitHub --username alice --password s3cret --url https://github.com)
 deadbolt list; deadbolt get "$ID"; deadbolt edit "$ID" --password n3w; deadbolt delete "$ID"
 
-deadbolt pair host                        # prints a four-word code
-deadbolt pair join --vault ./v2 --code "w w w w"
+deadbolt pair host                        # prints a one-time pairing code
+deadbolt pair join --vault ./v2 --code <CODE>
 deadbolt listen                           # serve this vault's other devices
 deadbolt sync                             # sync with them (relay first, direct UDP when possible)
 deadbolt node --data ./node --print-id    # blind node; then: deadbolt sync --node <NODE_ID>

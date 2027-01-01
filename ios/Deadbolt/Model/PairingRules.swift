@@ -38,7 +38,7 @@ struct PairingLink: Identifiable, Equatable, Sendable {
         return "\(scheme):\(body)"
     }
 
-    private static func isBase64URL(_ scalar: Unicode.Scalar) -> Bool {
+    static func isBase64URL(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
         case "A"..."Z", "a"..."z", "0"..."9", "-", "_": true
         default: false
@@ -70,45 +70,43 @@ struct PairingLink: Identifiable, Equatable, Sendable {
     }
 }
 
-/// What a scanned or typed join code is: another device's four words
-/// (`deadbolt/pair/4`, joined over iroh) or a desktop's `dbjoin1:` QR invite.
+/// What a scanned or typed join code is: another device's 22-character
+/// pairing code (`opencode-pair-token/1`, or a link ending in `#<code>` or
+/// `/<code>`) or a desktop's `dbjoin1:` QR invite.
 enum JoinCode: Equatable {
-    case words(String)
+    case token(String)
     case invite(String)
 
-    static let wordCount = 4
+    static let tokenLength = 22
 
-    /// Any scanned or typed text: an invite, or four words separated by
-    /// spaces or hyphens, in any case. Nil for anything else.
+    /// Any scanned or typed text: an invite, or a pairing code (case matters)
+    /// on its own or at the end of a link. Nil for anything else. The core
+    /// parses the code again.
     static func parse(_ raw: String) -> JoinCode? {
         if let invite = PairingLink.normalize(raw) { return .invite(invite) }
-        guard raw.utf8.count <= 256 else { return nil }
-        let words = raw.lowercased()
-            .split { $0.isWhitespace || $0 == "-" }
-            .map(String.init)
-        guard words.count == wordCount,
-              words.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isLetter } })
-        else { return nil }
-        return .words(words.joined(separator: "-"))
-    }
-
-    /// The four words, spaced for reading: `violin garden tiger lamp`.
-    static func spaced(_ code: String) -> String {
-        code.split(separator: "-").joined(separator: " ")
-    }
-
-    /// The field while typing: lowercase letters, and each run of spaces or
-    /// hyphens becomes one hyphen, so "Violin Garden" reads `violin-garden`.
-    static func typing(_ raw: String) -> String {
-        var shaped = ""
-        for character in raw.lowercased().prefix(256) {
-            if character == "-" || character.isWhitespace {
-                if !shaped.isEmpty, shaped.last != "-" { shaped.append("-") }
-            } else if character.isASCII, character.isLetter {
-                shaped.append(character)
+        guard raw.utf8.count <= 512 else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidate = Substring(trimmed)
+        if trimmed.contains("/") {
+            if let hash = trimmed.lastIndex(of: "#"), trimmed.index(after: hash) < trimmed.endIndex {
+                candidate = trimmed[trimmed.index(after: hash)...]
+            } else {
+                var path = Substring(trimmed)
+                if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = path[..<cut] }
+                while path.hasSuffix("/") { path = path.dropLast() }
+                candidate = path.split(separator: "/").last ?? ""
             }
         }
-        return shaped
+        guard candidate.count == tokenLength,
+              candidate.unicodeScalars.allSatisfy(PairingLink.isBase64URL),
+              let last = candidate.last, "AQgw".contains(last)
+        else { return nil }
+        return .token(String(candidate))
+    }
+
+    /// The field while typing: no whitespace (a code never has any).
+    static func typing(_ raw: String) -> String {
+        String(raw.filter { !$0.isWhitespace }.prefix(512))
     }
 }
 

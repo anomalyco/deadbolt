@@ -1,7 +1,7 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// Add device: a single-use four-word code for the vault and its QR code,
+/// Add device: a single-use pairing code for the vault and its QR code,
 /// inside a ring that drains over its five minutes, then a fresh code. The
 /// device that types or scans it is in, with no approval step: the sheet
 /// says "<name> joined", with a quiet Remove, and closes itself after 3
@@ -115,7 +115,6 @@ struct AddDeviceSheet: View {
     }
 
     private func codeView(_ code: String, left: Double, lifetime: Double) -> some View {
-        let spaced = JoinCode.spaced(code)
         let seconds = Int(left.rounded(.up))
         // The largest square inside the ring, less a margin.
         let qr = ring * 0.62
@@ -137,13 +136,13 @@ struct AddDeviceSheet: View {
                     }
                 }
                 .frame(width: ring, height: ring)
-                Text(spaced)
+                Text(code)
                     .font(.code(.title3, weight: .semibold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Code: \(spaced)")
+            .accessibilityLabel("Code: \(code)")
             .accessibilityValue("Expires in \(seconds / 60) min \(seconds % 60) s")
             .hiddenWhileCaptured(.block)
             Text("On the new device, choose Join a vault.")

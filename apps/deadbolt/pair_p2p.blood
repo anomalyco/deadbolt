@@ -1,6 +1,7 @@
 /// `deadbolt pair host` / `deadbolt pair join` over `blood-p2p` (prefix `pp_`): the host
-/// publishes a four-word code on the relay, the joiner proves it with SPAKE2 on a
-/// `deadbolt-pair/1` link pinned to both device keys, and receives the onboarding bundle.
+/// publishes a one-time pairing token on the relay, the joiner proves it with
+/// `opencode-pair-token/1` on a `deadbolt-pair/2` link pinned to both device keys, and
+/// receives the onboarding bundle.
 namespace deadbolt
 
 pub const PP_DEFAULT_TIMEOUT_MS: u64 = 300_000u64
@@ -35,17 +36,20 @@ priv fn pp_host_loop(
 ) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let ent = nh_rand64()?
-    let e6: [u8; 6] = [ent[0], ent[1], ent[2], ent[3], ent[4], ent[5]]
-    let code = db_p2p.dp_pair_new_code(e6)
-    let lk = try { db_p2p.dp_pair_lookup_key(code, hx_now_secs())? } catch { _ => fail CliError.Crypto }
-    defer lk.wipe()
-    let ph = try { db_p2p.dp_ph_new(code, lk.pub_key, h.pub_key, nh_now_ns())? } catch { _ => fail CliError.Crypto }
+    defer db_crypto.wipe_bytes(mut ent)
+    let e16: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { e16[i] = ent[i] }
+    defer db_crypto.wipe_bytes(mut e16)
+    let token = db_p2p.dp_pair_new_token(e16)
+    let tk = try { db_p2p.dp_pair_keys(token)? } catch { _ => fail CliError.Crypto }
+    defer tk.wipe()
+    let ph = try { db_p2p.dp_ph_new(token, u.ed_seed, pp_secs_to_ns(timeout_ms), nh_now_ns())? } catch { _ => fail CliError.Crypto }
     defer db_p2p.dp_ph_wipe(mut ph)
     let seq: u64 = 1u64
-    nh_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
+    nh_send_text(mut h, db_p2p.dp_sig_pair_publish(tk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
     let last_pub = nh_now_ns()
-    hx_write_out("pair code: $code\n")?
-    std.sys.Stdio.eprintln("on the new device run: deadbolt pair join --code \"$code\"")
+    hx_write_out("pair code: $token\n")?
+    std.sys.Stdio.eprintln("on the new device run: deadbolt pair join --code $token")
     let deadline = nh_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
     let peer: Option<[u8; 32]> = .None
     while nh_now_ns() < deadline {
@@ -54,7 +58,7 @@ priv fn pp_host_loop(
         nh_pump(mut h, 25u64)?
         if nh_now_ns().saturating_sub(last_pub) >= PP_REPUBLISH_NS && !db_p2p.dp_ph_claimed(ph) {
             seq += 1u64
-            nh_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
+            nh_send_text(mut h, db_p2p.dp_sig_pair_publish(tk, seq, PP_PAIR_OPEN, h.pub_key, PP_PUBLISH_TTL))?
             last_pub = nh_now_ns()
         }
         while nh_take_sig(mut h) is .Some(sig) {
@@ -70,7 +74,7 @@ priv fn pp_host_loop(
         }
         let .Some(pk) = peer else { continue }
         while nh_peer_recv(mut h, pk) is .Some(frame) {
-            let st = db_p2p.dp_ph_on_frame(mut ph, pk, frame.view_of(), nh_rand96()?, h.relay_url, nh_now_ns())
+            let st = db_p2p.dp_ph_on_frame(mut ph, pk, frame.view_of(), nh_rand64()?, h.relay_url, nh_now_ns())
             for f in move st.send { let _ = nh_peer_send(mut h, pk, f.view_of()) }
             match move st.need {
                 .None => (),
@@ -127,44 +131,41 @@ pub fn pp_pair_host(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, us
     if res is .Err(e) { fail e }
 }
 
-priv fn pp_lookup(mut h: NhHost, code: str, deadline: u64) -> ([u8; 32], [u8; 32])
+priv fn pp_lookup(mut h: NhHost, lookup_pub: [u8; 32], deadline: u64) -> [u8; 32]
     needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto }
     fails { CliError } {
-    let cands = db_p2p.dp_pair_lookup_candidates(code, hx_now_secs())
-    for c in 0u64..cands.len() {
-        nh_send_text(mut h, db_p2p.dp_sig_pair_lookup(cands[c]))?
-        let answered = false
-        while !answered && nh_now_ns() < deadline {
-            nh_pump(mut h, 25u64)?
-            while nh_take_sig(mut h) is .Some(sig) {
-                match sig {
-                    .PairFound { lookup_pub, peer_key, status, seq, sig: s } => {
-                        if !(lookup_pub == cands[c]) { continue }
-                        answered = true
-                        if !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, s) {
-                            std.sys.Stdio.eprintln("warning: ignoring a pairing record with a bad signature")
-                        } else if status != PP_PAIR_OPEN {
-                            std.sys.Stdio.eprintln("error: this code was already used")
-                            fail CliError.Auth
-                        } else {
-                            return (lookup_pub, peer_key)
-                        }
+    nh_send_text(mut h, db_p2p.dp_sig_pair_lookup(lookup_pub))?
+    let answered = false
+    while !answered && nh_now_ns() < deadline {
+        nh_pump(mut h, 25u64)?
+        while nh_take_sig(mut h) is .Some(sig) {
+            match sig {
+                .PairFound { lookup_pub: lp, peer_key, status, seq, sig: s } => {
+                    if !(lp == lookup_pub) { continue }
+                    answered = true
+                    if !db_p2p.dp_sig_pair_found_ok(lp, seq, status, peer_key, s) {
+                        std.sys.Stdio.eprintln("warning: ignoring a pairing record with a bad signature")
+                    } else if status != PP_PAIR_OPEN {
+                        std.sys.Stdio.eprintln("error: this pairing code was already used")
+                        fail CliError.Auth
+                    } else {
+                        return peer_key
                     }
-                    .Error { .. } => { answered = true }
-                    _ => (),
                 }
+                .Error { .. } => { answered = true }
+                _ => (),
             }
-            while nh_take_offer(mut h) is .Some(o) { nh_reject(mut h, o, .Busy)? }
         }
+        while nh_take_offer(mut h) is .Some(o) { nh_reject(mut h, o, .Busy)? }
     }
-    std.sys.Stdio.eprintln("error: no device is waiting with that code (check the words, or run `deadbolt pair host` again)")
+    std.sys.Stdio.eprintln("error: no device is waiting with that pairing code (check it, or run `deadbolt pair host` again)")
     fail CliError.NotFound
 }
 
 priv fn pp_join_loop(
     mut h: NhHost,
     vault_dir: str,
-    code: str,
+    token: str,
     ed_seed: [u8; 32],
     kem_sk: [u8; 32],
     noise_sk: [u8; 32],
@@ -173,8 +174,10 @@ priv fn pp_join_loop(
 ) -> str needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let deadline = nh_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
-    std.sys.Stdio.eprintln("looking up code...")
-    let (lookup_pub, host_pub) = pp_lookup(mut h, code, deadline)?
+    std.sys.Stdio.eprintln("looking up pairing code...")
+    let tk = try { db_p2p.dp_pair_keys(token)? } catch { _ => fail CliError.Crypto }
+    defer tk.wipe()
+    let host_pub = pp_lookup(mut h, tk.lookup_pub, deadline)?
     nh_dial(mut h, host_pub, db_p2p.DP_PROTO_PAIR)?
     while !nh_peer_connected(h, host_pub) {
         if nh_now_ns() >= deadline || nh_peer_closed(h, host_pub) is .Some(_) {
@@ -185,14 +188,14 @@ priv fn pp_join_loop(
         while nh_take_sig(mut h) is .Some(_) {}
     }
     let mode = nh_peer_mode(h, host_pub)
-    std.sys.Stdio.eprintln("connected ($mode), verifying code...")
+    std.sys.Stdio.eprintln("connected ($mode), verifying pairing code...")
     let keys = db_p2p.JoinKeys { kem_pk: db_crypto.x25519_public(kem_sk), noise_pk: db_crypto.x25519_public(noise_sk) }
     let start = try {
-        db_p2p.dp_pj_start(code, lookup_pub, h.pub_key, host_pub, keys, pp_device_name(), pp_platform(), nh_rand96()?)?
+        db_p2p.dp_pj_start(tk, ed_seed, host_pub, keys, pp_device_name(), pp_platform(), nh_rand64()?)?
     } catch { _ => fail CliError.Crypto }
-    let (pj, hello) = move start
+    let (pj, req) = move start
     defer db_p2p.dp_pj_wipe(mut pj)
-    let _ = nh_peer_send(mut h, host_pub, hello.view_of())
+    let _ = nh_peer_send(mut h, host_pub, req.view_of())
     while nh_now_ns() < deadline {
         nh_pump(mut h, 20u64)?
         while nh_take_sig(mut h) is .Some(_) {}
@@ -229,7 +232,7 @@ priv fn pp_join_loop(
     fail CliError.Timeout
 }
 
-/// Joins with a four-word code and returns the new device's vault secret key (hex).
+/// Joins with a pairing code (token or URL) and returns the new device's vault secret key (hex).
 pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str>, move password: Vec<u8>, timeout_ms: u64, use_udp: bool)
     -> str needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
@@ -238,8 +241,8 @@ pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str
     if pw_buf.len() == 0u64 { fail .Usage }
     let sh = vo_store_handle(vault_dir)?
     if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is .Some(_) { fail .Exists }
-    let .Some(code) = db_p2p.dp_pair_parse_code(code_in) else {
-        std.sys.Stdio.eprintln("error: invalid pairing code (expected four words)")
+    let .Some(token) = db_p2p.dp_pair_parse_token(code_in) else {
+        std.sys.Stdio.eprintln("error: invalid pairing code (expected the 22-character code from the other device)")
         fail CliError.Usage
     }
     let ed_seed = nc_rand_32()?
@@ -250,7 +253,7 @@ pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str
     defer db_crypto.wipe_bytes(mut noise_sk)
     let relay = nh_relay_url(relay_flag)
     let h = nh_open(relay, ed_seed, use_udp, true)?
-    let res = try { pp_join_loop(mut h, vault_dir, code, ed_seed, kem_sk, noise_sk, pw_buf.view_of(), timeout_ms)? }
+    let res = try { pp_join_loop(mut h, vault_dir, token, ed_seed, kem_sk, noise_sk, pw_buf.view_of(), timeout_ms)? }
     nh_close(move h)
     match res {
         .Ok(sk_hex) => sk_hex,

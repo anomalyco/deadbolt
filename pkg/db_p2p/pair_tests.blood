@@ -1,28 +1,33 @@
 namespace db_p2p
 
-priv fn dpt_rnd96(seed: u8) -> [u8; 96] {
-    let r: [u8; 96] = [0u8; 96]
-    for i in 0u64..96u64 { r[i] = seed ^ (i * 7u64 & 0xffu64).to_u8() }
+priv fn dpt_rnd64(seed: u8) -> [u8; 64] {
+    let r: [u8; 64] = [0u8; 64]
+    for i in 0u64..64u64 { r[i] = seed ^ (i * 7u64 & 0xffu64).to_u8() }
     r
 }
 
-test "four-word pairing delivers the bundle to the joiner" {
+priv fn dpt_token(seed: u8) -> str {
+    let e: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { e[i] = seed ^ (i * 13u64 & 0xffu64).to_u8() }
+    dp_pair_new_token(e)
+}
+
+test "token pairing delivers the bundle to the joiner" {
     provide { crypto.Unaudited } {
-        let code = dp_pair_new_code([1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
-        let canon = dp_pair_parse_code(code.upper()) ?? ""
-        assert canon == code
+        let token = dpt_token(1u8)
+        assert token.len() == 22u64
+        assert (dp_pair_parse_token("  $token\n") ?? "") == token
+        assert (dp_pair_parse_token("https://deadbolt.example/pair#$token") ?? "") == token
+        assert dp_pair_parse_token("violin-garden-tiger-lamp") is .None
         let host_seed: [u8; 32] = [11u8; 32]
         let join_seed: [u8; 32] = [22u8; 32]
         let host_pub = p2p_core.mc_ed25519_public(host_seed)
         let join_pub = p2p_core.mc_ed25519_public(join_seed)
-        let lk = dp_pair_lookup_key(code, 1000000u64)?
-        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
-        let cands = dp_pair_lookup_candidates(canon, 1000000u64)
-        assert cands.len() == 3u64
-        assert cands[0] == lk.pub_key
+        let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
+        let tk = dp_pair_keys(token)?
         let keys = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
-        let (joiner, hello) = dp_pj_start(canon, cands[0], join_pub, host_pub, keys, "laptop", "linux", dpt_rnd96(5u8))?
-        let to_host: Vec<Vec<u8>> = [hello]
+        let (joiner, req) = dp_pj_start(tk, join_seed, host_pub, keys, "laptop", "linux", dpt_rnd64(5u8))?
+        let to_host: Vec<Vec<u8>> = [req]
         let bundle: Vec<u8> = []
         for i in 0u64..70000u64 { bundle.push((i % 251u64).to_u8()) }
         let committed = false
@@ -30,7 +35,7 @@ test "four-word pairing delivers the bundle to the joiner" {
         for _ in 0u64..20u64 {
             let to_join: Vec<Vec<u8>> = []
             for f in to_host {
-                let st = dp_ph_on_frame(mut host, join_pub, f.view_of(), dpt_rnd96(9u8), "wss://relay", 1u64)
+                let st = dp_ph_on_frame(mut host, join_pub, f.view_of(), dpt_rnd64(9u8), "wss://relay", 1u64)
                 for s in move st.send { to_join.push(move s) }
                 match st.need {
                     .Bundle { ed_pk, keys: k, name, .. } => {
@@ -64,39 +69,66 @@ test "four-word pairing delivers the bundle to the joiner" {
     }
 }
 
-test "wrong code burns the host session" {
+test "a wrong token or a garbage frame does not burn the token" {
     provide { crypto.Unaudited } {
-        let code = dp_pair_new_code([9u8, 8u8, 7u8, 6u8, 5u8, 4u8])
-        let wrong = dp_pair_new_code([9u8, 8u8, 7u8, 6u8, 5u8, 5u8 ^ 0x80u8])
-        assert code != wrong
-        let host_pub = p2p_core.mc_ed25519_public([1u8; 32])
-        let join_pub = p2p_core.mc_ed25519_public([2u8; 32])
-        let lk = dp_pair_lookup_key(code, 50u64)?
-        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
-        let (joiner, hello) = dp_pj_start(wrong, lk.pub_key, join_pub, host_pub, JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }, "", "", dpt_rnd96(1u8))?
-        let st = dp_ph_on_frame(mut host, join_pub, hello.view_of(), dpt_rnd96(2u8), "", 1u64)
-        assert st.send.len() == 1u64
-        let js = dp_pj_on_frame(mut joiner, st.send[0].view_of())
-        assert js.send.len() == 1u64
-        let st2 = dp_ph_on_frame(mut host, join_pub, js.send[0].view_of(), dpt_rnd96(3u8), "", 2u64)
-        assert st2.need is .Failed { .. }
+        let token = dpt_token(2u8)
+        let wrong = dpt_token(3u8)
+        let host_seed: [u8; 32] = [1u8; 32]
+        let host_pub = p2p_core.mc_ed25519_public(host_seed)
+        let join_seed: [u8; 32] = [2u8; 32]
+        let join_pub = p2p_core.mc_ed25519_public(join_seed)
+        let stranger = p2p_core.mc_ed25519_public([3u8; 32])
+        let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
+        let junk = dp_ph_on_frame(mut host, stranger, [1u8, 2u8, 3u8], dpt_rnd64(4u8), "", 1u64)
+        assert junk.need is .None && junk.send.len() == 0u64 && !dp_ph_claimed(host)
+        let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
+        let (_, bad) = dp_pj_start(dp_pair_keys(wrong)?, join_seed, host_pub, k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, join_pub, bad.view_of(), dpt_rnd64(2u8), "", 2u64)
+        assert st.need is .None && st.send.len() == 0u64 && !dp_ph_claimed(host)
+        let (joiner, good) = dp_pj_start(dp_pair_keys(token)?, join_seed, host_pub, k0, "", "", dpt_rnd64(5u8))?
+        let st2 = dp_ph_on_frame(mut host, join_pub, good.view_of(), dpt_rnd64(6u8), "", 3u64)
+        assert st2.send.len() == 1u64 && dp_ph_claimed(host)
+        let js = dp_pj_on_frame(mut joiner, st2.send[0].view_of())
+        assert js.send.len() == 1u64 && js.need is .None
     }
 }
-test "a garbage first frame from a stranger does not burn the code" {
+
+test "the token request must come from the link identity it names" {
     provide { crypto.Unaudited } {
-        let code = dp_pair_new_code([3u8, 1u8, 4u8, 1u8, 5u8, 9u8])
-        let host_pub = p2p_core.mc_ed25519_public([1u8; 32])
-        let join_pub = p2p_core.mc_ed25519_public([2u8; 32])
-        let stranger = p2p_core.mc_ed25519_public([3u8; 32])
-        let lk = dp_pair_lookup_key(code, 50u64)?
-        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
-        let junk = dp_ph_on_frame(mut host, stranger, [1u8, 2u8, 3u8], dpt_rnd96(4u8), "", 1u64)
-        assert junk.need is .None
-        assert junk.send.len() == 0u64
-        assert !dp_ph_claimed(host)
-        let (_, hello) = dp_pj_start(code, lk.pub_key, join_pub, host_pub, JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }, "", "", dpt_rnd96(1u8))?
-        let st = dp_ph_on_frame(mut host, join_pub, hello.view_of(), dpt_rnd96(2u8), "", 2u64)
-        assert st.send.len() == 1u64
-        assert dp_ph_claimed(host)
+        let token = dpt_token(4u8)
+        let host_seed: [u8; 32] = [1u8; 32]
+        let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
+        let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
+        let (_, req) = dp_pj_start(dp_pair_keys(token)?, [2u8; 32], p2p_core.mc_ed25519_public(host_seed), k0, "", "", dpt_rnd64(1u8))?
+        let other = p2p_core.mc_ed25519_public([9u8; 32])
+        let st = dp_ph_on_frame(mut host, other, req.view_of(), dpt_rnd64(2u8), "", 1u64)
+        assert st.need is .Failed { .. }
+    }
+}
+
+test "the joiner refuses a response signed by another device" {
+    provide { crypto.Unaudited } {
+        let token = dpt_token(5u8)
+        let host_seed: [u8; 32] = [1u8; 32]
+        let join_seed: [u8; 32] = [2u8; 32]
+        let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
+        let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
+        let (joiner, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, p2p_core.mc_ed25519_public([7u8; 32]), k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, p2p_core.mc_ed25519_public(join_seed), req.view_of(), dpt_rnd64(2u8), "", 1u64)
+        let js = dp_pj_on_frame(mut joiner, st.send[0].view_of())
+        assert js.need is .Failed { .. }
+    }
+}
+
+test "an expired token ends the host session" {
+    provide { crypto.Unaudited } {
+        let token = dpt_token(6u8)
+        let host_seed: [u8; 32] = [1u8; 32]
+        let join_seed: [u8; 32] = [2u8; 32]
+        let host = dp_ph_new(token, host_seed, 10u64, 0u64)?
+        let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
+        let (_, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, p2p_core.mc_ed25519_public(host_seed), k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, p2p_core.mc_ed25519_public(join_seed), req.view_of(), dpt_rnd64(2u8), "", 11u64)
+        assert st.need is .Failed { .. }
     }
 }

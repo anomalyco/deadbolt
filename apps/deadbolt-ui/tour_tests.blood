@@ -81,7 +81,7 @@ priv fn duit_tour_find(app: AppState, title: str) -> u64 {
     app.items.len()
 }
 
-/// Add device: the desktop hosts a four-word code; the peer CLI joins with it while the
+/// Add device: the desktop hosts a pairing code; the peer CLI joins with it while the
 /// host job runs. Returns the peer's secret key.
 priv fn duit_tour_pair(mut app: AppState, mut sh: ui.Window, shots: str, cli: str, peer: str) -> str
     needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
@@ -273,7 +273,7 @@ test "duit_tour_real_vault_screens" {
             duit_dispatch(mut w, mut app, .SelectSection { section: .Health })
             duit_tour_shot(mut sh, mut app, shots, "18-health")
 
-            // Devices: add the peer CLI with a four-word code.
+            // Devices: add the peer CLI with a pairing code.
             app.settings.relay_url = "dev"
             duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
             duit_tour_shot(mut sh, mut app, shots, "19-devices-one")

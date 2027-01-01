@@ -80,7 +80,7 @@ where the system filesystem, randomness and clock answer and `load` takes
 | `passkey_register` | `origin`, `rp_id`?, `rp_name`?, `user_id` (b64url), `user_name`, `user_display`?, `challenge` (b64url), `exclude`?: `[credential_id]` | `id`, `credential_id`, `client_data_json`, `attestation_object`, `authenticator_data`, `public_key`, `public_key_algorithm` (-7) |
 | `passkey_assert` | `origin`, `rp_id`?, `challenge` (b64url), `allow`?: `[credential_id]`, `id`? (item to use) | `id`, `credential_id`, `client_data_json`, `authenticator_data`, `signature`, `user_handle` |
 | `devices` | | `devices`: `[{id, name, role, active, current}]` |
-| `pair` | `code` (four words), `password`, `name`? (this device's name, default `Browser`) | starts joining; progress in `sync_status` |
+| `pair` | `code` (the 22-character pairing code, or a URL ending in it), `password`, `name`? (this device's name, default `Browser`) | starts joining; progress in `sync_status` |
 | `sync_now` | `rtc`? (the host runs WebRTC) | starts a sync with every peer device |
 | `sync_status` | | `phase`, `error`, `last_sync_ms`, `peers`, `path`, `direct` |
 | `net_poll` / `net_event` | the network loop above | |

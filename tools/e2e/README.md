@@ -20,7 +20,7 @@ Devices:
 Steps, each printed as `ok - ...`:
 
 1. A creates the vault and adds an item.
-2. B, the browser, iOS and Android join with A's four-word codes (`pair host` / `pair join`);
+2. B, the browser, iOS and Android join with A's pairing codes (`pair host` / `pair join`);
    every join rotates the epoch, so each earlier device catches up through a handoff.
 3. Items added on B, in the browser and on both phones show up on every device; edits on each
    travel too.

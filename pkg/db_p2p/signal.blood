@@ -136,11 +136,11 @@ priv fn dp_pair_pub_msg(seq: u64, status: u8, host_pub: [u8; 32]) -> Vec<u8> {
     pre.into_vec()
 }
 
-/// Publishes (or retires) a rendezvous record signed by the code-derived lookup seed.
-pub fn dp_sig_pair_publish(lookup: p2p_pair.LookupKey, seq: u64, status: u8, host_pub: [u8; 32], ttl_secs: u64) -> str needs { crypto.Crypto } {
-    let sig = p2p_core.mc_ed25519_sign(lookup.seed, dp_pair_pub_msg(seq, status, host_pub).view_of())
+/// Publishes (or retires) a rendezvous record signed by the token-derived lookup seed.
+pub fn dp_sig_pair_publish(keys: p2p_pair.TokenKeys, seq: u64, status: u8, host_pub: [u8; 32], ttl_secs: u64) -> str needs { crypto.Crypto } {
+    let sig = p2p_core.mc_ed25519_sign(keys.lookup_seed, dp_pair_pub_msg(seq, status, host_pub).view_of())
     let m = p2p_relay.mr_sig_msg("pair_publish")
-    m.lookup_pub_hex = .Some(p2p_core.mc_hex_encode(lookup.pub_key))
+    m.lookup_pub_hex = .Some(p2p_core.mc_hex_encode(keys.lookup_pub))
     m.seq = .Some(seq)
     m.status = .Some(dp_pair_status_label(status))
     m.peer_key_hex = .Some(p2p_core.mc_hex_encode(host_pub))
@@ -155,7 +155,7 @@ pub fn dp_sig_pair_lookup(lookup_pub: [u8; 32]) -> str {
     std.json.encode(m)
 }
 
-/// Verifies a `pair_found` record against the lookup key the joiner derived from the code.
+/// Verifies a `pair_found` record against the lookup key the joiner derived from the token.
 pub fn dp_sig_pair_found_ok(lookup_pub: [u8; 32], seq: u64, status: u8, host_pub: [u8; 32], sig: [u8; 64]) -> bool needs { crypto.Crypto } {
     p2p_core.mc_ed25519_verify(lookup_pub, dp_pair_pub_msg(seq, status, host_pub).view_of(), sig)
 }

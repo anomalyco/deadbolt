@@ -296,8 +296,8 @@ priv fn duit_screen(name: str) -> AppState {
         app.live = .Listen
         app.status_toast = "Creating a pairing code…"
         if name == "listening" {
-            app.form.invitation = "violin-garden-tiger-lamp"
-            dui_set_pair_code(mut app, "violin-garden-tiger-lamp")
+            app.form.invitation = "k3Jd9xQ2vLmP7aRt5WcY0g"
+            dui_set_pair_code(mut app, "k3Jd9xQ2vLmP7aRt5WcY0g")
         }
     }
     if name == "touch" || name == "touch_settings" || name == "settings_ready" {

@@ -74,25 +74,23 @@ priv fn lgn_drop_link(mut h: NhHost, mut links: Vec<LgnLink>, i: u64) needs { st
 }
 
 priv fn lgn_publish(mut h: NhHost, secrets: [[u8; 32]]) needs { crypto.Crypto, std.sys.Net, std.sys.Clock, std.sys.Random } fails { CliError } {
-    let bucket = db_p2p.dp_lr_bucket(hx_now_secs())
     let slot = db_p2p.dp_lr_slot_for(h.pub_key)
     let seq = nh_now_ns() / 1_000_000u64
     for s in 0u64..secrets.len() {
-        let lk = try { db_p2p.dp_lr_lookup_key(secrets[s], bucket, slot)? } catch { _ => fail CliError.Crypto }
-        defer lk.wipe()
-        nh_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, db_p2p.DP_PAIR_OPEN, h.pub_key, db_p2p.DP_PAIR_TTL_SECS))?
+        let tk = try { db_p2p.dp_lr_keys(secrets[s], slot)? } catch { _ => fail CliError.Crypto }
+        defer tk.wipe()
+        nh_send_text(mut h, db_p2p.dp_sig_pair_publish(tk, seq, db_p2p.DP_PAIR_OPEN, h.pub_key, db_p2p.DP_PAIR_TTL_SECS))?
     }
 }
 
 /// Sends a lookup for every slot of every secret; returns `(lookup_pub, secret index)` pairs.
 priv fn lgn_lookup(mut h: NhHost, secrets: [[u8; 32]]) -> Vec<([u8; 32], u64)> needs { crypto.Crypto, std.sys.Net, std.sys.Clock, std.sys.Random } fails { CliError } {
-    let bucket = db_p2p.dp_lr_bucket(hx_now_secs())
     let out: Vec<([u8; 32], u64)> = []
     for s in 0u64..secrets.len() {
         for slot in 0u64..db_p2p.DP_LR_SLOTS {
-            let lk = try { db_p2p.dp_lr_lookup_key(secrets[s], bucket, slot)? } catch { _ => fail CliError.Crypto }
-            out.push((lk.pub_key, s))
-            let w = lk
+            let tk = try { db_p2p.dp_lr_keys(secrets[s], slot)? } catch { _ => fail CliError.Crypto }
+            out.push((tk.lookup_pub, s))
+            let w = tk
             w.wipe()
             nh_send_text(mut h, db_p2p.dp_sig_pair_lookup(out[out.len() - 1u64].0))?
         }

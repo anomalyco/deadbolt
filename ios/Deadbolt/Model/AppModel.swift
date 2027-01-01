@@ -400,8 +400,8 @@ final class AppModel {
         defer { isJoining = false }
         let arrived: MobilePendingJoinInfo = try await LongCall.run {
             switch code {
-            case let .words(words):
-                return try pending.joinIroh(code: words)
+            case let .token(token):
+                return try pending.joinIroh(code: token)
             case let .invite(payload):
                 let preview = try pending.inspectQrInvite(qrPayload: payload, nowUnix: 0)
                 return try pending.acceptQrInvite(
