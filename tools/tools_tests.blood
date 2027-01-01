@@ -181,8 +181,8 @@ test "tt_package_app_args" {
     let def_out = tl_join("/repo", ".build/Deadbolt.app")
     assert d == .Ok(McPackageArgs { icon: "", bin: def_bin.clone(), out: def_out.clone(), version: "0.1.0", channel: "", cli: "" })
 
-    let c = try mc_parse_package_args("/repo", "blood", ["--icon=crimson", "mybin", "out/App.app"])
-    assert c == .Ok(McPackageArgs { icon: "crimson", bin: "mybin", out: "out/App.app", version: "0.1.0", channel: "", cli: "" })
+    let c = try mc_parse_package_args("/repo", "default", ["--icon=obsidian", "mybin", "out/App.app"])
+    assert c == .Ok(McPackageArgs { icon: "obsidian", bin: "mybin", out: "out/App.app", version: "0.1.0", channel: "", cli: "" })
 
     let s = try mc_parse_package_args("/repo", "", ["--icon", "obsidian"])
     assert s == .Ok(McPackageArgs { icon: "obsidian", bin: def_bin.clone(), out: def_out.clone(), version: "0.1.0", channel: "", cli: "" })

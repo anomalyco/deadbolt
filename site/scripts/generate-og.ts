@@ -91,11 +91,13 @@ function keyholePrintSvg(size: number, seed = 42): string {
   </svg>`
 }
 
+const MARK_PATH =
+  "M445.33 562.49C449.21 548.5 442.53 533.74 429.47 527.41C350.07 488.95 307.77 400.72 327.5 314.72C347.24 228.73 423.77 167.77 512 167.77C600.23 167.77 676.76 228.73 696.5 314.72C716.23 400.72 673.93 488.95 594.53 527.41C581.47 533.74 574.79 548.5 578.67 562.49L644.24 799.27C650.44 821.67 633.6 843.81 610.36 843.81H413.64C390.4 843.81 373.56 821.67 379.76 799.27L445.33 562.49ZM400.26 344.89H469.27C483.53 344.89 493.01 355.32 488.97 370.64C480.85 401.49 459.14 422.12 434.77 422.12C410.41 422.12 388.69 401.49 380.56 370.64C376.53 355.32 386.01 344.89 400.26 344.89ZM554.72 344.89H623.73C637.99 344.89 647.47 355.32 643.43 370.64C635.31 401.49 613.6 422.12 589.23 422.12C564.87 422.12 543.15 401.49 535.02 370.64C530.99 355.32 540.47 344.89 554.72 344.89Z"
+
 function keyholeMarkSvg(size: number): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
     <rect x="24" y="24" width="976" height="976" rx="180" fill="#0a0a0a" stroke="#2c2c2c" stroke-width="24" />
-    <circle cx="512" cy="382" r="158" fill="#ff2a2a" />
-    <path d="M451 490H573L632 780H392Z" fill="#ff2a2a" />
+    <path fill-rule="evenodd" fill="#ffffff" d="${MARK_PATH}" />
   </svg>`
 }
 
@@ -465,11 +467,20 @@ function renderCard(chrome: string, tmp: string, name: string, html: string, out
   )
 }
 
-// Full-bleed opaque black icon SVG for iOS/PWA icons (Apple & Android apply their own rounding).
+// Full-bleed opaque obsidian icon SVG for iOS/PWA icons (Apple & Android apply their own rounding).
 const opaqueIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" fill="#000000"/>
-  <circle cx="512" cy="382" r="160" fill="#ff2a2a"/>
-  <path d="M451 490H573L632 780H392Z" fill="#ff2a2a"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2B2C31"/>
+      <stop offset="100%" stop-color="#0B0C0E"/>
+    </linearGradient>
+    <linearGradient id="fg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E6E7EA"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <path fill-rule="evenodd" fill="url(#fg)" d="${MARK_PATH}"/>
 </svg>
 `
 

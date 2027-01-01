@@ -34,7 +34,7 @@ priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackag
             continue
         }
         if !end_flags && a == "--icon" {
-            if i + 1 >= args.len() { fail tl_fail("--icon requires a value (blood, crimson, or obsidian)") }
+            if i + 1 >= args.len() { fail tl_fail("--icon requires a value (obsidian)") }
             icon = args[i + 1].clone()
             i += 2
             continue
@@ -68,10 +68,10 @@ priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackag
         i += 1
     }
     if pos.len() > 2 {
-        fail tl_fail("usage: package-app [--icon blood|crimson|obsidian] [--version V] [--channel C] [--cli PATH] [bin] [out.app]")
+        fail tl_fail("usage: package-app [--icon obsidian] [--version V] [--channel C] [--cli PATH] [bin] [out.app]")
     }
     if !mc_valid_icon_name(icon) {
-        fail tl_fail("invalid icon name: $icon (valid icons: blood, crimson, obsidian)")
+        fail tl_fail("invalid icon name: $icon (valid icons: obsidian)")
     }
     let bin = if pos.len() >= 1 { pos[0].clone() } else { tl_join(root, ".build/deadbolt-ui") }
     let out = if pos.len() >= 2 { pos[1].clone() } else { tl_join(root, ".build/Deadbolt.app") }
@@ -195,7 +195,7 @@ priv fn mc_package_app(root: str, args: Vec<str>)
         fail tl_fail("missing executable: ${cfg.bin} (build deadbolt_ui.main first)")
     }
     if !mc_is_regular_file(icns) {
-        fail tl_fail("missing $icns (valid icons: blood, crimson, obsidian)")
+        fail tl_fail("missing $icns (valid icons: obsidian)")
     }
 
     let existing: Option<std.sys.FileKind> = match (try std.sys.Fs.lstat(cfg.out)) {

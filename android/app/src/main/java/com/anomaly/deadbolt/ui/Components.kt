@@ -37,9 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import com.anomaly.deadbolt.ui.theme.Accent
 import com.anomaly.deadbolt.ui.theme.AccentDeep
 import com.anomaly.deadbolt.ui.theme.Danger
-import com.anomaly.deadbolt.ui.theme.DeadboltRed
 import com.anomaly.deadbolt.ui.theme.Hairline
 import com.anomaly.deadbolt.ui.theme.Ink
 import com.anomaly.deadbolt.ui.theme.OnAccent
@@ -351,7 +350,7 @@ fun LinkButton(text: String, color: Color = Accent, onClick: () -> Unit) {
 
 val WarnBoxColor = Warn
 
-/** The Deadbolt mark: the brand's #FF2A2A keyhole on a #090909 tile (matching ios/Shared/Theme.swift). */
+/** The Deadbolt mark: the monochrome white mark from `assets/Deadbolt.icon/Assets/mark.svg` on a #090909 tile. */
 @Composable
 fun DeadboltMark(size: Dp = 64.dp, modifier: Modifier = Modifier) {
     val corner = size * 0.24f
@@ -362,20 +361,37 @@ fun DeadboltMark(size: Dp = 64.dp, modifier: Modifier = Modifier) {
             .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(corner)),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(width = size * 0.32f, height = size * 0.55f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val r = w / 2f
-            drawCircle(color = DeadboltRed, radius = r, center = Offset(r, r))
-            val neck = r * 1.6f
-            val stem = Path().apply {
-                moveTo(w * 0.5f - w * 0.19f, neck)
-                lineTo(w * 0.5f + w * 0.19f, neck)
-                lineTo(w - w * 0.12f, h)
-                lineTo(w * 0.12f, h)
+        Canvas(modifier = Modifier.size(size)) {
+            val s = minOf(this.size.width, this.size.height) / 1024f
+            val ox = this.size.width * 0.5f - 512f * s
+            val oy = this.size.height * 0.5f - 512f * s
+            fun x(v: Float) = ox + v * s
+            fun y(v: Float) = oy + v * s
+            val mark = Path().apply {
+                fillType = PathFillType.EvenOdd
+                moveTo(x(445.33f), y(562.49f))
+                cubicTo(x(449.21f), y(548.5f), x(442.53f), y(533.74f), x(429.47f), y(527.41f))
+                cubicTo(x(350.07f), y(488.95f), x(307.77f), y(400.72f), x(327.5f), y(314.72f))
+                cubicTo(x(347.24f), y(228.73f), x(423.77f), y(167.77f), x(512f), y(167.77f))
+                cubicTo(x(600.23f), y(167.77f), x(676.76f), y(228.73f), x(696.5f), y(314.72f))
+                cubicTo(x(716.23f), y(400.72f), x(673.93f), y(488.95f), x(594.53f), y(527.41f))
+                cubicTo(x(581.47f), y(533.74f), x(574.79f), y(548.5f), x(578.67f), y(562.49f))
+                lineTo(x(644.24f), y(799.27f))
+                cubicTo(x(650.44f), y(821.67f), x(633.6f), y(843.81f), x(610.36f), y(843.81f))
+                lineTo(x(413.64f), y(843.81f))
+                cubicTo(x(390.4f), y(843.81f), x(373.56f), y(821.67f), x(379.76f), y(799.27f))
                 close()
+                for (dx in floatArrayOf(0f, 154.46f)) {
+                    moveTo(x(dx + 400.26f), y(344.89f))
+                    lineTo(x(dx + 469.27f), y(344.89f))
+                    cubicTo(x(dx + 483.53f), y(344.89f), x(dx + 493.01f), y(355.32f), x(dx + 488.97f), y(370.64f))
+                    cubicTo(x(dx + 480.85f), y(401.49f), x(dx + 459.14f), y(422.12f), x(dx + 434.77f), y(422.12f))
+                    cubicTo(x(dx + 410.41f), y(422.12f), x(dx + 388.69f), y(401.49f), x(dx + 380.56f), y(370.64f))
+                    cubicTo(x(dx + 376.53f), y(355.32f), x(dx + 386.01f), y(344.89f), x(dx + 400.26f), y(344.89f))
+                    close()
+                }
             }
-            drawPath(stem, color = DeadboltRed)
+            drawPath(mark, color = Color.White)
         }
     }
 }

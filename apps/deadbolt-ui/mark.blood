@@ -33,30 +33,30 @@ priv fn dui_curve(mut c: ui.canvas.Ctx, f: DuiFan, n: u64, xy: [f32; 8]) {
 }
 
 priv fn dui_paint_mark(p: DuiPalette, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
-    let head = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 416.0) }
-    dui_curve(mut c, head, 4, [443.62, 604.1, 447.2, 586.34, 438.59, 572.58, 422.24, 564.78])
-    dui_curve(mut c, head, 12, [422.24, 564.78, 334.21, 522.84, 286.98, 425.52, 308.48, 330.41])
-    dui_curve(mut c, head, 12, [308.48, 330.41, 329.99, 235.3, 414.49, 167.77, 512.0, 167.77])
-    dui_curve(mut c, head, 12, [512.0, 167.77, 609.51, 167.77, 694.01, 235.3, 715.52, 330.41])
-    dui_curve(mut c, head, 12, [715.52, 330.41, 737.02, 425.52, 689.78, 522.84, 601.76, 564.78])
-    dui_curve(mut c, head, 4, [601.76, 564.78, 585.41, 572.58, 576.8, 586.34, 580.38, 604.1])
-    let left = dui_mark_pt(443.62, 604.1)
-    let right = dui_mark_pt(580.38, 604.1)
+    let head = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 390.0) }
+    dui_curve(mut c, head, 4, [445.33, 562.49, 449.21, 548.5, 442.53, 533.74, 429.47, 527.41])
+    dui_curve(mut c, head, 12, [429.47, 527.41, 350.07, 488.95, 307.77, 400.72, 327.5, 314.72])
+    dui_curve(mut c, head, 12, [327.5, 314.72, 347.24, 228.73, 423.77, 167.77, 512.0, 167.77])
+    dui_curve(mut c, head, 12, [512.0, 167.77, 600.23, 167.77, 676.76, 228.73, 696.5, 314.72])
+    dui_curve(mut c, head, 12, [696.5, 314.72, 716.23, 400.72, 673.93, 488.95, 594.53, 527.41])
+    dui_curve(mut c, head, 4, [594.53, 527.41, 581.47, 533.74, 574.79, 548.5, 578.67, 562.49])
+    let left = dui_mark_pt(445.33, 562.49)
+    let right = dui_mark_pt(578.67, 562.49)
     dui_mark_edge(mut c, head, right, left, true)
-    let foot = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 735.0) }
+    let foot = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 710.0) }
     dui_mark_edge(mut c, foot, left, right, true)
-    dui_mark_edge(mut c, foot, right, dui_mark_pt(633.89, 802.5), false)
-    dui_curve(mut c, foot, 6, [633.89, 802.5, 639.65, 825.26, 624.44, 843.81, 600.98, 843.81])
-    dui_mark_edge(mut c, foot, dui_mark_pt(600.98, 843.81), dui_mark_pt(423.02, 843.81), false)
-    dui_curve(mut c, foot, 6, [423.02, 843.81, 399.56, 843.81, 384.35, 825.26, 390.11, 802.5])
-    dui_mark_edge(mut c, foot, dui_mark_pt(390.11, 802.5), left, false)
-    for x in [0.0f32, 166.92f32] {
-        let eye = DuiFan { ink: p.detail, mid: dui_mark_pt(x + 428.54, 392.0) }
-        dui_mark_edge(mut c, eye, dui_mark_pt(x + 390.24, 357.57), dui_mark_pt(x + 466.83, 357.57), false)
-        dui_curve(mut c, eye, 5, [x + 466.83, 357.57, x + 482.66, 357.57, x + 493.18, 369.34, x + 488.7, 386.62])
-        dui_curve(mut c, eye, 5, [x + 488.7, 386.62, x + 479.69, 421.43, x + 455.59, 444.71, x + 428.54, 444.71])
-        dui_curve(mut c, eye, 5, [x + 428.54, 444.71, x + 401.5, 444.71, x + 377.39, 421.43, x + 368.37, 386.62])
-        dui_curve(mut c, eye, 5, [x + 368.37, 386.62, x + 363.9, 369.34, x + 374.42, 357.57, x + 390.24, 357.57])
+    dui_mark_edge(mut c, foot, right, dui_mark_pt(644.24, 799.27), false)
+    dui_curve(mut c, foot, 6, [644.24, 799.27, 650.44, 821.67, 633.6, 843.81, 610.36, 843.81])
+    dui_mark_edge(mut c, foot, dui_mark_pt(610.36, 843.81), dui_mark_pt(413.64, 843.81), false)
+    dui_curve(mut c, foot, 6, [413.64, 843.81, 390.4, 843.81, 373.56, 821.67, 379.76, 799.27])
+    dui_mark_edge(mut c, foot, dui_mark_pt(379.76, 799.27), left, false)
+    for x in [0.0f32, 154.46f32] {
+        let eye = DuiFan { ink: p.detail, mid: dui_mark_pt(x + 434.77, 377.33) }
+        dui_mark_edge(mut c, eye, dui_mark_pt(x + 400.26, 344.89), dui_mark_pt(x + 469.27, 344.89), false)
+        dui_curve(mut c, eye, 5, [x + 469.27, 344.89, x + 483.53, 344.89, x + 493.01, 355.32, x + 488.97, 370.64])
+        dui_curve(mut c, eye, 5, [x + 488.97, 370.64, x + 480.85, 401.49, x + 459.14, 422.12, x + 434.77, 422.12])
+        dui_curve(mut c, eye, 5, [x + 434.77, 422.12, x + 410.41, 422.12, x + 388.69, 401.49, x + 380.56, 370.64])
+        dui_curve(mut c, eye, 5, [x + 380.56, 370.64, x + 376.53, 355.32, x + 386.01, 344.89, x + 400.26, 344.89])
     }
     c
 }
