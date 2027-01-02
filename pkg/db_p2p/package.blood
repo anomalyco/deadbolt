@@ -12,13 +12,13 @@ Package {
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
-        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_core" }, caps: [.Fs] }
-        Dep { name: "p2p_stun", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_stun" }, caps: [.Fs] }
-        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_dtls" }, caps: [.Fs] }
-        Dep { name: "p2p_sctp", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_sctp" }, caps: [.Fs] }
-        Dep { name: "p2p_ice", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_ice" }, caps: [.Fs] }
-        Dep { name: "p2p_relay", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_relay" }, caps: [.Fs] }
-        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_conn" }, caps: [.Fs] }
-        Dep { name: "p2p_pair", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_pair" }, caps: [] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_core" }, caps: [.Fs] }
+        Dep { name: "p2p_stun", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_stun" }, caps: [.Fs] }
+        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_dtls" }, caps: [.Fs] }
+        Dep { name: "p2p_sctp", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_sctp" }, caps: [.Fs] }
+        Dep { name: "p2p_ice", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_ice" }, caps: [.Fs] }
+        Dep { name: "p2p_relay", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_relay" }, caps: [.Fs] }
+        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Dep { name: "p2p_pair", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_pair" }, caps: [] }
     ]
 }

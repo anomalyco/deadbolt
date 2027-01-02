@@ -13,9 +13,9 @@ Package {
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_p2p", caps: [.Fs] }
-        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_core" }, caps: [.Fs] }
-        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_dtls" }, caps: [.Fs] }
-        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_core" }, caps: [.Fs] }
+        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_dtls" }, caps: [.Fs] }
+        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "08f8455d2d2fad62f4650cc6b48ecc0f1e165542", path: "pkg/p2p_conn" }, caps: [.Fs] }
     ]
     ffi: .Some { value: Ffi { symbols: ["dbw_*"] } }
 }
