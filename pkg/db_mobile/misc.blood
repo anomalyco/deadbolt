@@ -86,7 +86,7 @@ pub fn dbf_schemas() -> Vec<DbfItemSchema> {
     out
 }
 
-pub fn dbf_sync(mut s: DbfSession, vault: str, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+pub fn dbf_sync(mut s: DbfSession, vault: str, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
     let oi = dbf_vault(mut s, vault)?
     let msg = try { deadbolt.la_sync_once(mut s.open[oi].sess, relay, timeout_ms)? } catch { e => fail dbf_cli_fail(e) }
     dbf_forget_open(mut s)

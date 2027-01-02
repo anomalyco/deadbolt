@@ -5,6 +5,8 @@ pub fn main() -> u8 {
     provide {
         crypto.awslc.Sys,
         crypto.awslc.Live,
+        dtls.awslc.Sys,
+        dtls.awslc.Live,
         std.sys.SystemStdio,
         std.sys.SystemEnv,
         std.sys.SystemFs,

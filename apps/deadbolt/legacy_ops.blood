@@ -183,7 +183,7 @@ priv fn lgo_import_run(args: Vec<str>, old_pw_in: Option<Vec<u8>>) -> Vec<(str, 
 /// `pair join --code ...` into a vault made from an old vault: join with this device's keys and
 /// merge its items into the joined vault instead of refusing.
 pub fn lgo_pair_join_merge(vault_dir: str, code_in: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(.None, "DEADBOLT_PASSWORD")?)
     defer pw_buf.zeroize()
@@ -207,7 +207,7 @@ pub fn lgo_pair_join_merge(vault_dir: str, code_in: str, relay_flag: Option<str>
 
 /// `deadbolt legacy detect | listen [--relay R] [--relay-only] [--timeout-ms MS]`.
 pub fn lgo_cli(args: Vec<str>, vault: str, relay: Option<str>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     if args.len() == 0u64 { fail .Usage }
     if args[0u64] == "detect" {

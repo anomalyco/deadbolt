@@ -190,7 +190,7 @@ priv fn dv_pin_to_node(
     child_seq: u64,
     head: db_store.LocalHead,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
     let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
     let r = try { nl_pin_epoch(mut link, vault_id, genesis_eid, k_new, child_bytes, child_seq, head, deadline)? }
@@ -220,7 +220,7 @@ pub fn dv_revoke_device(
     node_relay_opt: Option<str>,
     node_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let target_bytes = hx_decode_32(target_id_hex)?
     let target_id = db_vault.DeviceId { bytes: target_bytes }

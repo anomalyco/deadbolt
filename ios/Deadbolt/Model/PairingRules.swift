@@ -71,7 +71,7 @@ struct PairingLink: Identifiable, Equatable, Sendable {
 }
 
 /// What a scanned or typed join code is: another device's 22-character
-/// pairing code (`opencode-pair-token/1`, or a link ending in `#<code>` or
+/// pairing code (`opencode-pair-token/2`, or a link ending in `#<code>` or
 /// `/<code>`) or a desktop's `dbjoin1:` QR invite.
 enum JoinCode: Equatable {
     case token(String)

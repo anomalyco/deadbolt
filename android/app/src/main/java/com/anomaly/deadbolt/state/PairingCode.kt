@@ -1,7 +1,7 @@
 package com.anomaly.deadbolt.state
 
 /**
- * The 22-character pairing code another device shows (`opencode-pair-token/1`), pasted on its
+ * The 22-character pairing code another device shows (`opencode-pair-token/2`), pasted on its
  * own or at the end of a link (`#<code>` or `/<code>`). Case matters. The core parses it again.
  */
 object PairingCode {

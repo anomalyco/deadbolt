@@ -61,7 +61,7 @@ Outputs:
 
 ## Notes
 
-- `arm64-v8a` only: Blood v0.0.28 has no `x86_64` Android target (`--target`
+- `arm64-v8a` only: Blood v0.0.30 has no `x86_64` Android target (`--target`
   accepts `android-arm64` only), so x86_64 emulators can't load the core. Use an
   arm64 device or emulator.
 - Blood links the Android cdylib with 16 KB-aligned `LOAD` segments for

@@ -6,7 +6,7 @@ namespace deadbolt_enclave
 @repr(transparent) pub struct EnRef { priv raw: u64 }
 
 /// An Objective-C `Class` and `SEL`. Local handles rather than `objc.ObjcClass` / `objc.ObjcSel`:
-/// depending on `objc` at v0.0.28 fails a workspace `blood check` (its ClassBuilder helpers need
+/// depending on `objc` at v0.0.30 fails a workspace `blood check` (its ClassBuilder helpers need
 /// `std.Unsafe`, which an external dependency cannot hold).
 @derive(Copy)
 @repr(transparent) pub struct EnClassRef { priv raw: u64 }

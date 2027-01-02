@@ -12,9 +12,9 @@
       "gap": "No independent constant-time / binary audit yet. Don't store real passwords."
     },
     {
-      "id": "ios-staticlib-awslc",
-      "area": "pkg/db_ffi_ios",
-      "gap": "Blood v0.0.28 refuses --emit staticlib for packages linking crypto.awslc prebuilt archives, so the iOS core runs on crypto.Unaudited until upstream lifts it."
+      "id": "wasm-p2p-dtls-cert",
+      "area": "apps/deadbolt-wasm",
+      "gap": "p2p_conn.mn_new generates a P-256 DTLS cert even on relay-only links, and crypto.Unaudited omits P-256, so deadbolt_wasm wires p2p_core.McTestCrypto (crypto.Unaudited + pkg/tls P-256) and p2p_dtls.Unaudited for the device pump. Direct browser WebRTC DTLS is handled by RTCPeerConnection."
     },
     {
       "id": "tls-fs-cap",

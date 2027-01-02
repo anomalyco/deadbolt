@@ -69,7 +69,7 @@ pub fn dbw_net_new() -> DbwNet {
     }
 }
 
-priv fn dbw_net_drop_session(mut n: DbwNet) {
+priv fn dbw_net_drop_session(mut n: DbwNet) needs { dtls.Dtls } {
     n.pair_done = false
     for i in 0u64..n.links.len() {
         // Last messages still go out (the peer acknowledges the end of a sync), then the
@@ -86,7 +86,7 @@ priv fn dbw_net_drop_session(mut n: DbwNet) {
     n.client = Vec.new()
 }
 
-pub fn dbw_net_wipe(mut n: DbwNet) {
+pub fn dbw_net_wipe(mut n: DbwNet) needs { dtls.Dtls } {
     dbw_net_drop_session(mut n)
     db_crypto.wipe_bytes(mut n.identity)
     db_crypto.wipe_bytes(mut n.join_kem)
@@ -148,7 +148,7 @@ priv fn dbw_net_open_ws(mut n: DbwNet) {
     dbw_act(mut n, "{\"t\":\"ws_open\",\"url\":${dbw_jstr(n.relay_url)}}")
 }
 
-priv fn dbw_net_finish(mut n: DbwNet, phase: str, err: str) {
+priv fn dbw_net_finish(mut n: DbwNet, phase: str, err: str) needs { dtls.Dtls } {
     dbw_net_drop_session(mut n)
     n.task = DbwTask.Idle
     n.phase = phase.clone()
@@ -197,7 +197,7 @@ pub fn dbw_net_status_fields(dev: DbwDevice) -> str {
 pub fn dbw_net_status(dev: DbwDevice) -> str { dbw_ok_json(dbw_net_status_fields(dev)) }
 
 /// Drains queued host actions; `next_ms` is when to send the next `tick` (`-1`: none).
-pub fn dbw_net_poll(mut dev: DbwDevice) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto } fails { DbwErr } {
+pub fn dbw_net_poll(mut dev: DbwDevice) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     dbw_net_drive(mut dev)?
     let out: str = "\"actions\":["
     for i in 0u64..dev.net.out.len() {
@@ -212,7 +212,7 @@ pub fn dbw_net_poll(mut dev: DbwDevice) -> str needs { std.sys.Fs, std.sys.Rando
     dbw_ok_json(out)
 }
 
-priv fn dbw_net_next_ms(dev: DbwDevice) -> i64 {
+priv fn dbw_net_next_ms(dev: DbwDevice) -> i64 needs { dtls.Dtls } {
     let n = dev.net
     if n.task == DbwTask.Idle { return -1i64 }
     let now = dev.now_ms
@@ -232,7 +232,7 @@ priv fn dbw_net_next_ms(dev: DbwDevice) -> i64 {
 // --- events ---
 
 pub fn dbw_net_event(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto } fails { DbwErr }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto, dtls.Dtls } fails { DbwErr }
 {
     let kind = dbw_req_str(req, "kind")?
     let now_ns = dbw_now_ns(dev)
@@ -265,7 +265,7 @@ pub fn dbw_net_event(mut dev: DbwDevice, req: std.json.Value) -> str
 }
 
 /// One event from the host's peer connection: `offer`, `cand`, `open`, `msg` or `close`.
-priv fn dbw_net_on_rtc(mut dev: DbwDevice, ev: std.json.Value) needs { crypto.Crypto } fails { DbwErr } {
+priv fn dbw_net_on_rtc(mut dev: DbwDevice, ev: std.json.Value) needs { crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     let what = dbw_req_str(ev, "ev")?
     let id = dbw_req_u64(ev, "id")?
     let now_ns = dbw_now_ns(dev)
@@ -289,26 +289,31 @@ priv fn dbw_net_on_rtc(mut dev: DbwDevice, ev: std.json.Value) needs { crypto.Cr
     }
 }
 
-priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     let now_ns = dbw_now_ns(dev)
     match db_p2p.dp_sig_parse(text) {
         .Challenge { nonce } => {
             let auth = db_p2p.dp_sig_auth(dev.net.identity, nonce)
             dbw_act_ws_text(mut dev.net, auth)
         },
-        .Authed => {
+        .Authed { peer_id, .. } => {
+            let want = db_p2p.dp_peer_id(p2p_core.mc_ed25519_public(dev.net.identity))
+            if !db_crypto.ct_eq(peer_id, want) {
+                dbw_net_finish(mut dev.net, "failed", "relay returned a mismatched peer id")
+                return
+            }
             dev.net.ws = DbwWs.Authed
             if dev.net.links.len() > 0u64 { db_p2p.dp_link_set_relay(mut dev.net.links[0], true, now_ns) }
             if dev.net.task == DbwTask.PairLookup { dbw_pair_lookup(mut dev) }
         },
-        .PairFound { lookup_pub, peer_key, status, seq, sig } => {
+        .PairFound { lookup_id, sig_alg, lookup_pub, peer_id, status, seq, sig } => {
             if dev.net.task != DbwTask.PairLookup { return }
-            if !db_crypto.ct_eq(dev.net.pair_lookup, lookup_pub) || !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, sig) { return }
+            if !db_p2p.dp_sig_pair_found_ok(dev.net.pair_lookup, lookup_id, sig_alg, lookup_pub.view_of(), seq, status, peer_id, sig.view_of()) { return }
             if status != db_p2p.DP_PAIR_OPEN {
                 dbw_net_finish(mut dev.net, "failed", "that pairing code was already used or closed; get a new one")
                 return
             }
-            dbw_pair_connect(mut dev, peer_key)?
+            dbw_pair_connect(mut dev, peer_id)?
         },
         .Answer { from, sdp } => dbw_net_link_sig(mut dev, from, db_p2p.SigIn.Answer { from, sdp }),
         .Candidate { from, candidate } => dbw_net_link_sig(mut dev, from, db_p2p.SigIn.Candidate { from, candidate }),
@@ -335,14 +340,14 @@ priv fn dbw_net_on_text(mut dev: DbwDevice, text: str) needs { std.sys.Fs, std.s
     }
 }
 
-priv fn dbw_net_link_sig(mut dev: DbwDevice, from: [u8; 32], msg: db_p2p.SigIn) needs { crypto.Crypto } {
+priv fn dbw_net_link_sig(mut dev: DbwDevice, from: [u8; 32], msg: db_p2p.SigIn) needs { crypto.Crypto, dtls.Dtls } {
     if dev.net.links.len() == 0u64 || !db_crypto.ct_eq(dev.net.links[0].peer, from) { return }
     db_p2p.dp_link_on_sig(mut dev.net.links[0], msg, dbw_now_ns(dev))
 }
 
 // --- drive: link output, inbound frames, timeouts ---
 
-priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     if dev.net.task == DbwTask.Idle { return }
     if dev.net.ws == DbwWs.Down && dev.now_ms >= dev.net.ws_retry_ms { dbw_net_open_ws(mut dev.net) }
     if dev.net.task == DbwTask.PairLookup && dev.net.ws == DbwWs.Authed && dev.now_ms >= dev.net.lookup_ms { dbw_pair_lookup(mut dev) }
@@ -392,7 +397,7 @@ priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, st
     }
 }
 
-priv fn dbw_net_dial(mut dev: DbwDevice, peer: [u8; 32], protocol: str) needs { std.sys.Random, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_net_dial(mut dev: DbwDevice, peer: [u8; 32], protocol: str) needs { std.sys.Random, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     dbw_net_drop_session(mut dev.net)
     let rnd: [u8; 64] = dbw_rand_64()?
     defer db_crypto.wipe_bytes(mut rnd)
@@ -409,7 +414,7 @@ priv fn dbw_net_dial(mut dev: DbwDevice, peer: [u8; 32], protocol: str) needs { 
 
 /// `{"op":"pair","code":"<pairing code or URL>","password":"..."}`: joins the vault of the device showing the code.
 pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr }
+    needs { std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { DbwErr }
 {
     let .Some(token) = db_p2p.dp_pair_parse_token(dbw_req_str(req, "code")?) else { fail .InvalidInput }
     let pw = dbw_req_str(req, "password")?
@@ -422,7 +427,7 @@ pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
     dev.net.join_kem = dbw_rand_32()?
     dev.net.join_noise = dbw_rand_32()?
     let tk = try { db_p2p.dp_pair_keys(token)? } catch { _ => fail .InvalidInput }
-    dev.net.pair_lookup = tk.lookup_pub
+    dev.net.pair_lookup = tk.lookup_id
     tk.wipe()
     dev.net.pair_token = token
     dev.net.pair_name = dbw_opt_str_or(req, "name", "Browser")?
@@ -442,7 +447,7 @@ priv fn dbw_pair_lookup(mut dev: DbwDevice) {
     dev.net.lookup_ms = dev.now_ms + DBW_NET_RETRY_MS
 }
 
-priv fn dbw_pair_connect(mut dev: DbwDevice, host_pub: [u8; 32]) needs { std.sys.Random, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_pair_connect(mut dev: DbwDevice, host_pub: [u8; 32]) needs { std.sys.Random, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     dbw_net_dial(mut dev, host_pub, db_p2p.DP_PROTO_PAIR)?
     let keys = db_p2p.JoinKeys {
         kem_pk: db_crypto.x25519_public(dev.net.join_kem),
@@ -461,19 +466,19 @@ priv fn dbw_pair_connect(mut dev: DbwDevice, host_pub: [u8; 32]) needs { std.sys
     dev.net.phase = "pairing"
 }
 
-priv fn dbw_pair_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_pair_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     if dev.net.joiner.len() == 0u64 { return }
     let step = db_p2p.dp_pj_on_frame(mut dev.net.joiner[0], frame)
     for f in step.send { let _ = db_p2p.dp_link_send(mut dev.net.links[0], f.view_of(), dbw_now_ns(dev)) }
     match move step.need {
         .None => (),
         .Failed { reason } => dbw_net_finish(mut dev.net, "failed", reason),
-        .Bundle { bytes } => {
+        .Bundle { bytes, host_ed_pk } => {
             let bytes = bytes
             defer dbw_wipe_vec(mut bytes)
             let pw: str = match try { std.text.from_utf8_slice(dev.net.pair_pw.view_of())? } { .Ok(s) => s, .Err(_) => "" }
             let res = try {
-                dbw_vault_join(dev.vault_dir, bytes.view_of(), dev.net.links[0].peer, dev.net.identity, dev.net.join_kem, dev.net.join_noise, pw)?
+                dbw_vault_join(dev.vault_dir, bytes.view_of(), host_ed_pk, dev.net.identity, dev.net.join_kem, dev.net.join_noise, pw)?
             } catch { e => { dbw_net_finish(mut dev.net, "failed", "could not store the vault: ${dbw_err_msg(e)}"); return } }
             let _ = db_p2p.dp_link_send(mut dev.net.links[0], db_p2p.dp_pair_commit_frame().view_of(), dbw_now_ns(dev))
             dbw_device_lock(mut dev)
@@ -489,7 +494,7 @@ priv fn dbw_pair_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, s
 // --- sync (this device dials each peer) ---
 
 /// Starts a sync with every other active device in the vault.
-pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr } {
+pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     if dev.net.task == DbwTask.Pairing || dev.net.task == DbwTask.PairLookup { fail .Duplicate }
     if dev.net.task == DbwTask.Sync { return dbw_net_status(dev) }
     dev.net.relay_url = dbw_opt_str_or(req, "relay", dev.net.relay_url)?
@@ -501,7 +506,7 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
     let me = u.bootstrap.device_id
     for i in 0u64..u.manifest.members.len() {
         let m = u.manifest.members[i]
-        if m.active && !(m.device_id == me) && m.role != db_vault.MemberRole.RecoveryRoot { dev.net.peers.push(m.ed_pk) }
+        if m.active && !(m.device_id == me) && m.role != db_vault.MemberRole.RecoveryRoot { dev.net.peers.push(db_p2p.dp_peer_id(m.ed_pk)) }
     }
     dev.net.peer_ok = 0u64
     dev.net.peer_fail = 0u64
@@ -521,7 +526,7 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
     dbw_net_status(dev)
 }
 
-priv fn dbw_sync_start_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_sync_start_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     let peer: [u8; 32] = dev.net.peers[0]
     dev.net.sig_out = 0u64
     dbw_net_dial(mut dev, peer, db_p2p.DP_PROTO_SYNC)?
@@ -539,7 +544,7 @@ priv fn dbw_sync_start_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Rand
     dev.net.phase = "syncing"
 }
 
-priv fn dbw_sync_next_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_sync_next_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     dbw_net_drop_session(mut dev.net)
     if dev.net.peers.len() > 0u64 { let _ = dev.net.peers.remove(0u64) ?? [0u8; 32] }
     if dev.net.peers.len() > 0u64 {
@@ -557,14 +562,14 @@ priv fn dbw_sync_next_peer(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Rando
     if dev.net.peer_ok > 0u64 { dev.net.last_error = "" }
 }
 
-priv fn dbw_sync_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_sync_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     if dev.net.client.len() == 0u64 { return }
     dev.net.deadline_ms = dev.now_ms + DBW_NET_PEER_TIMEOUT_MS
     let step = db_p2p.dp_sc_on_frame(mut dev.net.client[0], frame)
     dbw_sync_apply(mut dev, move step)?
 }
 
-priv fn dbw_sync_apply(mut dev: DbwDevice, move step: db_p2p.ScStep) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { DbwErr } {
+priv fn dbw_sync_apply(mut dev: DbwDevice, move step: db_p2p.ScStep) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { DbwErr } {
     let cur = move step
     loop {
         for f in cur.send { let _ = db_p2p.dp_link_send(mut dev.net.links[0], f.view_of(), dbw_now_ns(dev)) }

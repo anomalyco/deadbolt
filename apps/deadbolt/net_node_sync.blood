@@ -8,7 +8,7 @@ pub fn ns_sync_node(
     relay_url: str,
     node_pk: [u8; 32],
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let pw_vec = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
     let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
@@ -45,7 +45,7 @@ pub fn ns_sync_rounds(
     sk: [u8; 32],
     mut dial: nl_Dial,
     timeout_ms: u64,
-) -> nl_SyncStats needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) -> nl_SyncStats needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let hops: u64 = 0u64
     loop {
         let link = nl_dial_open(mut dial)?

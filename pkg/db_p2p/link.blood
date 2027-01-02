@@ -56,7 +56,7 @@ priv fn dp_link_cfg(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, dial
     let tie: u64 = 0u64
     for i in 48u64..56u64 { tie = (tie << 8u64) | rnd[i].to_u64() }
     let cfg = p2p_conn.mn_config(p2p_core.ConnId { slot: 1u32, gen: 1u64 }, identity_seed, dialer, ufrag, pwd, tie)
-    cfg.expected_peer_key = .Some(peer)
+    cfg.expected_peer_id = .Some(peer)
     cfg.protocol = protocol.clone()
     cfg.idle_timeout_ms = 30000u64
     cfg
@@ -68,7 +68,7 @@ priv fn dp_link_conn_seed(rnd: [u8; 64]) -> [u8; 32] {
     s
 }
 
-priv fn dp_link_make(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, dialer: bool, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link {
+priv fn dp_link_make(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, dialer: bool, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link needs { crypto.Crypto, dtls.Dtls } {
     let cfg = dp_link_cfg(identity_seed, peer, protocol, dialer, rnd)
     let seed = dp_link_conn_seed(rnd)
     defer p2p_core.mc_wipe(mut seed)
@@ -86,7 +86,7 @@ priv fn dp_link_make(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, dia
     }
 }
 
-priv fn dp_link_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_link_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     for a in move acts {
         match move a {
             .SendRelay { bytes } => l.out.push(.WsBinary { bytes: dp_sig_relay_frame(l.peer, bytes.view_of()) }),
@@ -97,7 +97,7 @@ priv fn dp_link_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u
     }
 }
 
-priv fn dp_link_event(mut l: Link, move ev: p2p_conn.ConnEvent, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_link_event(mut l: Link, move ev: p2p_conn.ConnEvent, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     match move ev {
         .Connected { mode, .. } => {
             l.connected = true
@@ -144,8 +144,8 @@ pub fn dp_mode_label(mode: p2p_core.PathMode) -> str {
     }
 }
 
-/// Dials `peer` (pinned Ed25519 identity) for `protocol`. `rnd` must be 64 fresh random bytes.
-pub fn dp_link_dial(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link needs { crypto.Crypto } {
+/// Dials `peer` (pinned hashed `peer_id`) for `protocol`. `rnd` must be 64 fresh random bytes.
+pub fn dp_link_dial(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link needs { crypto.Crypto, dtls.Dtls } {
     let l = dp_link_make(identity_seed, peer, protocol, true, cands, rnd, now_secs, now_ns)
     let (_, offer_acts) = p2p_conn.mn_create_offer(mut l.conn, now_ns)
     dp_link_apply(mut l, offer_acts, now_ns)
@@ -155,7 +155,7 @@ pub fn dp_link_dial(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, cand
 }
 
 /// Accepts an inbound `offer` from `peer`; the answer is queued on `dp_link_take_out`.
-pub fn dp_link_accept(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, sdp: str, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link needs { crypto.Crypto } fails { p2p_core.P2pErr } {
+pub fn dp_link_accept(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, sdp: str, cands: [p2p_ice.Candidate], rnd: [u8; 64], now_secs: u64, now_ns: u64) -> Link needs { crypto.Crypto, dtls.Dtls } fails { p2p_core.P2pErr } {
     let l = dp_link_make(identity_seed, peer, protocol, false, cands, rnd, now_secs, now_ns)
     let (answer, acts) = match p2p_conn.mn_on_offer(mut l.conn, sdp, now_ns) {
         .Ok(v) => v,
@@ -169,7 +169,7 @@ pub fn dp_link_accept(identity_seed: [u8; 32], peer: [u8; 32], protocol: str, sd
 }
 
 /// Routes a signaling message addressed from this link's peer.
-pub fn dp_link_on_sig(mut l: Link, msg: SigIn, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_on_sig(mut l: Link, msg: SigIn, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     match msg {
         .Answer { sdp, .. } => {
             if p2p_conn.mn_on_answer(mut l.conn, sdp, now_ns) is .Ok(acts) { dp_link_apply(mut l, acts, now_ns) }
@@ -188,17 +188,17 @@ pub fn dp_link_on_sig(mut l: Link, msg: SigIn, now_ns: u64) needs { crypto.Crypt
 }
 
 /// Relay went away or came back (for example the WebSocket reconnected).
-pub fn dp_link_set_relay(mut l: Link, up: bool, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_set_relay(mut l: Link, up: bool, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let acts = p2p_conn.mn_update_relay(mut l.conn, up, now_ns)
     dp_link_apply(mut l, acts, now_ns)
 }
 
-pub fn dp_link_on_relay(mut l: Link, payload: [u8], now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_on_relay(mut l: Link, payload: [u8], now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let acts = p2p_conn.mn_on_relay_data(mut l.conn, payload, now_ns)
     dp_link_apply(mut l, acts, now_ns)
 }
 
-pub fn dp_link_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.SocketAddr, raw: [u8], now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.SocketAddr, raw: [u8], now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     // A peer that asked for a WebRTC DataChannel is a browser: its carrier never goes direct,
     // so the socket belongs to the DataChannel.
     if dp_lrt_on_udp(mut l, local, remote, raw, now_ns) { return }
@@ -207,14 +207,14 @@ pub fn dp_link_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.
 }
 
 /// Drives timers and retries queued sends. Call at least every `dp_link_next_deadline_ns`.
-pub fn dp_link_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let acts = p2p_conn.mn_on_timer(mut l.conn, now_ns)
     dp_link_apply(mut l, acts, now_ns)
     dp_lrt_tick(mut l, now_ns)
     dp_link_flush(mut l, now_ns)
 }
 
-priv fn dp_link_flush(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_link_flush(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     dp_lrt_flush_ctl(mut l, now_ns)
     // While a browser waits to learn whether a DataChannel comes up, nothing goes on the relay.
     if l.hold_data || l.closed is .Some(_) { return }
@@ -237,7 +237,7 @@ priv fn dp_link_flush(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
 }
 
 /// Queues one message (at most `DP_LINK_MAX_FRAME` bytes) on the link's stream.
-pub fn dp_link_send(mut l: Link, frame: [u8], now_ns: u64) -> bool needs { crypto.Crypto } {
+pub fn dp_link_send(mut l: Link, frame: [u8], now_ns: u64) -> bool needs { crypto.Crypto, dtls.Dtls } {
     if frame.len() == 0u64 || frame.len() > DP_LINK_MAX_FRAME || l.txq.len() >= DP_LINK_MAX_TXQ || l.closed is .Some(_) { return false }
     l.txq.push_back(std.slice.to_vec(frame))
     dp_link_flush(mut l, now_ns)
@@ -267,26 +267,26 @@ pub fn dp_link_drained(l: Link) -> bool {
     l.txq.is_empty() && l.ctlq.is_empty() && p2p_conn.mn_describe(l.conn).unacked_bytes == 0u64 && dp_lrt_drained(l)
 }
 
-pub fn dp_link_next_deadline_ns(l: Link) -> Option<u64> {
+pub fn dp_link_next_deadline_ns(l: Link) -> Option<u64> needs { dtls.Dtls } {
     let at = p2p_conn.mn_next_deadline_ns(l.conn)
     dp_lrt_next_deadline_ns(l, at)
 }
 
 /// Graceful close (drains acknowledged data, then sends SHUTDOWN).
-pub fn dp_link_close(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_close(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     dp_lrt_close(mut l, now_ns)
     let acts = p2p_conn.mn_close(mut l.conn, now_ns)
     dp_link_apply(mut l, acts, now_ns)
 }
 
-pub fn dp_link_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.Crypto } {
+pub fn dp_link_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.Crypto, dtls.Dtls } {
     dp_lrt_abort(mut l, reason)
     let acts = p2p_conn.mn_abort(mut l.conn, reason)
     dp_link_apply(mut l, acts, 0u64)
     if l.closed is .None { l.closed = .Some(reason) }
 }
 
-pub fn dp_link_wipe(mut l: Link) {
+pub fn dp_link_wipe(mut l: Link) needs { dtls.Dtls } {
     dp_lrt_wipe(mut l)
     p2p_conn.mn_wipe(mut l.conn)
     while l.rx.pop_front() is .Some(f) { p2p_core.mc_wipe_vec(mut f) }

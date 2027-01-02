@@ -45,7 +45,7 @@ priv fn dlrt_relay_sig(json: str, from: [u8; 32]) -> str {
 
 priv fn dlrt_text(f: [u8]) -> str { std.text.from_utf8_slice(f) ?? "" }
 
-priv fn dlrt_pc_apply(mut s: DlrtSim, move acts: Vec<p2p_conn.P2pAction>) needs { crypto.Crypto } {
+priv fn dlrt_pc_apply(mut s: DlrtSim, move acts: Vec<p2p_conn.P2pAction>) needs { crypto.Crypto, dtls.Dtls } {
     for a in move acts {
         match move a {
             .SendSignal { kind, sdp_or_cand } => {
@@ -66,7 +66,7 @@ priv fn dlrt_pc_apply(mut s: DlrtSim, move acts: Vec<p2p_conn.P2pAction>) needs 
 }
 
 /// The browser host's side: what an offscreen document does with `RtcOut`.
-priv fn dlrt_browser_host(mut s: DlrtSim) needs { crypto.Crypto } {
+priv fn dlrt_browser_host(mut s: DlrtSim) needs { crypto.Crypto, dtls.Dtls } {
     for o in move dp_link_take_rtc(mut s.b) {
         match move o {
             .Open => {
@@ -113,7 +113,7 @@ priv fn dlrt_browser_host(mut s: DlrtSim) needs { crypto.Crypto } {
     }
 }
 
-priv fn dlrt_pump(mut s: DlrtSim) needs { crypto.Crypto } {
+priv fn dlrt_pump(mut s: DlrtSim) needs { crypto.Crypto, dtls.Dtls } {
     // UDP between the native socket and the browser's peer connection.
     for p in move std.mem.take(mut s.to_pc) {
         if std.mem.take(mut s.pc) is .Some(pc) {
@@ -167,7 +167,7 @@ priv fn dlrt_pump(mut s: DlrtSim) needs { crypto.Crypto } {
     }
     let .Some(n) = std.mem.take(mut s.n) else { return }
     let n = n
-    let n_pub = p2p_core.mc_ed25519_public(s.n_seed)
+    let n_pub = dp_peer_id(p2p_core.mc_ed25519_public(s.n_seed))
     for o in move dp_link_take_out(mut n) {
         match move o {
             .WsText { text } => dp_link_on_sig(mut s.b, dp_sig_parse(dlrt_relay_sig(text, n_pub)), s.now),
@@ -187,7 +187,7 @@ priv fn dlrt_pump(mut s: DlrtSim) needs { crypto.Crypto } {
     while dp_link_recv(mut s.b) is .Some(f) { s.b_got.push(dlrt_text(f.view_of())) }
 }
 
-priv fn dlrt_step(mut s: DlrtSim) needs { crypto.Crypto } {
+priv fn dlrt_step(mut s: DlrtSim) needs { crypto.Crypto, dtls.Dtls } {
     s.now += 1_000_000u64
     dp_link_tick(mut s.b, s.now)
     if std.mem.take(mut s.n) is .Some(n) {
@@ -204,20 +204,20 @@ priv fn dlrt_step(mut s: DlrtSim) needs { crypto.Crypto } {
     dlrt_pump(mut s)
 }
 
-priv fn dlrt_new(udp_ok: bool) -> DlrtSim needs { crypto.Crypto } {
+priv fn dlrt_new(udp_ok: bool) -> DlrtSim needs { crypto.Crypto, dtls.Dtls } {
     let b_seed: [u8; 32] = [31u8; 32]
     let n_seed: [u8; 32] = [32u8; 32]
     let now: u64 = 5_000_000_000u64
-    let b = dp_link_dial(b_seed, p2p_core.mc_ed25519_public(n_seed), DP_PROTO_SYNC, [], dlrt_rnd(1u8), 1700000000u64, now)
+    let b = dp_link_dial(b_seed, dp_peer_id(p2p_core.mc_ed25519_public(n_seed)), DP_PROTO_SYNC, [], dlrt_rnd(1u8), 1700000000u64, now)
     dp_link_want_rtc(mut b, now)
     DlrtSim {
-        b, n: .None, pc: .None, pc_closed: false, b_pub: p2p_core.mc_ed25519_public(b_seed), n_seed, now, udp_ok,
+        b, n: .None, pc: .None, pc_closed: false, b_pub: dp_peer_id(p2p_core.mc_ed25519_public(b_seed)), n_seed, now, udp_ok,
         b_got: [], n_got: [], to_n: [], to_pc: [],
     }
 }
 
 /// Runs until the browser got `want` replies (plus the early message) or 20 s pass.
-priv fn dlrt_run(mut s: DlrtSim, want: u64) needs { crypto.Crypto } {
+priv fn dlrt_run(mut s: DlrtSim, want: u64) needs { crypto.Crypto, dtls.Dtls } {
     let sent: u64 = 0u64
     for _ in 0u64..20000u64 {
         // The browser app sends one message, then the next once the reply to it arrived.
@@ -241,7 +241,7 @@ priv fn dlrt_expect(s: DlrtSim, want: u64) {
 }
 
 test "browser link switches to a direct DataChannel without reordering" {
-    provide { crypto.Unaudited } {
+    provide { p2p_core.McTestCrypto, p2p_dtls.Unaudited } {
         let s = dlrt_new(true)
         dlrt_run(mut s, 12u64)
         dlrt_expect(s, 12u64)
@@ -255,7 +255,7 @@ test "browser link switches to a direct DataChannel without reordering" {
 }
 
 test "browser link stays on the relay when UDP is blocked" {
-    provide { crypto.Unaudited } {
+    provide { p2p_core.McTestCrypto, p2p_dtls.Unaudited } {
         let s = dlrt_new(false)
         let t0 = s.now
         dlrt_run(mut s, 5u64)
@@ -270,7 +270,7 @@ test "browser link stays on the relay when UDP is blocked" {
 }
 
 test "native link without UDP declines the DataChannel at once" {
-    provide { crypto.Unaudited } {
+    provide { p2p_core.McTestCrypto, p2p_dtls.Unaudited } {
         let s = dlrt_new(true)
         // Re-dial against a native end that has no candidates.
         let t0 = s.now
@@ -282,7 +282,7 @@ test "native link without UDP declines the DataChannel at once" {
     }
 }
 
-priv fn dlrt_run_no_cands(mut s: DlrtSim, want: u64) needs { crypto.Crypto } {
+priv fn dlrt_run_no_cands(mut s: DlrtSim, want: u64) needs { crypto.Crypto, dtls.Dtls } {
     // Accept the carrier offer by hand with no local candidates, then run as usual.
     for _ in 0u64..1000u64 {
         dlrt_browser_host(mut s)

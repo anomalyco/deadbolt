@@ -115,7 +115,7 @@ priv fn dbf_lg_import(r: RqLgImport) -> DbfLgImported needs { crypto.Crypto, std
 
 /// Looks for other devices that imported the same old vault and merges with them (blocks up to
 /// `timeout_ms`, default 60 s). When this device joins the other copy, the ring entry follows it.
-priv fn dbf_lg_listen(r: RqLgListen) -> DbfLgListen needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+priv fn dbf_lg_listen(r: RqLgListen) -> DbfLgListen needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
     let h = dbf_parse_handle(r.session)?
     let (dir, password, key) = {
         let s = dbf_claim(h)?
@@ -146,7 +146,7 @@ priv fn dbf_lg_listen(r: RqLgListen) -> DbfLgListen needs { crypto.Crypto, std.s
     DbfLgListen { joined: did, vault: dbf_vault_info(s, i) }
 }
 
-pub fn dbf_dispatch_legacy(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+pub fn dbf_dispatch_legacy(op: str, req: [u8]) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
     if op == "legacy_detect" { return dbf_json_bool(deadbolt.lgo_is_store(dbf_decode<RqLgDetect>(req)?.legacy_dir)) }
     if op == "legacy_setup" { return std.json.encode(dbf_lg_setup(dbf_decode<RqLgSetup>(req)?)?) }
     if op == "legacy_import" { return std.json.encode(dbf_lg_import(dbf_decode<RqLgImport>(req)?)?) }

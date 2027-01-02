@@ -1,5 +1,5 @@
 /// `deadbolt listen` and `deadbolt sync` over `blood-p2p` (prefix `nps_`): members find each
-/// other on the relay by their device Ed25519 key and run `deadbolt-sync/1` on a `p2p_conn` link.
+/// other on the relay by their hashed `peer_id` and run `deadbolt-sync/1` on a `p2p_conn` link.
 namespace deadbolt
 
 priv const NPS_CONNECT_MS: u64 = 15000u64
@@ -39,30 +39,31 @@ priv fn nps_routes(u: UnlockedVault, ho: db_sync.HandoffStore) -> Vec<db_p2p.SsR
 }
 
 /// 2 = active member now, 1 = member of an epoch we hold a handoff for (handoff only), 0 = unknown.
-priv fn nps_peer_status(u: UnlockedVault, ho: db_sync.HandoffStore, key: [u8; 32]) -> u8 {
-    if db_crypto.ct_eq(key, u.bootstrap.device_ed_pk) { return 0u8 }
+/// Matches the authenticated hashed `peer_id` against each manifest member's Ed25519 key.
+priv fn nps_peer_status(u: UnlockedVault, ho: db_sync.HandoffStore, peer_id: [u8; 32]) -> u8 needs { crypto.Crypto } {
+    if db_crypto.ct_eq(peer_id, p2p_core.mc_ed25519_peer_id(u.bootstrap.device_ed_pk)) { return 0u8 }
     for i in 0u64..u.manifest.members.len() {
         let m = u.manifest.members[i]
-        if m.active && db_crypto.ct_eq(m.ed_pk, key) { return 2u8 }
+        if m.active && db_crypto.ct_eq(p2p_core.mc_ed25519_peer_id(m.ed_pk), peer_id) { return 2u8 }
     }
     for e in 0u64..u.epoch_chain.len() {
         if e >= u.epoch_ids.len() || db_sync.ho_get(ho, u.epoch_ids[e]) is .None { continue }
         let mf = u.epoch_chain[e]
         for i in 0u64..mf.members.len() {
-            if mf.members[i].active && db_crypto.ct_eq(mf.members[i].ed_pk, key) { return 1u8 }
+            if mf.members[i].active && db_crypto.ct_eq(p2p_core.mc_ed25519_peer_id(mf.members[i].ed_pk), peer_id) { return 1u8 }
         }
     }
     0u8
 }
 
-/// Ed25519 keys of every other active member that can sync.
-priv fn nps_member_keys(u: UnlockedVault) -> Vec<[u8; 32]> {
+/// Hashed `peer_id`s of every other active member that can sync.
+priv fn nps_member_keys(u: UnlockedVault) -> Vec<[u8; 32]> needs { crypto.Crypto } {
     let out: Vec<[u8; 32]> = []
     for i in 0u64..u.manifest.members.len() {
         let m = u.manifest.members[i]
         if !m.active || m.role == db_vault.MemberRole.RecoveryRoot { continue }
         if m.device_id == u.bootstrap.device_id || db_crypto.ct_eq(m.ed_pk, u.bootstrap.device_ed_pk) { continue }
-        out.push(m.ed_pk)
+        out.push(p2p_core.mc_ed25519_peer_id(m.ed_pk))
     }
     out
 }
@@ -74,7 +75,7 @@ priv fn nps_rand16() -> [u8; 16] needs { std.sys.Random } fails { CliError } {
     out
 }
 
-priv fn nps_send_all(mut h: NhHost, key: [u8; 32], move frames: Vec<Vec<u8>>) -> bool needs { crypto.Crypto, std.sys.Clock } {
+priv fn nps_send_all(mut h: NhHost, key: [u8; 32], move frames: Vec<Vec<u8>>) -> bool needs { crypto.Crypto, dtls.Dtls, std.sys.Clock } {
     let ok = true
     for f in move frames {
         if ok && !nh_peer_send(mut h, key, f.view_of()) { ok = false }
@@ -117,7 +118,7 @@ pub fn nps_refresh_unlocked(sh: db_store.StoreHandle, mut u: UnlockedVault) -> b
 }
 
 priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, mut u: UnlockedVault, timeout_ms: u64)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let ho = dv_load_handoff_store(sh)?
     let routes = nps_routes(u, ho)?
@@ -212,14 +213,14 @@ priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, mut u: Unlocked
 }
 
 pub fn nps_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u = io_unlock_env(sh, .None)?
     defer vo_wipe_unlocked(mut u)
     let relay = nh_relay_url(relay_flag)
     let h = nh_open(relay, u.ed_seed, use_udp, false)?
-    let me = hx_encode(u.bootstrap.device_ed_pk)
+    let me = hx_encode(h.peer_id)
     let wrote = try { hx_write_out("listening as $me on $relay\n")? }
     let res: Result<(), CliError> = if wrote is .Ok(_) { try { nps_listen_loop(mut h, sh, mut u, timeout_ms)? } } else { .Err(CliError.Io) }
     nh_close(move h)
@@ -229,7 +230,7 @@ pub fn nps_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
 // ---------------------------------------------------------------- sync
 
 priv fn nps_sync_one(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVault, peer: [u8; 32], timeout_ms: u64) -> NpsOutcome
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto }
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls }
     fails { CliError } {
     let mode = nh_peer_mode(h, peer)
     let who = nps_short(peer)
@@ -299,7 +300,7 @@ priv fn nps_sync_loop(
     unlock_key: [u8],
     peer_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) -> NpsStats needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+) -> NpsStats needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let members = nps_member_keys(u)
     if peer_opt is .Some(p) && !members.contains(p) {
@@ -394,7 +395,7 @@ pub struct NpsStats {
 
 
 pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 32]>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let pw_vec = hx_read_password(.None, "DEADBOLT_PASSWORD")?
@@ -418,8 +419,8 @@ pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 3
     if p == 0u64 { fail CliError.Net }
 }
 
-pub fn nps_whoami(vault_dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { CliError } {
+pub fn nps_whoami(vault_dir: str) needs { std.sys.Stdio, std.sys.Fs, crypto.Crypto } fails { CliError } {
     let boot = vo_read_bootstrap(vault_dir)?
-    let k = hx_encode(boot.device_ed_pk)
+    let k = hx_encode(p2p_core.mc_ed25519_peer_id(boot.device_ed_pk))
     hx_write_out("$k\n")?
 }

@@ -5,7 +5,7 @@
 namespace db_mobile
 
 test "legacy_listen merges with a CLI over a live relay" {
-    provide { crypto.Unaudited, std.sys.Host } {
+    provide { p2p_core.McTestCrypto, p2p_dtls.Unaudited, std.sys.Host } {
         let .Some(root) = std.sys.Env.var("DEADBOLT_MOBILE_LIVE_LEGACY") else { return () }
         let pass = std.sys.Env.var("DEADBOLT_MOBILE_LIVE_PASS") ?? ""
         let relay = std.sys.Env.var("DEADBOLT_RELAY") ?? "dev"

@@ -8,8 +8,8 @@ Package {
     ffi: Ffi { symbols: ["bw_call"] }
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }
-        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" }, caps: [] }
         Dep { name: "deadbolt_wasm", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "5740507f6f6a908740f3d2f03ee45a0842894d33", path: "pkg/web" } }
     ]
 }

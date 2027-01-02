@@ -101,7 +101,7 @@ priv fn dbw_device_destroy(move dev: DbwDevice) {
     dbw_device_lock(mut dev)
     db_crypto.wipe_bytes(mut dev.drbg)
     dbw_wipe_vec(mut dev.pending)
-    dbw_net_wipe(mut dev.net)
+    provide { crypto.Unaudited, p2p_dtls.Unaudited } { dbw_net_wipe(mut dev.net) }
     let DbwDevice { native: _, vault_dir: _, vol, drbg: _, now_ms: _, sess: _, pending: _, net: _ } = move dev
     std.sys.MemoryVolume.close(move vol)
 }
@@ -131,7 +131,10 @@ pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) 
         let res: str = match dbw_device_prep(mut dev, req) {
             .Ok((parsed, seed)) => {
                 let now_ms: u64 = dev.now_ms
-                provide { std.sys.MemFs(), DbwRandom(seed), DbwClock(now_ms), std.sys.Env.Empty, std.sys.Stdio.Null, crypto.Unaudited } {
+                // `p2p_conn.mn_new` generates a P-256 cert even on relay-only links; `crypto.Unaudited`
+                // omits P-256, so wasm supplies `McTestCrypto` (`crypto.Unaudited` + `pkg/tls` P-256) and
+                // `p2p_dtls.Unaudited`. Direct WebRTC DTLS is handled by the browser's RTCPeerConnection.
+                provide { std.sys.MemFs(), DbwRandom(seed), DbwClock(now_ms), std.sys.Env.Empty, std.sys.Stdio.Null, p2p_core.McTestCrypto, p2p_dtls.Unaudited } {
                     std.sys.VolumeSwap.swap(mut dev.vol)
                     let r: str = dbw_device_dispatch_safe(mut dev, parsed)
                     std.sys.VolumeSwap.swap(mut dev.vol)
@@ -148,7 +151,7 @@ pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) 
 
 /// Native variant of `dbw_device_call_impl` (`db_ffi`): runs on the caller's system layers.
 pub fn dbw_device_call_sys(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto, dtls.Dtls }
 {
     let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
     let rc: i32 = if req.len() == 0u64 {
@@ -212,7 +215,7 @@ priv fn dbw_device_prep(mut dev: DbwDevice, req: [u8]) -> Result<(std.json.Value
 }
 
 priv fn dbw_device_dispatch_safe(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto, dtls.Dtls }
 {
     match try { dbw_device_dispatch(mut dev, req)? } {
         .Ok(res) => res,

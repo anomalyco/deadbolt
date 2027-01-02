@@ -106,6 +106,7 @@ priv fn hy_line_matches(rule: HyRule, line: str) -> bool {
         // The one allowed native dependency: AWS-LC as the `crypto.Crypto` backend.
         .NoFfiManifest => (hy_has_word_then(line, "ffi", ':') || hy_has_word_then(line, "allow_ffi", ':'))
             && !std.text.contains(line, "name: \"crypto.awslc\"")
+            && !std.text.contains(line, "name: \"dtls.awslc\"")
     }
 }
 

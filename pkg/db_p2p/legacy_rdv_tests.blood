@@ -49,9 +49,11 @@ test "legacy rendezvous: the losing vault joins the winner" {
     provide { crypto.Unaudited } {
         let pa = p2p_core.mc_ed25519_public([1u8; 32])
         let pb = p2p_core.mc_ed25519_public([2u8; 32])
+        let ia = dp_peer_id(pa)
+        let ib = dp_peer_id(pb)
         let k = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
-        let (a, ha) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 2u32, 100u64), k, [10u8; 32])
-        let (b, hb) = dp_lr_new([9u8; 32], pb, pa, lrt_desc(6u8, 1u32, 50u64), k, [11u8; 32])
+        let (a, ha) = dp_lr_new([9u8; 32], pa, ib, lrt_desc(5u8, 2u32, 100u64), k, [10u8; 32])
+        let (b, hb) = dp_lr_new([9u8; 32], pb, ia, lrt_desc(6u8, 1u32, 50u64), k, [11u8; 32])
         let (same, bundles, joined, committed) = lrt_run(mut a, mut b, ha, hb)
         assert same == 0u64
         assert bundles == 1u64
@@ -64,14 +66,16 @@ test "legacy rendezvous: same vault is a no-op, wrong secret fails" {
     provide { crypto.Unaudited } {
         let pa = p2p_core.mc_ed25519_public([1u8; 32])
         let pb = p2p_core.mc_ed25519_public([2u8; 32])
+        let ia = dp_peer_id(pa)
+        let ib = dp_peer_id(pb)
         let k = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
-        let (a, ha) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
-        let (b, hb) = dp_lr_new([9u8; 32], pb, pa, lrt_desc(5u8, 1u32, 1u64), k, [11u8; 32])
+        let (a, ha) = dp_lr_new([9u8; 32], pa, ib, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
+        let (b, hb) = dp_lr_new([9u8; 32], pb, ia, lrt_desc(5u8, 1u32, 1u64), k, [11u8; 32])
         let (same, bundles, _, _) = lrt_run(mut a, mut b, ha, hb)
         assert same == 2u64
         assert bundles == 0u64
-        let (c, hc) = dp_lr_new([9u8; 32], pa, pb, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
-        let (d, hd) = dp_lr_new([8u8; 32], pb, pa, lrt_desc(6u8, 1u32, 1u64), k, [11u8; 32])
+        let (c, hc) = dp_lr_new([9u8; 32], pa, ib, lrt_desc(5u8, 1u32, 1u64), k, [10u8; 32])
+        let (d, hd) = dp_lr_new([8u8; 32], pb, ia, lrt_desc(6u8, 1u32, 1u64), k, [11u8; 32])
         let _ = dp_lr_on_frame(mut d, hc.view_of())
         let st = dp_lr_on_frame(mut c, hd.view_of())
         assert st.send.len() == 1u64

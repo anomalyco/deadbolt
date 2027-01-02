@@ -269,7 +269,7 @@ test "dv_handoff_store_roundtrip_and_corrupt" {
 }
 
 test "dv_list_revoke_handoff_apply" {
-    provide { crypto.Unaudited } {
+    provide { crypto.Unaudited, p2p_dtls.Unaudited } {
         provide {
             std.sys.Fs = std.sys.MemFs,
             std.sys.Stdio.Capture,

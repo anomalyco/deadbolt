@@ -12,6 +12,10 @@ priv fn dpt_token(seed: u8) -> str {
     dp_pair_new_token(e)
 }
 
+priv fn dpt_pid(seed: [u8; 32]) -> [u8; 32] needs { crypto.Crypto } {
+    dp_peer_id(p2p_core.mc_ed25519_public(seed))
+}
+
 test "token pairing delivers the bundle to the joiner" {
     provide { crypto.Unaudited } {
         let token = dpt_token(1u8)
@@ -23,10 +27,12 @@ test "token pairing delivers the bundle to the joiner" {
         let join_seed: [u8; 32] = [22u8; 32]
         let host_pub = p2p_core.mc_ed25519_public(host_seed)
         let join_pub = p2p_core.mc_ed25519_public(join_seed)
+        let host_id = dp_peer_id(host_pub)
+        let join_id = dp_peer_id(join_pub)
         let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
         let tk = dp_pair_keys(token)?
         let keys = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
-        let (joiner, req) = dp_pj_start(tk, join_seed, host_pub, keys, "laptop", "linux", dpt_rnd64(5u8))?
+        let (joiner, req) = dp_pj_start(tk, join_seed, host_id, keys, "laptop", "linux", dpt_rnd64(5u8))?
         let to_host: Vec<Vec<u8>> = [req]
         let bundle: Vec<u8> = []
         for i in 0u64..70000u64 { bundle.push((i % 251u64).to_u8()) }
@@ -35,7 +41,7 @@ test "token pairing delivers the bundle to the joiner" {
         for _ in 0u64..20u64 {
             let to_join: Vec<Vec<u8>> = []
             for f in to_host {
-                let st = dp_ph_on_frame(mut host, join_pub, f.view_of(), dpt_rnd64(9u8), "wss://relay", 1u64)
+                let st = dp_ph_on_frame(mut host, join_id, f.view_of(), dpt_rnd64(9u8), "wss://relay", 1u64)
                 for s in move st.send { to_join.push(move s) }
                 match st.need {
                     .Bundle { ed_pk, keys: k, name, .. } => {
@@ -54,8 +60,9 @@ test "token pairing delivers the bundle to the joiner" {
                 let st = dp_pj_on_frame(mut joiner, f.view_of())
                 for s in move st.send { to_host.push(move s) }
                 match st.need {
-                    .Bundle { bytes } => {
+                    .Bundle { bytes, host_ed_pk } => {
                         assert bytes == bundle
+                        assert host_ed_pk == host_pub
                         got_bundle = true
                         to_host.push(dp_pair_commit_frame())
                     }
@@ -74,19 +81,19 @@ test "a wrong token or a garbage frame does not burn the token" {
         let token = dpt_token(2u8)
         let wrong = dpt_token(3u8)
         let host_seed: [u8; 32] = [1u8; 32]
-        let host_pub = p2p_core.mc_ed25519_public(host_seed)
+        let host_id = dpt_pid(host_seed)
         let join_seed: [u8; 32] = [2u8; 32]
-        let join_pub = p2p_core.mc_ed25519_public(join_seed)
-        let stranger = p2p_core.mc_ed25519_public([3u8; 32])
+        let join_id = dpt_pid(join_seed)
+        let stranger = dpt_pid([3u8; 32])
         let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
         let junk = dp_ph_on_frame(mut host, stranger, [1u8, 2u8, 3u8], dpt_rnd64(4u8), "", 1u64)
         assert junk.need is .None && junk.send.len() == 0u64 && !dp_ph_claimed(host)
         let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
-        let (_, bad) = dp_pj_start(dp_pair_keys(wrong)?, join_seed, host_pub, k0, "", "", dpt_rnd64(1u8))?
-        let st = dp_ph_on_frame(mut host, join_pub, bad.view_of(), dpt_rnd64(2u8), "", 2u64)
+        let (_, bad) = dp_pj_start(dp_pair_keys(wrong)?, join_seed, host_id, k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, join_id, bad.view_of(), dpt_rnd64(2u8), "", 2u64)
         assert st.need is .None && st.send.len() == 0u64 && !dp_ph_claimed(host)
-        let (joiner, good) = dp_pj_start(dp_pair_keys(token)?, join_seed, host_pub, k0, "", "", dpt_rnd64(5u8))?
-        let st2 = dp_ph_on_frame(mut host, join_pub, good.view_of(), dpt_rnd64(6u8), "", 3u64)
+        let (joiner, good) = dp_pj_start(dp_pair_keys(token)?, join_seed, host_id, k0, "", "", dpt_rnd64(5u8))?
+        let st2 = dp_ph_on_frame(mut host, join_id, good.view_of(), dpt_rnd64(6u8), "", 3u64)
         assert st2.send.len() == 1u64 && dp_ph_claimed(host)
         let js = dp_pj_on_frame(mut joiner, st2.send[0].view_of())
         assert js.send.len() == 1u64 && js.need is .None
@@ -99,8 +106,8 @@ test "the token request must come from the link identity it names" {
         let host_seed: [u8; 32] = [1u8; 32]
         let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
         let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
-        let (_, req) = dp_pj_start(dp_pair_keys(token)?, [2u8; 32], p2p_core.mc_ed25519_public(host_seed), k0, "", "", dpt_rnd64(1u8))?
-        let other = p2p_core.mc_ed25519_public([9u8; 32])
+        let (_, req) = dp_pj_start(dp_pair_keys(token)?, [2u8; 32], dpt_pid(host_seed), k0, "", "", dpt_rnd64(1u8))?
+        let other = dpt_pid([9u8; 32])
         let st = dp_ph_on_frame(mut host, other, req.view_of(), dpt_rnd64(2u8), "", 1u64)
         assert st.need is .Failed { .. }
     }
@@ -113,8 +120,8 @@ test "the joiner refuses a response signed by another device" {
         let join_seed: [u8; 32] = [2u8; 32]
         let host = dp_ph_new(token, host_seed, 0u64, 0u64)?
         let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
-        let (joiner, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, p2p_core.mc_ed25519_public([7u8; 32]), k0, "", "", dpt_rnd64(1u8))?
-        let st = dp_ph_on_frame(mut host, p2p_core.mc_ed25519_public(join_seed), req.view_of(), dpt_rnd64(2u8), "", 1u64)
+        let (joiner, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, dpt_pid([7u8; 32]), k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, dpt_pid(join_seed), req.view_of(), dpt_rnd64(2u8), "", 1u64)
         let js = dp_pj_on_frame(mut joiner, st.send[0].view_of())
         assert js.need is .Failed { .. }
     }
@@ -127,8 +134,62 @@ test "an expired token ends the host session" {
         let join_seed: [u8; 32] = [2u8; 32]
         let host = dp_ph_new(token, host_seed, 10u64, 0u64)?
         let k0 = JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }
-        let (_, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, p2p_core.mc_ed25519_public(host_seed), k0, "", "", dpt_rnd64(1u8))?
-        let st = dp_ph_on_frame(mut host, p2p_core.mc_ed25519_public(join_seed), req.view_of(), dpt_rnd64(2u8), "", 11u64)
+        let (_, req) = dp_pj_start(dp_pair_keys(token)?, join_seed, dpt_pid(host_seed), k0, "", "", dpt_rnd64(1u8))?
+        let st = dp_ph_on_frame(mut host, dpt_pid(join_seed), req.view_of(), dpt_rnd64(2u8), "", 11u64)
         assert st.need is .Failed { .. }
+    }
+}
+
+test "v2 signaling auth, authed limits, and rendezvous round-trip" {
+    provide { crypto.Unaudited } {
+        let cfg = p2p_relay.SigConfig {
+            max_peers: 8u64, max_queue_per_peer: 64u64, rate_burst: 120u32, rate_per_sec: 60u32,
+            auth_timeout_ms: 10_000u64, idle_timeout_ms: 60_000u64,
+        }
+        let srv = p2p_relay.mr_sig_new(cfg, [42u8; 32])
+        let host_seed: [u8; 32] = [11u8; 32]
+        let host_id = dpt_pid(host_seed)
+        let (hp, houts) = match p2p_relay.mr_sig_accept(mut srv, 1u64) { .Ok(v) => v, .Err(_) => { assert false; return } }
+        let nonce: [u8; 32] = [0u8; 32]
+        for o in houts {
+            if o is .SendJson { json, .. } && dp_sig_parse(json) is .Challenge { nonce: n } { nonce = n }
+        }
+        let aouts = p2p_relay.mr_sig_on_text(mut srv, hp, dp_sig_auth(host_seed, nonce), 2u64)
+        let got_authed = false
+        for o in aouts {
+            if o is .SendJson { json, .. } && dp_sig_parse(json) is .Authed { peer_id, limits } {
+                assert peer_id == host_id
+                assert limits.max_relay_data_bytes >= p2p_relay.MR_SIG_MIN_RELAY_DATA
+                got_authed = true
+            }
+        }
+        assert got_authed
+        // Missing peer_id_hex or sub-16 KiB max_relay_data_bytes fails closed.
+        assert dp_sig_parse("{\"type\":\"authed\"}") is .Error { .. }
+        let pid_hex = p2p_core.mc_hex_encode(host_id)
+        assert dp_sig_parse("{\"type\":\"authed\",\"peer_id_hex\":\"$pid_hex\",\"max_relay_data_bytes\":135,\"max_tx_buf_bytes\":65536,\"rate_per_sec\":60,\"rate_burst\":120}") is .Error { .. }
+
+        let tk = dp_pair_keys(dpt_token(7u8))?
+        let pouts = p2p_relay.mr_sig_on_text(mut srv, hp, dp_sig_pair_publish(tk, 1u64, DP_PAIR_OPEN, host_id, 60u64), 3u64)
+        let published = false
+        for o in pouts {
+            if o is .SendJson { json, .. } && dp_sig_parse(json) is .PairPublished { lookup_id, seq } {
+                assert lookup_id == tk.lookup_id && seq == 1u64
+                published = true
+            }
+        }
+        assert published
+        let louts = p2p_relay.mr_sig_on_text(mut srv, hp, dp_sig_pair_lookup(tk.lookup_id), 4u64)
+        let found = false
+        for o in louts {
+            if o is .SendJson { json, .. } && dp_sig_parse(json) is .PairFound { lookup_id, sig_alg, lookup_pub, peer_id, status, seq, sig } {
+                assert dp_sig_pair_found_ok(tk.lookup_id, lookup_id, sig_alg, lookup_pub.view_of(), seq, status, peer_id, sig.view_of())
+                assert !dp_sig_pair_found_ok([0u8; 32], lookup_id, sig_alg, lookup_pub.view_of(), seq, status, peer_id, sig.view_of())
+                assert !dp_sig_pair_found_ok(tk.lookup_id, lookup_id, sig_alg, lookup_pub.view_of(), seq, status, dpt_pid([99u8; 32]), sig.view_of())
+                assert peer_id == host_id
+                found = true
+            }
+        }
+        assert found
     }
 }

@@ -549,7 +549,7 @@ test "duit_touch_prompt_lock_event_settings_and_late_unlock" {
 }
 
 test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
-    provide { crypto.Unaudited } {
+    provide { crypto.Unaudited, dtls.awslc.Sys, dtls.awslc.Live } {
         provide {
             std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
             std.sys.Env.Test, std.sys.Random = duit_DetRandom,

@@ -1,6 +1,6 @@
 # Deadbolt
 
-A local-first password manager written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`). No accounts: each device holds the vault, devices pair with a one-time 22-character pairing code and sync peer-to-peer over [blood-p2p](https://github.com/anomalyco/blood-p2p) (relay `wss://p2p.anoma.ly/ws`, dev `wss://p2p.dev.anoma.ly/ws`). An optional blind node (`deadbolt node`) keeps a ciphertext-only copy.
+A local-first password manager written in [Blood](https://github.com/anomalyco/blood) (`v0.0.30`). No accounts: each device holds the vault, devices pair with a one-time 22-character pairing code and sync peer-to-peer over [blood-p2p](https://github.com/anomalyco/blood-p2p) (relay `wss://p2p.anoma.ly/ws`, dev `wss://p2p.dev.anoma.ly/ws`). An optional blind node (`deadbolt node`) keeps a ciphertext-only copy.
 
 Targets: macOS, Linux and Windows (CLI + desktop app), Chrome extension, iOS, Android.
 

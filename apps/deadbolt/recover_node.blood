@@ -73,7 +73,7 @@ pub fn rn_push_recovery(
     relay_url: str,
     node_pk: [u8; 32],
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let rec_kem_pk: Option<[u8; 32]> = .None
     for m in u.manifest.members {
         if m.role == db_vault.MemberRole.RecoveryRoot && m.active { rec_kem_pk = .Some(m.kem_lr_pk) }
@@ -110,7 +110,7 @@ priv fn rn_fetch_into(
     relay_url: str,
     node_pk: [u8; 32],
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let kem_pk = db_crypto.x25519_public(rec_kem_sk)
     let route = rn_route(kem_pk)?
     defer nl_route_wipe(mut route)
@@ -183,7 +183,7 @@ pub fn rn_recover_from_node(
     relay_url: str,
     node_pk: [u8; 32],
     timeout_ms: u64,
-) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { crypto.Crypto, dtls.Dtls, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     if pw_buf.len() == 0u64 { fail .Usage }

@@ -7,7 +7,7 @@ Package {
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     deps: [
         Dep { name: "deadbolt_ext", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
-        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }
-        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web/runtime" } }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "5740507f6f6a908740f3d2f03ee45a0842894d33", path: "pkg/web" } }
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "5740507f6f6a908740f3d2f03ee45a0842894d33", path: "pkg/web/runtime" } }
     ]
 }

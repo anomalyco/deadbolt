@@ -1,6 +1,6 @@
 /// Legacy-import rendezvous over `deadbolt-legacy/1` (prefix `dp_lr_`): devices that imported the
 /// same old Rust vault hold the same 32-byte rendezvous secret (derived from the old vault's current
-/// clean-tip epoch key). Each slot's 16-byte `opencode-pair-token/1` token is derived from it with
+/// clean-tip epoch key). Each slot's 16-byte `opencode-pair-token/2` token is derived from it with
 /// HKDF, and devices publish and look up under that token's rendezvous keys. Linked devices prove
 /// the secret to each other with a keyed BLAKE3 confirmation bound to both link identities and
 /// fresh nonces, and then the device whose vault loses `dp_lr_beats` joins the other's vault with
@@ -30,7 +30,7 @@ pub struct LrDesc {
 
 /// Rendezvous keys for `slot`: token = HKDF-SHA-256(salt "deadbolt.v1.legacy-rdv-token",
 /// ikm secret, info "deadbolt.v1.legacy-rdv-token" || u64_le(slot), 16), then the
-/// `opencode-pair-token/1` key schedule. Only holders of the old vault's current epoch key get them.
+/// `opencode-pair-token/2` key schedule. Only holders of the old vault's current epoch key get them.
 pub fn dp_lr_keys(secret: [u8; 32], slot: u64) -> p2p_pair.TokenKeys needs { crypto.Crypto } fails { db_crypto.CryptoError } {
     let prk = db_crypto.hkdf_sha256_extract(std.bytes.of_str(DP_LR_TOKEN_DOMAIN).view_of(), secret)
     defer db_crypto.wipe_bytes(mut prk)
@@ -102,7 +102,7 @@ pub enum LrNeed {
     Bundle { ed_pk: [u8; 32], keys: JoinKeys }
     /// This device's vault loses: store the bundle as this device's vault, merge the old vault's
     /// items into it, then send `dp_lr_commit_frame`.
-    Joined { bytes: Vec<u8>, peer_desc: LrDesc }
+    Joined { bytes: Vec<u8>, peer_ed_pk: [u8; 32], peer_desc: LrDesc }
     /// The losing device stored the bundle.
     Committed
     Failed { reason: str }
@@ -119,6 +119,7 @@ priv enum LrStage { Hello, Proof, Join, Bundle, Commit, Finished }
 pub struct LegacyRdv {
     priv secret: [u8; 32]
     priv my_pub: [u8; 32]
+    priv peer_id: [u8; 32]
     priv peer_pub: [u8; 32]
     priv my_nonce: [u8; 32]
     priv peer_nonce: [u8; 32]
@@ -132,16 +133,18 @@ pub struct LegacyRdv {
     priv total: u64
 }
 
-/// Starts a rendezvous session on a link to `peer_pub`; returns it and the HELLO to send.
+/// Starts a rendezvous session on a link to hashed `peer_id`; returns it and the HELLO to send.
+/// `HELLO` carries our raw Ed25519 `my_pub` so the peer can verify it hashes to our link `peer_id`.
 pub fn dp_lr_new(
-    secret: [u8; 32], my_pub: [u8; 32], peer_pub: [u8; 32], desc: LrDesc, keys: JoinKeys, nonce: [u8; 32],
+    secret: [u8; 32], my_pub: [u8; 32], peer_id: [u8; 32], desc: LrDesc, keys: JoinKeys, nonce: [u8; 32],
 ) -> (LegacyRdv, Vec<u8>) {
-    let hello = std.bytes.Bytes.with_capacity(1u64 + 32u64 + DP_LR_DESC_LEN)
+    let hello = std.bytes.Bytes.with_capacity(1u64 + 64u64 + DP_LR_DESC_LEN)
     hello.push_byte(DP_LR_HELLO)
+    hello.push_bytes(my_pub)
     hello.push_bytes(nonce)
     dp_lr_push_desc(mut hello, desc)
     let s = LegacyRdv {
-        secret, my_pub, peer_pub, my_nonce: nonce, peer_nonce: [0u8; 32], my_desc: desc,
+        secret, my_pub, peer_id, peer_pub: [0u8; 32], my_nonce: nonce, peer_nonce: [0u8; 32], my_desc: desc,
         peer_desc: LrDesc { vault_id: [0u8; 32], members: 0u32, created_at: 0u64 }, keys,
         stage: .Hello, sent_proof: false, got_proof: false, buf: std.bytes.Bytes.new(), total: 0u64,
     }
@@ -198,9 +201,14 @@ priv fn dp_lr_decide(mut s: LegacyRdv, move send: Vec<Vec<u8>>) -> LrStep {
 pub fn dp_lr_on_frame(mut s: LegacyRdv, frame: [u8]) -> LrStep needs { crypto.Crypto } {
     if frame.len() == 0u64 { return dp_lr_step([], .None) }
     if s.stage == .Hello {
-        if frame.len() != 1u64 + 32u64 + DP_LR_DESC_LEN || frame[0] != DP_LR_HELLO { return dp_lr_fail(mut s, "bad hello") }
-        for i in 0u64..32u64 { s.peer_nonce[i] = frame[1u64 + i] }
-        s.peer_desc = dp_lr_read_desc(frame, 33u64)
+        if frame.len() != 1u64 + 64u64 + DP_LR_DESC_LEN || frame[0] != DP_LR_HELLO { return dp_lr_fail(mut s, "bad hello") }
+        let peer_pub = dp_lr_copy32(frame, 1u64)
+        if !db_crypto.ct_eq(p2p_core.mc_ed25519_peer_id(peer_pub), s.peer_id) {
+            return dp_lr_fail(mut s, "peer key does not match the link")
+        }
+        s.peer_pub = peer_pub
+        for i in 0u64..32u64 { s.peer_nonce[i] = frame[33u64 + i] }
+        s.peer_desc = dp_lr_read_desc(frame, 65u64)
         let p = try { dp_lr_proof(s.secret, s.my_pub, s.peer_pub, s.my_nonce, s.peer_nonce, s.my_desc, s.peer_desc)? }
         let .Ok(mac) = p else { return dp_lr_fail(mut s, "proof failed") }
         let f = std.bytes.Bytes.with_capacity(33u64)
@@ -244,8 +252,9 @@ pub fn dp_lr_on_frame(mut s: LegacyRdv, frame: [u8]) -> LrStep needs { crypto.Cr
         s.stage = .Finished
         let bytes = std.mem.replace(mut s.buf, std.bytes.Bytes.new()).into_vec()
         let pd = s.peer_desc
+        let pp = s.peer_pub
         dp_lr_wipe(mut s)
-        return dp_lr_step([], .Joined { bytes, peer_desc: pd })
+        return dp_lr_step([], .Joined { bytes, peer_ed_pk: pp, peer_desc: pd })
     }
     dp_lr_step([], .None)
 }

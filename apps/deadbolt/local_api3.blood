@@ -181,7 +181,7 @@ priv fn la_relay(relay_url: str) -> Option<str> {
 /// key, and `sess` moves to it.
 pub fn la_sync_once(
     mut sess: LaSession, relay_url: str, timeout_ms: u64,
-) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
+) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     la_check_current_epoch(sh, sess.unlocked)?
     if !la_has_other_device(sess.unlocked) { return "No other devices in this vault" }
@@ -235,7 +235,7 @@ pub fn la_session_copy(sess: LaSession) -> LaSession {
 /// the caller's Env (the new device needs the secret key).
 pub fn la_pair_host_once(
     sess: LaSession, relay_url: str, code: str, timeout_ms: u64,
-) -> str needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
+) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
     let _ = code
     let eff_to: u64 = if timeout_ms == 0u64 || timeout_ms > PP_DEFAULT_TIMEOUT_MS { PP_DEFAULT_TIMEOUT_MS } else { timeout_ms }
     provide { std.sys.Poll.Live } { pp_pair_host(sess.vault_dir, la_relay(relay_url), eff_to, true)? }
@@ -246,7 +246,7 @@ pub fn la_pair_host_once(
 /// The new device's secret key is printed as "secret_key: <hex>".
 pub fn la_pair_join_once(
     vault_dir: str, name: str, password: str, code: str, relay_url: str,
-) -> str needs { crypto.Crypto, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
+) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
     if vault_dir.len() == 0u64 || password.len() == 0u64 || code.len() == 0u64 { fail .Usage }
     let clean_dir: str = hx_trim_dir(vault_dir)
     let reg_path_opt: Option<str> = if name.len() > 0u64 {

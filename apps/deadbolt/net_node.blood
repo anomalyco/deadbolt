@@ -368,7 +368,7 @@ pub fn nn_handle_frame(
 
 pub fn nn_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let data_dir: Option<str> = Option.None
     let relay_url: str = NP_DEFAULT_RELAY
     let quota_mib: u64 = 32u64

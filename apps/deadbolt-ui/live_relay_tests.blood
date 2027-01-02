@@ -4,7 +4,7 @@
 /// and DEADBOLT_REGISTRY, and keep `deadbolt listen` running for the sync. CI never sets it.
 namespace deadbolt_ui
 
-priv fn duit_live_round(mut app: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net,
+priv fn duit_live_round(mut app: AppState) needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Net,
     std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Dns, std.sys.Process,
     std.tasks.Tasks, DuiPairBridge } {
     let .Some(req) = dui_take_work(mut app) else { assert false; return }
@@ -26,7 +26,7 @@ priv fn duit_live_round(mut app: AppState) needs { crypto.Crypto, std.sys.Env, s
 
 test "duit_live_relay_join_sync_and_push" {
     provide {
-        crypto.awslc.Sys, crypto.awslc.Live,
+        crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live,
         std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live,
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.SystemProcess,
         std.tasks.PoolTasks, DuiPairMemory,

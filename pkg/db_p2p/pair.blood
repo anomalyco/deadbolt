@@ -1,6 +1,6 @@
 /// Device onboarding over `deadbolt-pair/2` (prefix `dp_ph_` host, `dp_pj_` joiner): the host
 /// shows a one-time 22-character pairing token; the joiner's first frame is an
-/// `opencode-pair-token/1` `TokenReq` (its Ed25519 link identity proven under the token) and the
+/// `opencode-pair-token/2` `TokenReq` (its Ed25519 link identity proven under the token) and the
 /// host answers with a `TokenResp` signed by its own identity. The joiner then sends its vault keys
 /// and the host returns the onboarding bundle. Every frame rides one `p2p_conn` stream pinned to
 /// both identities. Pure sans-IO.
@@ -96,6 +96,7 @@ pub struct PairHost {
     priv id: p2p_pair.TokenPairId
     priv stage: PhStage
     priv peer: [u8; 32]
+    priv peer_ed_pk: [u8; 32]
     priv host_seed: [u8; 32]
     priv host_pub: [u8; 32]
     priv name: str
@@ -109,7 +110,7 @@ pub fn dp_ph_new(token: str, host_seed: [u8; 32], ttl_ns: u64, now_ns: u64) -> P
     let (id, keys) = p2p_pair.mp_token_table_insert(mut table, token, ttl_ns, now_ns)?
     keys.wipe()
     PairHost {
-        table, id, stage: .Req, peer: [0u8; 32], host_seed, host_pub: p2p_core.mc_ed25519_public(host_seed), name: "", platform: "",
+        table, id, stage: .Req, peer: [0u8; 32], peer_ed_pk: [0u8; 32], host_seed, host_pub: p2p_core.mc_ed25519_public(host_seed), name: "", platform: "",
     }
 }
 
@@ -136,20 +137,25 @@ pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u
     if h.stage == .Req {
         let res = try { p2p_pair.mp_token_table_claim_and_verify(mut h.table, frame, now_ns)? }
         // A request that does not prove the token leaves it pending; only expiry ends the session.
-        let .Ok((id, req)) = move res else {
+        let .Ok(claim) = move res else {
             let expired = p2p_pair.mp_token_table_state(h.table, h.id) is .Some(.Expired)
             return if expired { dp_ph_fail(mut h, "pairing token expired") } else { dp_ph_step([], .None) }
         }
-        if !db_crypto.ct_eq(req.ed25519_pub, remote_id) { return dp_ph_fail(mut h, "pairing identity does not match the link") }
-        if req.role != DP_PAIR_ROLE { return dp_ph_fail(mut h, "not a deadbolt device") }
+        if !db_crypto.ct_eq(claim.device_peer_id, remote_id) { return dp_ph_fail(mut h, "pairing identity does not match the link") }
+        if claim.req.device_sig_alg != p2p_pair.MP_SIG_ALG_ED25519 || claim.req.device_pub.len() != 32u64 {
+            return dp_ph_fail(mut h, "unsupported pairing key algorithm")
+        }
+        if claim.req.role != DP_PAIR_ROLE { return dp_ph_fail(mut h, "not a deadbolt device") }
         h.peer = remote_id
-        h.name = req.name.clone()
-        h.platform = req.platform.clone()
+        h.peer_ed_pk = dp_copy32(claim.req.device_pub.view_of(), 0u64)
+        h.name = claim.req.name.clone()
+        h.platform = claim.req.platform.clone()
         let resp = p2p_pair.EnrollResp {
-            server_pub: h.host_pub, device_id: p2p_core.mc_hex_encode(remote_id[0..8]), assigned_name: req.name.clone(),
+            server_sig_alg: p2p_pair.MP_SIG_ALG_ED25519, server_pub: std.slice.to_vec(h.host_pub),
+            device_id: p2p_core.mc_hex_encode(remote_id[0..8]), assigned_name: claim.req.name.clone(),
             relay_urls: if relay_url.is_empty() { [] } else { [relay_url.clone()] }, server_name: "", ext: [],
         }
-        let out = try { p2p_pair.mp_token_table_finish_resp(mut h.table, id, h.host_seed, resp, rnd, now_ns)? }
+        let out = try { p2p_pair.mp_token_table_finish_resp(mut h.table, claim.id, h.host_seed, resp, rnd, now_ns)? }
         let .Ok(reply) = move out else { return dp_ph_fail(mut h, "enrollment failed") }
         h.stage = .Join
         return dp_ph_step([reply], .None)
@@ -159,7 +165,7 @@ pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u
         if frame.len() != 65u64 || frame[0] != DP_PJ_JOIN { return dp_ph_fail(mut h, "bad join message") }
         h.stage = .Commit
         let keys = JoinKeys { kem_pk: dp_copy32(frame, 1u64), noise_pk: dp_copy32(frame, 33u64) }
-        return dp_ph_step([], .Bundle { ed_pk: remote_id, keys, name: h.name.clone(), platform: h.platform.clone() })
+        return dp_ph_step([], .Bundle { ed_pk: h.peer_ed_pk, keys, name: h.name.clone(), platform: h.platform.clone() })
     }
     if h.stage == .Commit {
         if frame.len() == 1u64 && frame[0] == DP_PJ_COMMIT {
@@ -176,8 +182,8 @@ pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u
 
 pub enum PjNeed {
     None
-    /// Full onboarding bundle received: verify and store it, then send `dp_pair_commit_frame`.
-    Bundle { bytes: Vec<u8> }
+    /// Full onboarding bundle received from verified raw Ed25519 `host_ed_pk`: verify and store it, then send `dp_pair_commit_frame`.
+    Bundle { bytes: Vec<u8>, host_ed_pk: [u8; 32] }
     Failed { reason: str }
 }
 
@@ -192,27 +198,32 @@ priv enum PjStage { Resp, Bundle, Finished }
 pub struct PairJoiner {
     priv sess: p2p_pair.TokenJoiner
     priv stage: PjStage
-    priv host_pub: [u8; 32]
+    priv host_peer_id: [u8; 32]
+    priv host_ed_pk: [u8; 32]
     priv keys: JoinKeys
     priv buf: std.bytes.Bytes
     priv total: u64
 }
 
-/// Starts pairing to `host_pub` (from `pair_found`) with the keys of the token the user entered;
-/// returns the joiner and its `TokenReq`. `my_seed` is the joiner's Ed25519 link identity seed and
-/// `rnd` 64 fresh random bytes.
+/// Starts pairing to `host_peer_id` (hashed `peer_id` from `pair_found`) with the keys of the
+/// token the user entered; returns the joiner and its `TokenReq`. `my_seed` is the joiner's
+/// Ed25519 link identity seed and `rnd` 64 fresh random bytes.
 pub fn dp_pj_start(
     tk: p2p_pair.TokenKeys,
     my_seed: [u8; 32],
-    host_pub: [u8; 32],
+    host_peer_id: [u8; 32],
     keys: JoinKeys,
     name: str,
     platform: str,
     rnd: [u8; 64],
 ) -> (PairJoiner, Vec<u8>) needs { crypto.Crypto } fails { p2p_pair.PairErr } {
-    let req = p2p_pair.EnrollReq { ed25519_pub: p2p_core.mc_ed25519_public(my_seed), role: DP_PAIR_ROLE, name: name.clone(), platform: platform.clone() }
+    let req = p2p_pair.EnrollReq {
+        device_sig_alg: p2p_pair.MP_SIG_ALG_ED25519,
+        device_pub: std.slice.to_vec(p2p_core.mc_ed25519_public(my_seed)),
+        role: DP_PAIR_ROLE, name: name.clone(), platform: platform.clone(),
+    }
     let (sess, frame) = p2p_pair.mp_token_joiner_start_keys(tk, my_seed, req, rnd)?
-    (PairJoiner { sess, stage: .Resp, host_pub, keys, buf: std.bytes.Bytes.new(), total: 0u64 }, frame)
+    (PairJoiner { sess, stage: .Resp, host_peer_id, host_ed_pk: [0u8; 32], keys, buf: std.bytes.Bytes.new(), total: 0u64 }, frame)
 }
 
 pub fn dp_pj_wipe(mut j: PairJoiner) {
@@ -231,8 +242,12 @@ priv fn dp_pj_fail(mut j: PairJoiner, reason: str) -> PjStep {
 pub fn dp_pj_on_frame(mut j: PairJoiner, frame: [u8]) -> PjStep needs { crypto.Crypto } {
     if j.stage == .Resp {
         let res = try { p2p_pair.mp_token_joiner_finish(mut j.sess, frame)? }
-        let .Ok(resp) = move res else { return dp_pj_fail(mut j, "pairing failed, check the pairing code") }
-        if !db_crypto.ct_eq(resp.server_pub, j.host_pub) { return dp_pj_fail(mut j, "pairing answered by the wrong device") }
+        let .Ok(jr) = move res else { return dp_pj_fail(mut j, "pairing failed, check the pairing code") }
+        if !db_crypto.ct_eq(jr.server_peer_id, j.host_peer_id) { return dp_pj_fail(mut j, "pairing answered by the wrong device") }
+        if jr.resp.server_sig_alg != p2p_pair.MP_SIG_ALG_ED25519 || jr.resp.server_pub.len() != 32u64 {
+            return dp_pj_fail(mut j, "unsupported host key algorithm")
+        }
+        j.host_ed_pk = dp_copy32(jr.resp.server_pub.view_of(), 0u64)
         j.stage = .Bundle
         return dp_pj_step([dp_pj_join_frame(j.keys)], .None)
     }
@@ -247,7 +262,7 @@ pub fn dp_pj_on_frame(mut j: PairJoiner, frame: [u8]) -> PjStep needs { crypto.C
         if j.buf.len() < j.total { return dp_pj_step([], .None) }
         j.stage = .Finished
         let bytes = std.mem.replace(mut j.buf, std.bytes.Bytes.new()).into_vec()
-        return dp_pj_step([], .Bundle { bytes })
+        return dp_pj_step([], .Bundle { bytes, host_ed_pk: j.host_ed_pk })
     }
     dp_pj_step([], .None)
 }

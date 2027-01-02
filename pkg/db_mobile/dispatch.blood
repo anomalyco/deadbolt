@@ -36,7 +36,7 @@ namespace db_mobile
 @derive(std.Json) priv struct RsId { id: str }
 @derive(std.Json) priv struct RsFill { username: str, password: str, totp: Option<DbfTotp>, notes: str }
 
-pub fn dbf_call_impl(req: [u8]) -> u64 needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
+pub fn dbf_call_impl(req: [u8]) -> u64 needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
     let out = try { dbf_ok_json(dbf_dispatch(req)?) } catch { DbfFail { code, msg } => dbf_err_json(code, msg) }
     dbf_park(move out)
 }
@@ -46,7 +46,7 @@ priv fn dbf_now_ms(v: u64) -> u64 needs { crypto.Crypto, std.sys.Clock } { if v 
 priv fn dbf_now(v: u64) -> u64 needs { crypto.Crypto, std.sys.Clock } { if v == 0u64 { dbf_now_secs() } else { v } }
 
 /// Runs `f` against a claimed session and always parks the session back.
-priv fn dbf_dispatch(req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+priv fn dbf_dispatch(req: [u8]) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
     let op = dbf_decode<RqOp>(req)?.op
     if op == "version" { return std.json.encode(DBF_MOBILE_VERSION) }
     if op == "gen_password" {
@@ -132,7 +132,7 @@ priv fn dbf_dispatch_viewer(op: str, req: [u8]) -> str needs { crypto.Crypto, st
     fail dbf_bad_input("unknown op ${op}")
 }
 
-priv fn dbf_dispatch_pair(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+priv fn dbf_dispatch_pair(op: str, req: [u8]) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
     if op == "pair_begin" { return std.json.encode(RsPair { pair: dbf_handle_str(dbf_pair_begin()?) }) }
     let r = dbf_decode<RqPair>(req)?
     let h = dbf_parse_handle(r.pair)?
@@ -151,7 +151,7 @@ priv fn dbf_dispatch_pair(op: str, req: [u8]) -> str needs { crypto.Crypto, std.
     fail dbf_bad_input("unknown op ${op}")
 }
 
-priv fn dbf_dispatch_session(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+priv fn dbf_dispatch_session(op: str, req: [u8]) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
     let h = dbf_parse_handle(dbf_decode<RqSess>(req)?.session)?
     let s = dbf_claim(h)?
     defer { dbf_put_session(h, move s) }

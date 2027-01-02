@@ -24,19 +24,19 @@ pub fn nl_loop_link(move srv: nn_Server) -> nl_Link needs { std.sys.Random } fai
 }
 
 /// Full blood-p2p stack (relay signaling, carrier handshake, streams) in one process.
-pub fn nl_mem_link(move srv: nn_Server, node_seed: [u8; 32]) -> nl_Link needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_mem_link(move srv: nn_Server, node_seed: [u8; 32]) -> nl_Link needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let w = np_world_new(move srv, node_seed)?
     nl_Link { lp: Option.None, mem: Option.Some { value: move w }, p2p: Option.None }
 }
 
 /// Dials a blind node through the relay at `relay_url` and opens its stream.
-pub fn nl_p2p_link(relay_url: str, node_pk: [u8; 32], timeout_ms: u64) -> nl_Link needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+pub fn nl_p2p_link(relay_url: str, node_pk: [u8; 32], timeout_ms: u64) -> nl_Link needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let c = np_client_connect(relay_url, node_pk, timeout_ms)?
     nl_Link { lp: Option.None, mem: Option.None, p2p: Option.Some { value: move c } }
 }
 
 /// Releases the link, returning the in-process server (if any) so callers can reuse it.
-pub fn nl_close(move link: nl_Link) -> Option<nn_Server> needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+pub fn nl_close(move link: nl_Link) -> Option<nn_Server> needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let nl_Link { lp, mem, p2p } = move link
     if move p2p is Option.Some { value: c } { np_client_close(move c) }
     if move mem is Option.Some { value: w } { return Option.Some { value: np_world_close(move w) } }
@@ -46,12 +46,12 @@ pub fn nl_close(move link: nl_Link) -> Option<nn_Server> needs { std.sys.Clock, 
     }
 }
 
-priv fn nl_put_p2p(mut link: nl_Link, move c: np_Client) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+priv fn nl_put_p2p(mut link: nl_Link, move c: np_Client) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let old = std.mem.replace(mut link.p2p, Option.Some { value: move c })
     if move old is Option.Some { value: stale } { np_client_close(move stale) }
 }
 
-pub fn nl_send(mut link: nl_Link, frame: [u8]) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_send(mut link: nl_Link, frame: [u8]) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     if std.mem.take(mut link.lp) is Option.Some { value: l } {
         let reply = nn_handle_frame(mut l.srv, mut l.sess, frame, nc_now_secs())
         l.inbox.push(move reply)
@@ -70,7 +70,7 @@ pub fn nl_send(mut link: nl_Link, frame: [u8]) needs { std.sys.Clock, std.sys.Fs
     if r is Result.Err { error } { fail error }
 }
 
-pub fn nl_recv(mut link: nl_Link, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_recv(mut link: nl_Link, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     if std.mem.take(mut link.lp) is Option.Some { value: l } {
         let r = try { l.inbox.pop()? }
         link.lp = Option.Some { value: move l }
@@ -101,7 +101,7 @@ priv fn nl_rpc(
     expect_seq: u64,
     fallback: CliError,
     deadline_ms: u64,
-) -> db_sync.SyncMsg needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> db_sync.SyncMsg needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     nl_send(mut link, req)?
     let resp = nl_recv(mut link, deadline_ms)?
     nl_check_err(resp.view_of(), expect_seq, fallback)?
@@ -114,13 +114,13 @@ priv fn nl_rpc_msg(
     expect_seq: u64,
     fallback: CliError,
     deadline_ms: u64,
-) -> db_sync.SyncMsg needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> db_sync.SyncMsg needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let raw = try { db_sync.sync_msg_encode(msg)? } catch { _ => fail .Crypto }
     nl_rpc(mut link, raw.view_of(), expect_seq, fallback, deadline_ms)?
 }
 
 /// Opens the link (`0x47`) and reads the node's welcome frame and returns its per-link `conn_nonce`.
-pub fn nl_welcome(mut link: nl_Link, deadline_ms: u64) -> [u8; 16] needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_welcome(mut link: nl_Link, deadline_ms: u64) -> [u8; 16] needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     nl_send(mut link, [NN_TAG_OPEN])?
     let w = nl_recv(mut link, deadline_ms)?
     if w.len() != NN_WELCOME_LEN || w[0u64] != NN_TAG_WELCOME { fail .Corrupt }
@@ -135,7 +135,7 @@ pub fn nl_register_route(
     write_pk: [u8; 32],
     admin_pk: [u8; 32],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let sig_in = nc_node_reg_sig_input(conn_nonce, route_id, write_pk, admin_pk)
     let sig = db_crypto.ed25519_sign(write_sk, sig_in.view_of())
     let body = std.bytes.Bytes.with_capacity(NC_NODE_REG_LEN)
@@ -153,7 +153,7 @@ pub fn nl_hello(
     mut link: nl_Link,
     route_id: [u8; 32],
     deadline_ms: u64,
-) -> ([u8; 16], u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> ([u8; 16], u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let req = db_sync.SyncMsg.Hello {
         version: db_sync.SYNC_VERSION, role: db_sync.NodeRole.Member,
         route_id: route_id, conn_nonce: nc_rand_16()?, eviction_gen: 0u64,
@@ -164,7 +164,7 @@ pub fn nl_hello(
     (conn_nonce, eviction_gen)
 }
 
-pub fn nl_pin_list(mut link: nl_Link, deadline_ms: u64) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_pin_list(mut link: nl_Link, deadline_ms: u64) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let msg = nl_rpc_msg(mut link, db_sync.SyncMsg.PinListReq, 0u64, CliError.Auth, deadline_ms)?
     let db_sync.SyncMsg.PinListResp { pins } = msg else { fail .Corrupt }
     pins
@@ -175,7 +175,7 @@ pub fn nl_rbsr_diff(
     mut link: nl_Link,
     local_sorted: [db_vault.BlobHash],
     deadline_ms: u64,
-) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let pending: Vec<db_sync.RbsrRange> = [
         db_sync.RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.None },
     ]
@@ -203,7 +203,7 @@ pub fn nl_fetch_obj(
     mut link: nl_Link,
     hash: db_vault.BlobHash,
     deadline_ms: u64,
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let buf = std.bytes.Bytes.new()
     errdefer buf.zeroize()
     let total: u64 = 0u64
@@ -236,7 +236,7 @@ pub fn nl_push_obj(
     hash: db_vault.BlobHash,
     data: [u8],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let total: u64 = data.len()
     let offset: u64 = 0u64
     let max_evgen: u64 = 0u64
@@ -269,7 +269,7 @@ pub fn nl_pin_set(
     mut msg_seq: u64,
     entry: db_sync.PinEntry,
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let op = db_sync.sync_pin_op(entry.kind)
     msg_seq += 1u64
     let sig = db_sync.sync_sign_write(
@@ -318,7 +318,7 @@ pub struct nl_Attached {
 }
 
 /// Welcome, register (idempotent) and HELLO on `route`.
-pub fn nl_attach(mut link: nl_Link, route: nl_Route, deadline_ms: u64) -> nl_Attached needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn nl_attach(mut link: nl_Link, route: nl_Route, deadline_ms: u64) -> nl_Attached needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let nonce = nl_welcome(mut link, deadline_ms)?
     let ev0 = nl_register_route(mut link, nonce, route.write_sk, route.route_id, route.write_pk, route.admin_pk, deadline_ms)?
     let (conn_nonce, ev1) = nl_hello(mut link, route.route_id, deadline_ms)?
@@ -336,7 +336,7 @@ pub fn nl_push_sealed_pin(
     kind: db_sync.PinKind,
     seq: u64,
     deadline_ms: u64,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let (h, sealed) = nm_seal_meta(route.meta_key, aad, plain)?
     let e1 = nl_push_obj(mut link, route.route_id, at.conn_nonce, route.write_sk, mut at.msg_seq, h, sealed.view_of(), deadline_ms)?
     let entry = db_sync.PinEntry { kind: kind, hash: h, seq: seq, size: sealed.len() }
@@ -375,7 +375,7 @@ pub fn nl_sync_vault(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     deadline_ms: u64,
-) -> nl_SyncStats needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+) -> nl_SyncStats needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let (st, _) = nl_sync_vault_ho(mut link, sh, u, deadline_ms)?
     st
 }
@@ -388,7 +388,7 @@ priv fn nl_find_handoff(
     u: UnlockedVault,
     pins: [db_sync.PinEntry],
     deadline_ms: u64,
-) -> Option<(db_vault.EpochId, Vec<u8>)> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> Option<(db_vault.EpochId, Vec<u8>)> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     for i: u64 in 0..pins.len() {
         if pins[i].kind != db_sync.PinKind.Manifest || pins[i].seq <= u.manifest.seq { continue }
         let sealed = nl_fetch_obj(mut link, pins[i].hash, deadline_ms)?
@@ -411,7 +411,7 @@ pub fn nl_sync_vault_ho(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     deadline_ms: u64,
-) -> (nl_SyncStats, Option<(db_vault.EpochId, Vec<u8>)>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+) -> (nl_SyncStats, Option<(db_vault.EpochId, Vec<u8>)>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let route = nl_derive_route(u.k_epoch, u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id)?
     defer nl_route_wipe(mut route)
     let at = nl_attach(mut link, route, deadline_ms)?
@@ -465,7 +465,7 @@ pub fn nl_publish_handoff(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
     deadline_ms: u64,
-) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let ci = vo_find_epoch_id(u.epoch_ids.view_of(), u.bootstrap.current_epoch_id)
     if ci == 0u64 || ci >= u.epoch_ids.len() { return false }
     let prev = u.epoch_ids[ci - 1u64]
@@ -497,13 +497,13 @@ pub struct nl_Dial {
     pub srv: Option<nn_Server>,
 }
 
-pub fn nl_dial_open(mut d: nl_Dial) -> nl_Link needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+pub fn nl_dial_open(mut d: nl_Dial) -> nl_Link needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     if !d.local { return nl_p2p_link(d.relay, d.node_pk, d.timeout_ms)? }
     let Option.Some { value: s } = std.mem.replace(mut d.srv, Option.None) else { fail .Corrupt }
     nl_loop_link(move s)?
 }
 
-pub fn nl_dial_close(mut d: nl_Dial, move link: nl_Link) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+pub fn nl_dial_close(mut d: nl_Dial, move link: nl_Link) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let back = nl_close(move link)
     if d.local { d.srv = move back }
 }
@@ -518,7 +518,7 @@ pub fn nl_pin_epoch(
     child_seq: u64,
     head: db_store.LocalHead,
     deadline_ms: u64,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let route = nl_derive_route(k_new, vault_id, genesis_eid)?
     defer nl_route_wipe(mut route)
     let at = nl_attach(mut link, route, deadline_ms)?

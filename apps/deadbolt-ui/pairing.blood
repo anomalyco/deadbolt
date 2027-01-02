@@ -153,7 +153,7 @@ priv fn dui_set_pair_code(mut s: AppState, code: str) {
 /// Enrolling a device hands it the vault's secret key and rotates the epoch,
 /// so the host proves both secrets for this one call.
 priv fn dui_pair_host(sess: deadbolt.LaSession, relay: str, password: str, key: str)
-    -> str needs { crypto.Crypto, DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
+    -> str needs { crypto.Crypto, dtls.Dtls, DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots }
     fails { deadbolt.CliError } {
     DuiPairBridge.begin(password, key)

@@ -29,7 +29,7 @@ pub extern service EnObs {
 }
 
 /// Raw class registration: `objc.add_method` needs `std.Unsafe`, which an external dependency
-/// cannot hold in v0.0.28, so the class pair is built through the runtime directly.
+/// cannot hold in v0.0.30, so the class pair is built through the runtime directly.
 pub extern service EnClass {
     fn allocate(superclass: EnClassRef, name: std.ffi.CStr, extra: u64) -> Option<EnClassRef> = "objc_allocateClassPair";
     fn add_method(cls: EnClassRef, sel: EnSel, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";

@@ -25,6 +25,7 @@ pub linear struct NhHost {
     ws: NwsConn
     seed: [u8; 32]
     pub_key: [u8; 32]
+    peer_id: [u8; 32]
     relay_url: str
     stun: str
     use_udp: bool
@@ -95,6 +96,8 @@ pub fn nh_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bo
     let ws = try { nws_connect_ws(rhost, rport, rpath, rtls, 10000u64)? } catch {
         e => { std.sys.Stdio.eprintln("error: cannot reach relay $relay_url"); fail e }
     }
+    let pub_key = p2p_core.mc_ed25519_public(identity_seed)
+    let peer_id = p2p_core.mc_ed25519_peer_id(pub_key)
     let dl = nh_deadline(10000u64)
     let authed = false
     let sent_auth = false
@@ -115,7 +118,13 @@ pub fn nh_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bo
                     sent_auth = true
                 }
             }
-            .Authed => { authed = true }
+            .Authed { peer_id: got, .. } => {
+                if db_crypto.ct_eq(got, peer_id) { authed = true }
+                else {
+                    std.sys.Stdio.eprintln("error: relay returned a mismatched peer_id")
+                    failed = .Some(CliError.Auth)
+                }
+            }
             .Error { code, message } => {
                 std.sys.Stdio.eprintln("error: relay rejected auth: $code $message")
                 failed = .Some(CliError.Auth)
@@ -127,15 +136,14 @@ pub fn nh_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bo
         nws_close(move ws)
         fail e
     }
-    let pub_key = p2p_core.mc_ed25519_public(identity_seed)
     NhHost {
-        ws, seed: identity_seed, pub_key, relay_url: relay_url.clone(), stun: nh_stun_for(relay_url), use_udp, quiet,
+        ws, seed: identity_seed, pub_key, peer_id, relay_url: relay_url.clone(), stun: nh_stun_for(relay_url), use_udp, quiet,
         peers: [], offers: std.VecDeque.new(), sigs: std.VecDeque.new(), rx: std.bytes.Bytes.with_capacity(2048u64),
         last_ping_ns: nh_now_ns(),
     }
 }
 
-priv fn nh_drop_peer_value(move p: NhPeer) needs { std.sys.Net } {
+priv fn nh_drop_peer_value(move p: NhPeer) needs { std.sys.Net, dtls.Dtls } {
     let NhPeer { link, udp, .. } = move p
     let l = link
     db_p2p.dp_link_wipe(mut l)
@@ -143,7 +151,7 @@ priv fn nh_drop_peer_value(move p: NhPeer) needs { std.sys.Net } {
 }
 
 /// Closes the relay connection and every link.
-pub fn nh_close(move h: NhHost) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+pub fn nh_close(move h: NhHost) needs { std.sys.Net, std.sys.Clock, std.sys.Random, dtls.Dtls } {
     let NhHost { ws, peers, seed, .. } = move h
     let s = seed
     db_crypto.wipe_bytes(mut s)
@@ -172,7 +180,7 @@ priv fn nh_bind_udp(h: NhHost) -> (Option<NuUdp>, Vec<p2p_ice.Candidate>) needs 
 }
 
 /// Removes and wipes the link to `key` (if any).
-pub fn nh_drop(mut h: NhHost, key: [u8; 32]) needs { std.sys.Net } {
+pub fn nh_drop(mut h: NhHost, key: [u8; 32]) needs { std.sys.Net, dtls.Dtls } {
     let .Some(i) = nh_find(h, key) else { return }
     let res = try { h.peers.swap_remove(i)? }
     match move res {
@@ -183,7 +191,7 @@ pub fn nh_drop(mut h: NhHost, key: [u8; 32]) needs { std.sys.Net } {
 
 /// Dials `peer` for `protocol`.
 pub fn nh_dial(mut h: NhHost, peer: [u8; 32], protocol: str)
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     nh_drop(mut h, peer)
     let rnd = nh_rand64()?
@@ -197,7 +205,7 @@ pub fn nh_dial(mut h: NhHost, peer: [u8; 32], protocol: str)
 
 /// Accepts an inbound offer.
 pub fn nh_accept(mut h: NhHost, offer: NhOffer)
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     nh_drop(mut h, offer.peer)
     let rnd = nh_rand64()?
@@ -241,7 +249,7 @@ priv fn nh_flush(mut h: NhHost) needs { std.sys.Stdio, std.sys.Net, std.sys.Cloc
     }
 }
 
-priv fn nh_route_sig(mut h: NhHost, msg: db_p2p.SigIn) needs { std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto } fails { CliError } {
+priv fn nh_route_sig(mut h: NhHost, msg: db_p2p.SigIn) needs { std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let now = nh_now_ns()
     match msg {
         .Offer { from, sdp, protocol } => {
@@ -251,14 +259,14 @@ priv fn nh_route_sig(mut h: NhHost, msg: db_p2p.SigIn) needs { std.sys.Net, std.
             if nh_find(h, from) is .Some(i) { db_p2p.dp_link_on_sig(mut h.peers[i].link, msg, now) }
         }
         .Ping => nh_ws_text(mut h.ws, db_p2p.dp_sig_pong())?,
-        .Ignored | .Challenge { .. } | .Authed => (),
+        .Ignored | .Challenge { .. } | .Authed { .. } => (),
         _ => h.sigs.push_back(msg.clone()),
     }
 }
 
 /// Moves bytes for up to `wait_ms`: UDP, relay frames, timers. Fails `.Net` if the relay drops.
 pub fn nh_pump(mut h: NhHost, wait_ms: u64)
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto }
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls }
     fails { CliError } {
     for i in 0u64..h.peers.len() {
         if h.peers[i].udp is .Some(u) {
@@ -311,7 +319,7 @@ pub fn nh_take_offer(mut h: NhHost) -> Option<NhOffer> { h.offers.pop_front() }
 
 pub fn nh_take_sig(mut h: NhHost) -> Option<db_p2p.SigIn> { h.sigs.pop_front() }
 
-pub fn nh_peer_send(mut h: NhHost, key: [u8; 32], frame: [u8]) -> bool needs { crypto.Crypto, std.sys.Clock } {
+pub fn nh_peer_send(mut h: NhHost, key: [u8; 32], frame: [u8]) -> bool needs { crypto.Crypto, dtls.Dtls, std.sys.Clock } {
     let .Some(i) = nh_find(h, key) else { return false }
     db_p2p.dp_link_send(mut h.peers[i].link, frame, nh_now_ns())
 }
@@ -349,7 +357,7 @@ pub fn nh_peer_keys(h: NhHost) -> Vec<[u8; 32]> {
 
 /// Closes the link gracefully, pumping until the close completes (bounded).
 pub fn nh_peer_finish(mut h: NhHost, key: [u8; 32], timeout_ms: u64)
-    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let dl = nh_deadline(timeout_ms)
     while nh_now_ns() < dl && !nh_peer_drained(h, key) {
         if (try { nh_pump(mut h, 20u64)? }) is .Err(_) { break }

@@ -162,7 +162,7 @@ priv fn dbf_pair_forget(session: u64) fails { DbfFail } {
 }
 
 /// Hosts one pairing for `vault`. The code shows up in `pair_poll` once published.
-pub fn dbf_pair_host(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+pub fn dbf_pair_host(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
     let (dir, password, key, device) = dbf_pair_creds(session, vault)?
     let to: u64 = if timeout_ms == 0u64 || timeout_ms > deadbolt.PP_DEFAULT_TIMEOUT_MS { deadbolt.PP_DEFAULT_TIMEOUT_MS } else { timeout_ms }
     let rf: Option<str> = if relay.trim().len() == 0u64 { .None } else { .Some(relay.trim()) }
@@ -178,7 +178,7 @@ pub fn dbf_pair_host(session: u64, vault: str, pair: u64, relay: str, timeout_ms
 }
 
 /// Joins the vault another device is hosting with `code` and adds it to this device's ring.
-pub fn dbf_pair_join(session: u64, pair: u64, code: str, name: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+pub fn dbf_pair_join(session: u64, pair: u64, code: str, name: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
     let (private_dir, device) = {
         let s = dbf_claim(session)?
         defer { dbf_put_session(session, move s) }
@@ -219,7 +219,7 @@ pub fn dbf_pair_join(session: u64, pair: u64, code: str, name: str, relay: str) 
 
 /// Answers other devices' sync rounds for `vault` until `timeout_ms` passes or `pair_cancel`.
 /// Phones run it while the app is open, so a desktop or another phone can sync with them.
-pub fn dbf_sync_listen(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+pub fn dbf_sync_listen(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
     let (dir, password, key, device) = dbf_pair_creds(session, vault)?
     let to: u64 = if timeout_ms == 0u64 || timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
     let rf: Option<str> = if relay.trim().len() == 0u64 { .None } else { .Some(relay.trim()) }

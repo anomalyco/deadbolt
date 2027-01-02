@@ -1,14 +1,16 @@
 /// iOS static C ABI (`DeadboltCore.xcframework`): the `db_mobile` API as `dbf_mobile_*` /
-/// `dbf_response_*`. Blood v0.0.28 refuses `--emit staticlib` for packages that link
-/// `crypto.awslc`'s prebuilt archives, so this root wires the pure-Blood
-/// `crypto.Unaudited` backend (as the browser build does) until v0.0.29 lifts that.
+/// `dbf_response_*`, backed by `crypto.awslc` and `dtls.awslc` (Blood v0.0.30 supports
+/// `--emit staticlib` with prebuilt AWS-LC archives).
 Package {
     name: "db_ffi_ios"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     test_caps: []
     ffi: .Some { value: Ffi { symbols: ["dbf_*"] } }
     deps: [
-        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" }, caps: [] }
+        Dep { name: "dtls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls" }, caps: [] }
+        Dep { name: "crypto.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto/awslc" }, allow_ffi: true, caps: [.Random] }
+        Dep { name: "dtls.awslc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls/awslc" }, allow_ffi: true, caps: [.Random] }
         Dep { name: "db_mobile", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
 }

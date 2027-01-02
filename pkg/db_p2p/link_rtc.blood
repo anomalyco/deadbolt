@@ -69,19 +69,19 @@ priv fn dp_lrt_bind(mut l: Link, stream_id: u16) {
 
 // --- control stream ---
 
-priv fn dp_lrt_ctl_send(mut l: Link, tag: u8, payload: [u8], now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_ctl_send(mut l: Link, tag: u8, payload: [u8], now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let f: Vec<u8> = [tag]
     for b in payload { f.push(b) }
     l.ctlq.push_back(f)
     dp_lrt_flush_ctl(mut l, now_ns)
 }
 
-priv fn dp_lrt_ctl_text(mut l: Link, tag: u8, text: str, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_ctl_text(mut l: Link, tag: u8, text: str, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let b = std.bytes.of_str(text)
     dp_lrt_ctl_send(mut l, tag, b.view_of(), now_ns)
 }
 
-priv fn dp_lrt_flush_ctl(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_flush_ctl(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     let .Some(sid) = l.ctl else { return }
     if !l.connected || l.closed is .Some(_) { return }
     while l.ctlq.pop_front() is .Some(f) {
@@ -94,7 +94,7 @@ priv fn dp_lrt_flush_ctl(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
     }
 }
 
-priv fn dp_lrt_on_ctl(mut l: Link, frame: [u8], now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_on_ctl(mut l: Link, frame: [u8], now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if frame.len() == 0u64 { return }
     let tag = frame[0u64]
     let body = frame[1u64..frame.len()]
@@ -137,7 +137,7 @@ priv fn dp_lrt_on_ctl(mut l: Link, frame: [u8], now_ns: u64) needs { crypto.Cryp
 
 // --- native end: answer the browser's offer with a raw DataChannel conn ---
 
-priv fn dp_lrt_answer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_answer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if l.dc is .Some(_) { return }
     // No UDP socket here (`--relay-only`, or none could be bound): say so at once, so the browser
     // does not wait for a DataChannel that cannot come up.
@@ -180,7 +180,7 @@ priv fn dp_lrt_answer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto 
     }
 }
 
-priv fn dp_lrt_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     for a in move acts {
         match move a {
             .SendRelay { .. } => (),
@@ -208,7 +208,7 @@ priv fn dp_lrt_apply(mut l: Link, move acts: Vec<p2p_conn.P2pAction>, now_ns: u6
 }
 
 /// Returns true when the packet went to the DataChannel conn.
-priv fn dp_lrt_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.SocketAddr, raw: [u8], now_ns: u64) -> bool needs { crypto.Crypto } {
+priv fn dp_lrt_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.SocketAddr, raw: [u8], now_ns: u64) -> bool needs { crypto.Crypto, dtls.Dtls } {
     let .Some(d) = std.mem.take(mut l.dc) else { return false }
     let d = d
     let acts = p2p_conn.mn_on_udp(mut d, local, remote, raw, now_ns)
@@ -219,7 +219,7 @@ priv fn dp_lrt_on_udp(mut l: Link, local: p2p_core.SocketAddr, remote: p2p_core.
 
 // --- both ends: switching, holding, falling back ---
 
-priv fn dp_lrt_switch(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_switch(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if l.tx_direct || l.closed is .Some(_) { return }
     l.tx_direct = true
     l.hold_data = false
@@ -232,7 +232,7 @@ priv fn dp_lrt_switch(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
 }
 
 /// Sends queued messages on the DataChannel; false if it is gone (send on the carrier).
-priv fn dp_lrt_flush_direct(mut l: Link, now_ns: u64) -> bool needs { crypto.Crypto } {
+priv fn dp_lrt_flush_direct(mut l: Link, now_ns: u64) -> bool needs { crypto.Crypto, dtls.Dtls } {
     if l.dialer {
         while l.txq.pop_front() is .Some(f) {
             l.direct_frames += 1u64
@@ -284,7 +284,7 @@ priv fn dp_lrt_release(mut l: Link) {
     while l.rx_hold.pop_front() is .Some(f) { l.rx.push_back(move f) }
 }
 
-priv fn dp_lrt_direct_down(mut l: Link, why: str, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_direct_down(mut l: Link, why: str, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if std.mem.take(mut l.dc) is .Some(d) {
         let d = d
         let _ = p2p_conn.mn_abort(mut d, .Aborted)
@@ -312,7 +312,7 @@ priv fn dp_lrt_on_connected(mut l: Link, now_ns: u64) {
     l.rtc_out.push(.Open)
 }
 
-priv fn dp_lrt_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if std.mem.take(mut l.dc) is .Some(d) {
         let d = d
         let acts = p2p_conn.mn_on_timer(mut d, now_ns)
@@ -324,7 +324,7 @@ priv fn dp_lrt_tick(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
     }
 }
 
-priv fn dp_lrt_next_deadline_ns(l: Link, carrier: Option<u64>) -> Option<u64> {
+priv fn dp_lrt_next_deadline_ns(l: Link, carrier: Option<u64>) -> Option<u64> needs { dtls.Dtls } {
     let at = carrier
     if l.dc is .Some(d) {
         if p2p_conn.mn_next_deadline_ns(d) is .Some(t) {
@@ -343,7 +343,7 @@ priv fn dp_lrt_drained(l: Link) -> bool {
     true
 }
 
-priv fn dp_lrt_close(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+priv fn dp_lrt_close(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if std.mem.take(mut l.dc) is .Some(d) {
         let d = d
         let acts = p2p_conn.mn_close(mut d, now_ns)
@@ -352,7 +352,7 @@ priv fn dp_lrt_close(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
     }
 }
 
-priv fn dp_lrt_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.Crypto } {
+priv fn dp_lrt_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.Crypto, dtls.Dtls } {
     if std.mem.take(mut l.dc) is .Some(d) {
         let d = d
         let acts = p2p_conn.mn_abort(mut d, reason)
@@ -370,7 +370,7 @@ priv fn dp_lrt_abort(mut l: Link, reason: p2p_conn.CloseReason) needs { crypto.C
     }
 }
 
-priv fn dp_lrt_wipe(mut l: Link) {
+priv fn dp_lrt_wipe(mut l: Link) needs { dtls.Dtls } {
     if std.mem.take(mut l.dc) is .Some(d) {
         let d = d
         p2p_conn.mn_wipe(mut d)
@@ -407,7 +407,7 @@ pub fn dp_link_take_rtc(mut l: Link) -> Vec<RtcOut> { std.mem.take(mut l.rtc_out
 pub fn dp_link_rtc_active(l: Link) -> bool { l.rtc == .Offering || l.rtc == .Negotiating || l.rtc == .Open }
 
 /// The host's offer (`pc.localDescription.sdp`).
-pub fn dp_link_rtc_offer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_rtc_offer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if l.rtc != .Offering || l.closed is .Some(_) { return }
     if l.ctl is .None {
         match p2p_conn.mn_open_stream(mut l.conn) {
@@ -423,7 +423,7 @@ pub fn dp_link_rtc_offer(mut l: Link, sdp: str, now_ns: u64) needs { crypto.Cryp
 }
 
 /// A local candidate from `onicecandidate` (`candidate.candidate`; empty at the end).
-pub fn dp_link_rtc_candidate(mut l: Link, line: str, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_rtc_candidate(mut l: Link, line: str, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if l.rtc != .Negotiating && l.rtc != .Open { return }
     dp_lrt_ctl_text(mut l, DP_LRT_CAND, line, now_ns)
 }
@@ -436,7 +436,7 @@ pub fn dp_rtc_mode(local: str, remote: str) -> p2p_core.PathMode {
 }
 
 /// The DataChannel opened; `mode` from `dp_rtc_mode`.
-pub fn dp_link_rtc_open(mut l: Link, mode: p2p_core.PathMode, rtt_ms: u64, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_rtc_open(mut l: Link, mode: p2p_core.PathMode, rtt_ms: u64, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if l.rtc != .Negotiating || l.closed is .Some(_) { return }
     l.rtc = .Open
     l.dc_mode = mode
@@ -450,7 +450,7 @@ pub fn dp_link_rtc_message(mut l: Link, move bytes: Vec<u8>) {
 }
 
 /// The peer connection failed or closed.
-pub fn dp_link_rtc_closed(mut l: Link, now_ns: u64) needs { crypto.Crypto } {
+pub fn dp_link_rtc_closed(mut l: Link, now_ns: u64) needs { crypto.Crypto, dtls.Dtls } {
     if !dp_link_rtc_active(l) { return }
     dp_lrt_direct_down(mut l, if l.rtc == .Open { "the DataChannel closed" } else { "no direct path" }, now_ns)
 }

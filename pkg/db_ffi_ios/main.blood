@@ -10,7 +10,10 @@ pub fn main() -> i32 { 0i32 }
 @export("dbf_mobile_call")
 pub fn dbf_mobile_call(req: [u8]) -> u64 {
     provide {
-        crypto.Unaudited,
+        crypto.awslc.Sys,
+        crypto.awslc.Live,
+        dtls.awslc.Sys,
+        dtls.awslc.Live,
         std.sys.SystemEnv,
         std.sys.SystemFs,
         std.sys.Random.Live,

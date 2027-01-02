@@ -62,7 +62,7 @@ priv fn lgn_mark(mut seen: Vec<LgnSeen>, key: [u8; 32], now: u64) {
 
 priv fn lgn_less(a: [u8; 32], b: [u8; 32]) -> bool { hx_cmp_bytes32(a, b) < 0 }
 
-priv fn lgn_drop_link(mut h: NhHost, mut links: Vec<LgnLink>, i: u64) needs { std.sys.Net } {
+priv fn lgn_drop_link(mut h: NhHost, mut links: Vec<LgnLink>, i: u64) needs { std.sys.Net, dtls.Dtls } {
     let key = links[i].key
     nh_drop(mut h, key)
     let res = try { links.swap_remove(i)? }
@@ -79,7 +79,7 @@ priv fn lgn_publish(mut h: NhHost, secrets: [[u8; 32]]) needs { crypto.Crypto, s
     for s in 0u64..secrets.len() {
         let tk = try { db_p2p.dp_lr_keys(secrets[s], slot)? } catch { _ => fail CliError.Crypto }
         defer tk.wipe()
-        nh_send_text(mut h, db_p2p.dp_sig_pair_publish(tk, seq, db_p2p.DP_PAIR_OPEN, h.pub_key, db_p2p.DP_PAIR_TTL_SECS))?
+        nh_send_text(mut h, db_p2p.dp_sig_pair_publish(tk, seq, db_p2p.DP_PAIR_OPEN, h.peer_id, db_p2p.DP_PAIR_TTL_SECS))?
     }
 }
 
@@ -89,7 +89,7 @@ priv fn lgn_lookup(mut h: NhHost, secrets: [[u8; 32]]) -> Vec<([u8; 32], u64)> n
     for s in 0u64..secrets.len() {
         for slot in 0u64..db_p2p.DP_LR_SLOTS {
             let tk = try { db_p2p.dp_lr_keys(secrets[s], slot)? } catch { _ => fail CliError.Crypto }
-            out.push((tk.lookup_pub, s))
+            out.push((tk.lookup_id, s))
             let w = tk
             w.wipe()
             nh_send_text(mut h, db_p2p.dp_sig_pair_lookup(out[out.len() - 1u64].0))?
@@ -100,7 +100,7 @@ priv fn lgn_lookup(mut h: NhHost, secrets: [[u8; 32]]) -> Vec<([u8; 32], u64)> n
 
 priv fn lgn_start_rdv(
     mut h: NhHost, mut link: LgnLink, u: UnlockedVault, origin: LgsOrigin,
-) needs { crypto.Crypto, std.sys.Clock, std.sys.Random } fails { CliError } {
+) needs { crypto.Crypto, dtls.Dtls, std.sys.Clock, std.sys.Random } fails { CliError } {
     let keys = db_p2p.JoinKeys { kem_pk: db_crypto.x25519_public(u.kem_sk), noise_pk: db_crypto.x25519_public(u.noise_sk) }
     let r = nh_rand64()?
     let nonce: [u8; 32] = hx_copy_32(r, 0u64)
@@ -112,7 +112,7 @@ priv fn lgn_start_rdv(
 priv fn lgn_loop(
     mut h: NhHost, vault_dir: str, sh: db_store.StoreHandle, u: UnlockedVault, origin: LgsOrigin,
     pw: [u8], sk: [u8; 32], deadline: u64,
-) -> LgnNext needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+) -> LgnNext needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let ho = dv_load_handoff_store(sh)?
     let routes = nps_routes(u, ho)?
@@ -133,13 +133,13 @@ priv fn lgn_loop(
         if now.saturating_sub(last_pub) >= LGN_REPUBLISH_NS { lgn_publish(mut h, origin.secrets.view_of())?; last_pub = now }
         if now.saturating_sub(last_lookup) >= LGN_LOOKUP_NS { lookups = lgn_lookup(mut h, origin.secrets.view_of())?; last_lookup = now }
         while nh_take_sig(mut h) is .Some(sig) {
-            let .PairFound { lookup_pub, peer_key, status, seq, sig: s } = sig else { continue }
-            let si: Option<u64> = for i in 0u64..lookups.len() { if lookups[i].0 == lookup_pub { break .Some(lookups[i].1) } } else { .None }
+            let .PairFound { lookup_id, sig_alg, lookup_pub, peer_id: peer_key, status, seq, sig: s } = sig else { continue }
+            let si: Option<u64> = for i in 0u64..lookups.len() { if lookups[i].0 == lookup_id { break .Some(lookups[i].1) } } else { .None }
             let .Some(sx) = si else { continue }
-            if status != db_p2p.DP_PAIR_OPEN || peer_key == h.pub_key { continue }
-            if !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, s) { continue }
+            if status != db_p2p.DP_PAIR_OPEN || peer_key == h.peer_id { continue }
+            if !db_p2p.dp_sig_pair_found_ok(lookup_id, lookup_id, sig_alg, lookup_pub.view_of(), seq, status, peer_key, s.view_of()) { continue }
             if lgn_find(links.view_of(), peer_key) is .Some(_) || nps_find_srv(srvs.view_of(), peer_key) is .Some(_) { continue }
-            if lgn_recent(same.view_of(), peer_key, now, LGN_SAME_SYNC_NS) || !lgn_less(h.pub_key, peer_key) { continue }
+            if lgn_recent(same.view_of(), peer_key, now, LGN_SAME_SYNC_NS) || !lgn_less(h.peer_id, peer_key) { continue }
             if nps_peer_status(u, ho, peer_key) != 0u8 {
                 // Already a member of this vault: no rendezvous needed, just sync now and then.
                 lgn_mark(mut same, peer_key, now)
@@ -188,7 +188,7 @@ priv fn lgn_loop(
                         std.sys.Stdio.eprintln("${nps_short(key)} already shares this vault")
                         lgn_mark(mut same, key, now)
                         drop = true
-                        if lgn_less(h.pub_key, key) { sync_with = .Some(key) }
+                        if lgn_less(h.peer_id, key) { sync_with = .Some(key) }
                     }
                     .Bundle { ed_pk, keys } => {
                         let dev = try {
@@ -204,11 +204,11 @@ priv fn lgn_loop(
                         std.sys.Stdio.eprintln("${nps_short(key)} joined; its items merge on the next sync")
                         next = .Some(.Restart)
                     }
-                    .Joined { bytes, peer_desc } => {
+                    .Joined { bytes, peer_ed_pk, peer_desc } => {
                         let b = bytes
                         defer hx_wipe_vec_mut(mut b)
                         std.sys.Stdio.eprintln("${nps_short(key)} holds the vault for this old vault: joining it and merging")
-                        let res = lgm_join_and_merge(vault_dir, u, pw, b.view_of(), key, origin, peer_desc.created_at)?
+                        let res = lgm_join_and_merge(vault_dir, u, pw, b.view_of(), peer_ed_pk, origin, peer_desc.created_at)?
                         let _ = nh_peer_send(mut h, key, db_p2p.dp_lr_commit_frame().view_of())
                         nh_peer_finish(mut h, key, 3000u64)
                         let n = res.merged_items
@@ -284,7 +284,7 @@ priv fn lgn_loop(
 /// DEADBOLT_PASSWORD and DEADBOLT_SECRET_KEY. Prints `secret_key: <hex>` if this device joined
 /// another vault (its secret key changes to that vault's).
 pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(.None, "DEADBOLT_PASSWORD")?)
     defer pw_buf.zeroize()
@@ -298,7 +298,7 @@ pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
 /// themselves (desktop, mobile). Returns this device's new secret key (hex) when it joined another
 /// vault, `.None` when it kept its own. `print_join` writes `joined vault` / `secret_key:` to stdout.
 pub fn lgn_run(vault_dir: str, pw: [u8], sk_in: [u8; 32], relay_flag: Option<str>, timeout_ms: u64, use_udp: bool, print_join: bool) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls, std.sys.Poll }
     fails { CliError } {
     if pw.len() == 0u64 { fail .Usage }
     let sk: [u8; 32] = sk_in
@@ -329,7 +329,7 @@ pub fn lgn_run(vault_dir: str, pw: [u8], sk_in: [u8; 32], relay_flag: Option<str
                 .Err(e) => std.sys.Stdio.eprintln("sync after merge failed: ${hx_error_label(e)}"),
             }
         }
-        let me = hx_encode(u.bootstrap.device_ed_pk)
+        let me = hx_encode(h.peer_id)
         std.sys.Stdio.eprintln("looking for devices that imported the same old vault as $me on $relay")
         let res = try { lgn_loop(mut h, sh.root, sh, u, origin, pw, sk, deadline)? }
         nh_close(move h)

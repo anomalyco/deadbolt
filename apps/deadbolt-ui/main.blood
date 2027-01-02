@@ -554,7 +554,7 @@ priv fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
 
 priv fn dui_run(
     args: Vec<str>,
-) -> u8 needs { crypto.Crypto, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc,
+) -> u8 needs { crypto.Crypto, dtls.Dtls, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc,
     std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, DuiPairBridge, DuiLegacyBridge } {
     let (vault_dir, demo) = match dui_parse_args(args) {
         .Ok(parsed) => parsed,
@@ -697,6 +697,8 @@ pub fn main() -> u8 {
     provide {
         crypto.awslc.Sys,
         crypto.awslc.Live,
+        dtls.awslc.Sys,
+        dtls.awslc.Live,
         std.sys.SystemStdio,
         std.sys.SystemEnv,
         std.sys.SystemFs,

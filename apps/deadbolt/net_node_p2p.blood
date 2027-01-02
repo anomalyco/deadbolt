@@ -25,7 +25,7 @@ pub fn np_node_service(
     mut srv: nn_Server,
     mut sessions: Vec<np_NodeSess>,
     now_ns: u64,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let evs = std.mem.take(mut h.events)
     for ev in move evs {
         if ev.kind == np_EvKind.Closed {
@@ -76,7 +76,7 @@ pub fn np_parse_relay(url: str) -> (str, u16, str, bool) fails { CliError } {
 }
 
 /// Reads every buffered relay frame into `h`, then runs timers. Fails when the socket closes.
-priv fn np_pump_in(mut ws: NwsConn, mut h: np_Host, now_ns: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+priv fn np_pump_in(mut ws: NwsConn, mut h: np_Host, now_ns: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let progress: bool = false
     loop {
         let Option.Some { value: f } = nws_recv_poll(mut ws)? else { break }
@@ -111,7 +111,7 @@ priv fn np_node_serve(
     mut sessions: Vec<np_NodeSess>,
     start_ms: u64,
     timeout_ms: Option<u64>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     loop {
         if nc_timed_out(start_ms, timeout_ms) { break }
         let now = std.sys.Clock.now()
@@ -139,7 +139,7 @@ pub fn np_node_run(
     move limits: nn_Limits,
     timeout_ms: Option<u64>,
     print_id: bool,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let (rhost, rport, rpath, rtls) = np_parse_relay(relay_url)?
     let srv = nn_open(data_dir, quota_bytes, move limits)?
     defer nn_server_wipe(mut srv)
@@ -149,7 +149,7 @@ pub fn np_node_run(
     defer db_crypto.wipe_bytes(mut seed)
     let h = np_host_new(seed, true)
     defer np_host_wipe(mut h)
-    let id_hex = hx_encode(h.pk)
+    let id_hex = hx_encode(h.peer_id)
     hx_write_out("node_id: $id_hex\nrelay: $relay_url\n")?
     if print_id { return }
     let sessions: Vec<np_NodeSess> = []
@@ -182,7 +182,7 @@ pub linear struct np_Client {
     pub inbox: Vec<Vec<u8>>,
 }
 
-priv fn np_client_step(mut c: np_Client) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+priv fn np_client_step(mut c: np_Client) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let now = std.sys.Clock.now()
     let a = np_pump_in(mut c.ws, mut c.host, now)?
     let evs = std.mem.take(mut c.host.events)
@@ -195,7 +195,7 @@ priv fn np_client_step(mut c: np_Client) -> bool needs { std.sys.Clock, std.sys.
     a || b
 }
 
-priv fn np_client_wait_ready(mut c: np_Client, deadline_ms: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+priv fn np_client_wait_ready(mut c: np_Client, deadline_ms: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     loop {
         if np_peer_stream(c.host, c.node) is Option.Some { .. } { return }
         if np_peer_closed(c.host, c.node) { fail .Net }
@@ -208,7 +208,7 @@ pub fn np_client_connect(
     relay_url: str,
     node_pk: [u8; 32],
     timeout_ms: u64,
-) -> np_Client needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+) -> np_Client needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let (rhost, rport, rpath, rtls) = np_parse_relay(relay_url)?
     let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
     let seed = nc_rand_32()?
@@ -230,13 +230,13 @@ pub fn np_client_connect(
     }
 }
 
-pub fn np_client_send(mut c: np_Client, frame: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn np_client_send(mut c: np_Client, frame: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let Option.Some { value: sid } = np_peer_stream(c.host, c.node) else { fail .Net }
     if !np_send(mut c.host, c.node, sid, frame, std.sys.Clock.now()) { fail .Net }
     let _ = np_flush_out(mut c.ws, mut c.host)?
 }
 
-pub fn np_client_recv(mut c: np_Client, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn np_client_recv(mut c: np_Client, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     loop {
         if c.inbox.len() > 0u64 {
             return match try { c.inbox.remove(0u64)? } { Result.Ok { value: f } => f, Result.Err { .. } => fail .Net }
@@ -246,7 +246,7 @@ pub fn np_client_recv(mut c: np_Client, deadline_ms: u64) -> Vec<u8> needs { std
     }
 }
 
-pub fn np_client_close(move c: np_Client) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+pub fn np_client_close(move c: np_Client) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let np_Client { ws, host, node, inbox: _ } = move c
     if np_find_peer(host, node) is Option.Some { value: idx } {
         let acts = p2p_conn.mn_close(mut host.peers[idx].conn, std.sys.Clock.now())
@@ -278,7 +278,7 @@ pub struct np_World {
     pub inbox: Vec<Vec<u8>>,
 }
 
-priv fn np_world_route(mut w: np_World, move outs: Vec<p2p_relay.SigOut>, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto } {
+priv fn np_world_route(mut w: np_World, move outs: Vec<p2p_relay.SigOut>, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     for o in move outs {
         match move o {
             p2p_relay.SigOut.SendJson { peer, json, .. } => {
@@ -293,7 +293,7 @@ priv fn np_world_route(mut w: np_World, move outs: Vec<p2p_relay.SigOut>, now_ns
 }
 
 /// One scheduling round; returns `true` if any frame moved.
-pub fn np_world_step(mut w: np_World) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn np_world_step(mut w: np_World) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let now = std.sys.Clock.now()
     let moved: bool = false
     for side in [0u8, 1u8] {
@@ -315,7 +315,7 @@ pub fn np_world_step(mut w: np_World) -> bool needs { std.sys.Clock, std.sys.Fs,
     moved
 }
 
-pub fn np_world_new(move srv: nn_Server, node_seed: [u8; 32]) -> np_World needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn np_world_new(move srv: nn_Server, node_seed: [u8; 32]) -> np_World needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let cfg = p2p_relay.SigConfig {
         max_peers: 16u64, max_queue_per_peer: 1024u64, rate_burst: 100000u32, rate_per_sec: 100000u32,
         auth_timeout_ms: 10_000u64, idle_timeout_ms: 120_000u64,
@@ -327,7 +327,7 @@ pub fn np_world_new(move srv: nn_Server, node_seed: [u8; 32]) -> np_World needs 
     let cseed = nc_rand_32()?
     let node = np_host_new(node_seed, true)
     let w = np_World {
-        sig: move sig, node_pk: node.pk, node: move node, node_pid: npid, srv: move srv, sessions: [],
+        sig: move sig, node_pk: node.peer_id, node: move node, node_pid: npid, srv: move srv, sessions: [],
         cli: np_host_new(cseed, false), cli_pid: cpid, inbox: [],
     }
     db_crypto.wipe_bytes(mut cseed)
@@ -345,12 +345,12 @@ pub fn np_world_new(move srv: nn_Server, node_seed: [u8; 32]) -> np_World needs 
     w
 }
 
-pub fn np_world_send(mut w: np_World, frame: [u8]) needs { std.sys.Clock, crypto.Crypto } fails { CliError } {
+pub fn np_world_send(mut w: np_World, frame: [u8]) needs { std.sys.Clock, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let Option.Some { value: sid } = np_peer_stream(w.cli, w.node_pk) else { fail .Net }
     if !np_send(mut w.cli, w.node_pk, sid, frame, std.sys.Clock.now()) { fail .Net }
 }
 
-pub fn np_world_recv(mut w: np_World, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto } fails { CliError } {
+pub fn np_world_recv(mut w: np_World, deadline_ms: u64) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, crypto.Crypto, dtls.Dtls } fails { CliError } {
     loop {
         if w.inbox.len() > 0u64 {
             return match try { w.inbox.remove(0u64)? } { Result.Ok { value: f } => f, Result.Err { .. } => fail .Net }
@@ -361,7 +361,7 @@ pub fn np_world_recv(mut w: np_World, deadline_ms: u64) -> Vec<u8> needs { std.s
 }
 
 /// Tears the world down and hands the node server back (its data dir stays on disk).
-pub fn np_world_close(move w: np_World) -> nn_Server {
+pub fn np_world_close(move w: np_World) -> nn_Server needs { dtls.Dtls } {
     let np_World { sig: _, node, node_pid: _, srv, sessions: _, cli, cli_pid: _, node_pk: _, inbox: _ } = move w
     np_host_wipe(mut node)
     np_host_wipe(mut cli)

@@ -183,7 +183,7 @@ priv fn dui_legacy_pump(mut s: AppState, mut running: str, input: std.sync.Chann
 }
 
 priv fn dui_legacy_worker(input: std.sync.Channel<DuiLegacyWork>, output: std.sync.Channel<DuiLegacyReply>)
-    needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
+    needs { crypto.Crypto, dtls.Dtls, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
         std.sys.TlsRoots, std.sys.Dns, DuiPairBridge, DuiLegacyBridge } {
     loop {
         let req = try { input.recv()? } catch { std.sync.ChannelClosed {} => break }

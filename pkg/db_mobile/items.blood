@@ -240,7 +240,7 @@ pub fn dbf_recover_vault(mut s: DbfSession, name: str, words: str) -> DbfVaultIn
 
 /// Joins a vault another device is offering with a pairing code (its `deadbolt pair host`
 /// or Add device), under a random per-vault password kept in the keyring.
-pub fn dbf_join_vault(mut s: DbfSession, name: str, code: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+pub fn dbf_join_vault(mut s: DbfSession, name: str, code: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
     let pw_raw = dbf_rand(32u64)?
     defer db_crypto.wipe_bytes(mut pw_raw)
     let password = dbf_hex(pw_raw)

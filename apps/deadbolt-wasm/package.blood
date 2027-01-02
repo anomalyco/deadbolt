@@ -4,7 +4,8 @@ Package {
     // Runs the `deadbolt` library on layers it provides itself (MemFs, DRBG, host clock).
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     deps: [
-        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/crypto" }, caps: [] }
+        Dep { name: "dtls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "91eb6f8c07c68b1763a29b334ae9996a225d42a7", path: "pkg/dtls" }, caps: [] }
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
@@ -12,7 +13,9 @@ Package {
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_p2p", caps: [.Fs] }
-        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "4e207f7cde1c05c7aa6234f4f819f282819899f8", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_core" }, caps: [.Fs] }
+        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_dtls" }, caps: [.Fs] }
+        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "b83e69197c416f9ff17a20ce9cd04b57e13f8e6b", path: "pkg/p2p_conn" }, caps: [.Fs] }
     ]
     ffi: .Some { value: Ffi { symbols: ["dbw_*"] } }
 }

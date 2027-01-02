@@ -7,7 +7,7 @@ priv fn dlt_root() -> str needs { std.sys.Fs } {
     "pkg/db_legacy/fixtures"
 }
 
-priv fn dlt_call(req: str) -> Result<str, DbfFail> needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
+priv fn dlt_call(req: str) -> Result<str, DbfFail> needs { crypto.Crypto, dtls.Dtls, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
     let op = (try { std.json.decode_bytes<RqOp>(std.bytes.of_str(req))? } catch { _ => RqOp { op: "" } }).op
     try { dbf_dispatch_legacy(op, std.bytes.of_str(req))? }
 }
@@ -18,7 +18,7 @@ priv fn dlt_imported(r: Result<str, DbfFail>) -> DbfLgImported {
 }
 
 test "legacy_setup brings an old phone store (iOS split) into a new device ring once" {
-    provide { crypto.Unaudited, std.sys.Host } {
+    provide { p2p_core.McTestCrypto, p2p_dtls.Unaudited, std.sys.Host } {
         let files = try { deadbolt.lgr_read_dir("${dlt_root()}/alpha")? } catch { _ => [] }
         assert files.len() > 0u64
         provide { std.sys.Fs = std.sys.MemFs, std.sys.Env.Test } {

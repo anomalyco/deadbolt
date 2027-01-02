@@ -76,7 +76,7 @@ priv fn ndt_titles(dir: str) -> str needs { crypto.Crypto, std.sys.Env, std.sys.
     out
 }
 
-priv fn ndt_sync(move link: nl_Link, dir: str, sk: [u8; 32]) -> (nl_SyncStats, nn_Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+priv fn ndt_sync(move link: nl_Link, dir: str, sk: [u8; 32]) -> (nl_SyncStats, nn_Server) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let r: Result<nl_SyncStats, CliError> = try {
         let sh = vo_store_handle(dir)?
         let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
@@ -117,7 +117,8 @@ test "ndt_device_b_catches_up_from_node_over_p2p" {
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.Net.Live,
-        crypto.Unaudited,
+        p2p_core.McTestCrypto,
+        p2p_dtls.Unaudited,
     } {
         let sk = ndt_setup("/ndt")?
         let _ = w2d_add("/ndt-a", "Bank of Blood", "alice", "hunter2-secret", "https://bank.example", "pin 4242")?
@@ -162,7 +163,8 @@ test "ndt_node_refuses_writes_without_route_key" {
         std.sys.Clock.Live,
         std.sys.Random.Live,
         std.sys.Net.Live,
-        crypto.Unaudited,
+        p2p_core.McTestCrypto,
+        p2p_dtls.Unaudited,
     } {
         let x_hash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(b"x")? }
         let deadline = nc_sat_add(nc_now_ms(), 10_000u64)
@@ -208,7 +210,7 @@ test "ndt_routes_file_never_exceeds_the_load_bound" {
 
 /// One `deadbolt sync --node` as the CLI runs it (`ns_sync_rounds`) over in-process links.
 priv fn ndt_sync_cli(move srv: nn_Server, dir: str, sk: [u8; 32]) -> (nl_SyncStats, nn_Server)
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, dtls.Dtls } fails { CliError } {
     let sh = vo_store_handle(dir)?
     let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
     defer vo_wipe_unlocked(mut u)
@@ -229,7 +231,8 @@ test "ndt_lagging_device_follows_an_epoch_rotation_through_the_node" {
         std.sys.Net.Live,
         std.sys.Dns.Live,
         std.sys.TlsRoots.Empty,
-        crypto.Unaudited,
+        p2p_core.McTestCrypto,
+        p2p_dtls.Unaudited,
     } {
         let sk = ndt_setup("/ndr")?
         let srv = nn_open("/ndr-node", 32u64 * 1024u64 * 1024u64, ndt_limits())?
